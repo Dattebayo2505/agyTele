@@ -282,3 +282,73 @@ def test_balance_html_tags() -> None:
     assert balanced == "<b>Unclosed bold and <i>unclosed italic</i></b>"
 
 
+# --- sanitize_token & TokenRedactingFilter ---------------------------
+
+def test_sanitize_token_redacts_bot_urls() -> None:
+    from src.telegram import sanitize_token
+
+    url1 = "https://api.telegram.org/bot123456:ABC-DEF1234ghIkl/sendMessage"
+    assert sanitize_token(url1) == "https://api.telegram.org/bot<REDACTED>/sendMessage"
+
+    url2 = "https://api.telegram.org/file/bot987654:XYZ_SECRET/photos/doc.pdf"
+    assert sanitize_token(url2) == "https://api.telegram.org/file/bot<REDACTED>/photos/doc.pdf"
+
+
+def test_sanitize_token_redacts_explicit_token_in_text() -> None:
+    from src.telegram import sanitize_token
+
+    secret = "123456:SECRET_TOKEN_VALUE"
+    msg = f"Network timeout while connecting to Telegram with token {secret}."
+    sanitized = sanitize_token(msg, token=secret)
+    assert secret not in sanitized
+    assert "<REDACTED>" in sanitized
+
+
+def test_token_redacting_filter_redacts_log_record() -> None:
+    import logging
+    from src.telegram import TokenRedactingFilter
+
+    token = "999888:BOT_SECRET"
+    flt = TokenRedactingFilter(token=token)
+    record = logging.LogRecord(
+        name="test",
+        level=logging.WARNING,
+        pathname="test.py",
+        lineno=1,
+        msg="Error on https://api.telegram.org/bot%s/getMe for %s",
+        args=(token, f"token={token}"),
+        exc_info=None,
+    )
+    flt.filter(record)
+    assert token not in str(record.msg)
+    assert token not in str(record.args)
+    assert "<REDACTED>" in str(record.msg) or any("<REDACTED>" in str(a) for a in record.args)
+
+
+# --- prepare_message_chunks ------------------------------------------
+
+def test_prepare_message_chunks_splits_on_html_expansion() -> None:
+    from src.telegram import prepare_message_chunks
+
+    # Raw text with characters that expand heavily when converted to HTML (& -> &amp;, < -> &lt;)
+    raw = ("<tag> & " * 400).strip()  # ~3200 chars raw, but > 6400 chars in HTML
+    chunks = prepare_message_chunks(raw, parse_mode="HTML", max_len=3900)
+
+    assert len(chunks) > 1
+    for formatted_text, mode, _ in chunks:
+        assert len(formatted_text) <= 3900
+        if mode == "HTML":
+            assert "&amp;" in formatted_text or "&lt;" in formatted_text
+
+
+def test_prepare_message_chunks_plain_text_mode() -> None:
+    from src.telegram import prepare_message_chunks
+
+    text = "hello world\n\nsecond paragraph"
+    chunks = prepare_message_chunks(text, parse_mode=None, max_len=3900)
+    assert len(chunks) == 1
+    assert chunks[0][0] == text
+    assert chunks[0][1] is None
+
+
+

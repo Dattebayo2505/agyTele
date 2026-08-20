@@ -1,6 +1,7 @@
 """Telegram glue: pure helpers + async HTTP client with media + webhook support."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import mimetypes
@@ -449,6 +450,89 @@ def chunk_message(text: str, max_len: int = 3900) -> list[str]:
     return chunks
 
 
+def sanitize_token(text: str, token: str = "") -> str:
+    """Redact Telegram bot tokens from URLs and error messages."""
+    if not text:
+        return ""
+    if token:
+        text = text.replace(token, "<REDACTED>")
+    return re.sub(r"(/bot)[^/\s?#]+", r"\1<REDACTED>", text)
+
+
+class TokenRedactingFilter(logging.Filter):
+    """Logging filter that redacts Telegram bot tokens from log records."""
+
+    def __init__(self, token: str = "") -> None:
+        super().__init__()
+        self.token = token
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = sanitize_token(record.msg, self.token)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    sanitize_token(arg, self.token) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: sanitize_token(v, self.token) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+        return True
+
+
+def _prepare_html_chunks(raw: str, max_chars: int = 3900) -> list[tuple[str, str | None, str]]:
+    """Convert raw markdown chunk to HTML, splitting adaptively if HTML exceeds max_chars.
+
+    Returns list of (formatted_text, parse_mode, raw_text).
+    """
+    if not raw:
+        return []
+
+    html_text = markdown_to_telegram_html(raw)
+    if len(html_text) <= max_chars:
+        return [(html_text, "HTML", raw)]
+
+    # If markdown text can be split further, divide and recurse
+    if len(raw) > 50:
+        sub = chunk_message(raw, max_len=max(len(raw) // 2, 25))
+        if len(sub) > 1:
+            out: list[tuple[str, str | None, str]] = []
+            for s in sub:
+                out.extend(_prepare_html_chunks(s, max_chars=max_chars))
+            return out
+
+    # If raw cannot be split further or HTML entity explosion still exceeds limit,
+    # fall back to plain text chunking
+    plain_chunks = chunk_message(raw, max_len=max_chars)
+    return [(pc, None, pc) for pc in plain_chunks]
+
+
+def prepare_message_chunks(
+    text: str,
+    parse_mode: str | None = "HTML",
+    max_len: int = 3900,
+) -> list[tuple[str, str | None, str]]:
+    """Split text and convert to HTML if requested, ensuring all chunks fit max_len.
+
+    Returns list of tuples: (chunk_text_to_send, parse_mode_or_none, original_raw_chunk).
+    """
+    if not text:
+        return []
+
+    if parse_mode != "HTML":
+        return [(c, parse_mode, c) for c in chunk_message(text, max_len=max_len)]
+
+    raw_chunks = chunk_message(text, max_len=max_len)
+    final_chunks: list[tuple[str, str | None, str]] = []
+    for raw in raw_chunks:
+        final_chunks.extend(_prepare_html_chunks(raw, max_chars=max_len))
+
+    return final_chunks
+
+
 import httpx
 
 
@@ -459,6 +543,11 @@ class TelegramClient:
         self._base = f"{base_url}/bot{bot_token}"
         self._bot_token = bot_token
         self._client: httpx.AsyncClient | None = None
+        self._filter = TokenRedactingFilter(bot_token)
+        LOG.addFilter(self._filter)
+
+    def _sanitize(self, text: str) -> str:
+        return sanitize_token(text, self._bot_token)
 
     async def __aenter__(self) -> "TelegramClient":
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(35.0))
@@ -469,24 +558,108 @@ class TelegramClient:
         await self._client.aclose()
         self._client = None
 
-    async def get_me(self) -> dict[str, Any]:
+    async def _post(self, endpoint: str, **kwargs: Any) -> httpx.Response:
         assert self._client is not None
-        r = await self._client.get(f"{self._base}/getMe")
+        url = f"{self._base}/{endpoint.lstrip('/')}"
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            try:
+                r = await self._client.post(url, **kwargs)
+            except httpx.HTTPError as exc:
+                sanitized = self._sanitize(str(exc))
+                raise RuntimeError(f"HTTP request to {endpoint} failed: {sanitized}") from None
+            except Exception as exc:
+                sanitized = self._sanitize(str(exc))
+                raise RuntimeError(f"Request to {endpoint} failed: {sanitized}") from None
+
+            if r.status_code == 429 and attempt < max_retries:
+                retry_after = 1.0
+                try:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        params = data.get("parameters")
+                        if isinstance(params, dict) and "retry_after" in params:
+                            retry_after = float(params["retry_after"])
+                except Exception:
+                    pass
+                if "Retry-After" in r.headers:
+                    try:
+                        retry_after = float(r.headers["Retry-After"])
+                    except Exception:
+                        pass
+                LOG.warning(
+                    "Telegram rate limited (429) on %s, retrying after %s seconds (attempt %d/%d)",
+                    endpoint,
+                    retry_after,
+                    attempt + 1,
+                    max_retries,
+                )
+                await asyncio.sleep(retry_after)
+                continue
+            return r
+
+    async def _get(self, endpoint_or_url: str, **kwargs: Any) -> httpx.Response:
+        assert self._client is not None
+        if endpoint_or_url.startswith("http://") or endpoint_or_url.startswith("https://"):
+            url = endpoint_or_url
+            endpoint = endpoint_or_url.split("/")[-1]
+        else:
+            url = f"{self._base}/{endpoint_or_url.lstrip('/')}"
+            endpoint = endpoint_or_url
+
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            try:
+                r = await self._client.get(url, **kwargs)
+            except httpx.HTTPError as exc:
+                sanitized = self._sanitize(str(exc))
+                raise RuntimeError(f"HTTP request to {endpoint} failed: {sanitized}") from None
+            except Exception as exc:
+                sanitized = self._sanitize(str(exc))
+                raise RuntimeError(f"Request to {endpoint} failed: {sanitized}") from None
+
+            if r.status_code == 429 and attempt < max_retries:
+                retry_after = 1.0
+                try:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        params = data.get("parameters")
+                        if isinstance(params, dict) and "retry_after" in params:
+                            retry_after = float(params["retry_after"])
+                except Exception:
+                    pass
+                if "Retry-After" in r.headers:
+                    try:
+                        retry_after = float(r.headers["Retry-After"])
+                    except Exception:
+                        pass
+                LOG.warning(
+                    "Telegram rate limited (429) on %s, retrying after %s seconds (attempt %d/%d)",
+                    endpoint,
+                    retry_after,
+                    attempt + 1,
+                    max_retries,
+                )
+                await asyncio.sleep(retry_after)
+                continue
+            return r
+
+    async def get_me(self) -> dict[str, Any]:
+        r = await self._get("getMe")
         data = r.json()
         if not data.get("ok"):
-            raise RuntimeError(f"telegram getMe failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"telegram getMe failed: {data.get('description')}"))
         return dict(data.get("result") or {})
 
     async def get_updates(self, offset: int, timeout: int = 30) -> list[dict[str, Any]]:
-        assert self._client is not None
-        r = await self._client.get(f"{self._base}/getUpdates", params={
+        r = await self._get("getUpdates", params={
             "offset": offset,
             "timeout": timeout,
             "allowed_updates": '["message","callback_query"]',
         })
         data = r.json()
         if not data.get("ok"):
-            raise RuntimeError(f"telegram getUpdates failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"telegram getUpdates failed: {data.get('description')}"))
         return list(data.get("result") or [])
 
     async def send_message(
@@ -499,15 +672,11 @@ class TelegramClient:
         reply_to_message_id: int | None = None,
         parse_mode: str | None = "HTML",
     ) -> int | None:
-        assert self._client is not None
+        if not text:
+            return None
         first_message_id: int | None = None
-        chunks = chunk_message(text)
-        for i, chunk in enumerate(chunks):
-            chunk_text = chunk
-            use_parse_mode = parse_mode
-            if use_parse_mode == "HTML":
-                chunk_text = markdown_to_telegram_html(chunk)
-
+        chunks = prepare_message_chunks(text, parse_mode=parse_mode, max_len=3900)
+        for i, (chunk_text, use_parse_mode, raw_chunk) in enumerate(chunks):
             payload: dict[str, Any] = {"chat_id": chat_id, "text": chunk_text}
             if use_parse_mode is not None:
                 payload["parse_mode"] = use_parse_mode
@@ -517,23 +686,48 @@ class TelegramClient:
                 payload["reply_to_message_id"] = reply_to_message_id
             if i == 0 and keyboard is not None:
                 payload["reply_markup"] = {"inline_keyboard": keyboard}
-            r = await self._client.post(f"{self._base}/sendMessage", json=payload)
+            r = await self._post("sendMessage", json=payload)
             data = r.json()
             if not data.get("ok"):
                 desc = str(data.get("description", ""))
-                # If Telegram failed due to entity parsing error, retry sending as plain text
-                if use_parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
-                    LOG.warning("HTML parsing failed on chat=%s (%s), falling back to plain text", chat_id, desc)
-                    payload["text"] = chunk
-                    payload.pop("parse_mode", None)
-                    r = await self._client.post(f"{self._base}/sendMessage", json=payload)
-                    data = r.json()
+                desc_lower = desc.lower()
+                # If Telegram failed due to entity parsing or message length, retry sending as plain text
+                if use_parse_mode and (
+                    "can't parse entities" in desc_lower
+                    or "entity" in desc_lower
+                    or "too long" in desc_lower
+                    or "bad request" in desc_lower
+                ):
+                    LOG.warning(
+                        "Telegram sendMessage failed on chat=%s with mode=%s (%s), falling back to plain text",
+                        chat_id,
+                        use_parse_mode,
+                        self._sanitize(desc),
+                    )
+                    plain_subchunks = chunk_message(raw_chunk, max_len=3900)
+                    for j, plain_c in enumerate(plain_subchunks):
+                        fallback_payload: dict[str, Any] = {"chat_id": chat_id, "text": plain_c}
+                        if message_thread_id is not None:
+                            fallback_payload["message_thread_id"] = message_thread_id
+                        if reply_to_message_id is not None and i == 0 and j == 0:
+                            fallback_payload["reply_to_message_id"] = reply_to_message_id
+                        if i == 0 and j == 0 and keyboard is not None:
+                            fallback_payload["reply_markup"] = {"inline_keyboard": keyboard}
+                        r = await self._post("sendMessage", json=fallback_payload)
+                        data = r.json()
+                        if not data.get("ok"):
+                            raise RuntimeError(self._sanitize(f"sendMessage fallback failed: {data.get('description')}"))
+                        if i == 0 and j == 0 and first_message_id is None:
+                            res = data.get("result") or {}
+                            mid = res.get("message_id")
+                            if isinstance(mid, int):
+                                first_message_id = mid
+                else:
+                    raise RuntimeError(self._sanitize(f"sendMessage failed: {data.get('description')}"))
 
-                if not data.get("ok"):
-                    raise RuntimeError(f"sendMessage failed: {data.get('description')}")
-            if i == 0:
-                result = data.get("result") or {}
-                mid = result.get("message_id")
+            if i == 0 and first_message_id is None:
+                res = data.get("result") or {}
+                mid = res.get("message_id")
                 if isinstance(mid, int):
                     first_message_id = mid
         return first_message_id
@@ -547,8 +741,10 @@ class TelegramClient:
         keyboard: InlineKeyboard | None = None,
         parse_mode: str | None = "HTML",
     ) -> None:
-        assert self._client is not None
         formatted_text = markdown_to_telegram_html(text) if parse_mode == "HTML" else text
+        if parse_mode == "HTML" and len(formatted_text) > 4096:
+            formatted_text = text[:4096]
+            parse_mode = None
         payload: dict[str, Any] = {
             "chat_id": chat_id,
             "message_id": message_id,
@@ -560,25 +756,25 @@ class TelegramClient:
             payload["reply_markup"] = {"inline_keyboard": keyboard}
         else:
             payload["reply_markup"] = {"inline_keyboard": []}
-        r = await self._client.post(f"{self._base}/editMessageText", json=payload)
+        r = await self._post("editMessageText", json=payload)
         data = r.json()
         if not data.get("ok"):
             desc = str(data.get("description", "")).lower()
             if "not modified" in desc:
                 return
-            if parse_mode and ("can't parse entities" in desc or "entity" in desc):
-                LOG.warning("HTML parsing failed for editMessageText (%s), falling back to plain text", desc)
-                payload["text"] = text
+            if parse_mode and ("can't parse entities" in desc or "entity" in desc or "too long" in desc):
+                LOG.warning("HTML parsing/length failed for editMessageText (%s), falling back to plain text", self._sanitize(desc))
+                payload["text"] = text[:4096]
                 payload.pop("parse_mode", None)
-                r = await self._client.post(f"{self._base}/editMessageText", json=payload)
+                r = await self._post("editMessageText", json=payload)
                 data = r.json()
                 if not data.get("ok"):
                     desc2 = str(data.get("description", "")).lower()
                     if "not modified" in desc2:
                         return
-                    raise RuntimeError(f"editMessageText fallback failed: {data.get('description')}")
+                    raise RuntimeError(self._sanitize(f"editMessageText fallback failed: {data.get('description')}"))
                 return
-            raise RuntimeError(f"editMessageText failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"editMessageText failed: {data.get('description')}"))
 
     async def answer_callback_query(
         self,
@@ -586,59 +782,53 @@ class TelegramClient:
         *,
         text: str = "",
     ) -> None:
-        assert self._client is not None
         payload: dict[str, Any] = {"callback_query_id": callback_query_id}
         if text:
             payload["text"] = text
-        r = await self._client.post(f"{self._base}/answerCallbackQuery", json=payload)
+        r = await self._post("answerCallbackQuery", json=payload)
         data = r.json()
         if not data.get("ok"):
             return
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         """Delete a message."""
-        assert self._client is not None
         payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
-        r = await self._client.post(f"{self._base}/deleteMessage", json=payload)
+        r = await self._post("deleteMessage", json=payload)
         data = r.json()
         if not data.get("ok"):
-            raise RuntimeError(f"deleteMessage failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"deleteMessage failed: {data.get('description')}"))
 
     async def send_chat_action(self, chat_id: int, action: str = "typing", message_thread_id: int | None = None) -> None:
-        assert self._client is not None
         payload: dict[str, Any] = {"chat_id": chat_id, "action": action}
         if message_thread_id is not None:
             payload["message_thread_id"] = message_thread_id
-        r = await self._client.post(
-            f"{self._base}/sendChatAction",
+        r = await self._post(
+            "sendChatAction",
             json=payload,
         )
         data = r.json()
         if not data.get("ok"):
-            raise RuntimeError(f"sendChatAction failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"sendChatAction failed: {data.get('description')}"))
 
     async def get_file(self, file_id: str) -> bytes:
-        assert self._client is not None
-        r = await self._client.get(f"{self._base}/getFile", params={"file_id": file_id})
+        r = await self._get("getFile", params={"file_id": file_id})
         data = r.json()
         if not data.get("ok"):
-            raise RuntimeError(f"getFile failed: {data.get('description')}")
+            raise RuntimeError(self._sanitize(f"getFile failed: {data.get('description')}"))
         file_path = data["result"]["file_path"]
-        r2 = await self._client.get(
-            f"https://api.telegram.org/file/bot{self._bot_token}/{file_path}")
+        r2 = await self._get(f"https://api.telegram.org/file/bot{self._bot_token}/{file_path}")
+        r2.raise_for_status()
         return r2.content
 
     async def set_webhook(self, url: str, secret_token: str = "") -> dict[str, Any]:
-        assert self._client is not None
         params: dict[str, Any] = {"url": url}
         if secret_token:
             params["secret_token"] = secret_token
-        r = await self._client.get(f"{self._base}/setWebhook", params=params)
+        r = await self._get("setWebhook", params=params)
         return r.json()
 
     async def delete_webhook(self) -> dict[str, Any]:
-        assert self._client is not None
-        r = await self._client.get(f"{self._base}/deleteWebhook")
+        r = await self._get("deleteWebhook")
         return r.json()
 
     async def send_document(
@@ -651,7 +841,6 @@ class TelegramClient:
         reply_to_message_id: int | None = None,
         parse_mode: str | None = "HTML",
     ) -> int | None:
-        assert self._client is not None
         p = Path(file_path)
         if not p.is_file():
             raise FileNotFoundError(f"File not found: {file_path}")
@@ -661,7 +850,16 @@ class TelegramClient:
 
         data: dict[str, Any] = {"chat_id": str(chat_id)}
         if caption:
-            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode == "HTML":
+                formatted_caption = markdown_to_telegram_html(caption)
+                if len(formatted_caption) > 1024:
+                    formatted_caption = caption[:1024]
+                    parse_mode = None
+            else:
+                formatted_caption = caption[:1024]
+            if len(formatted_caption) > 1024:
+                formatted_caption = formatted_caption[:1024]
+            data["caption"] = formatted_caption
             if parse_mode:
                 data["parse_mode"] = parse_mode
         if message_thread_id is not None:
@@ -671,18 +869,18 @@ class TelegramClient:
 
         file_bytes = p.read_bytes()
         files = {"document": (p.name, file_bytes, mime_type)}
-        r = await self._client.post(f"{self._base}/sendDocument", data=data, files=files)
+        r = await self._post("sendDocument", data=data, files=files)
         res = r.json()
         if not res.get("ok"):
             desc = str(res.get("description", ""))
-            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
-                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
-                data["caption"] = caption
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower() or "too long" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", self._sanitize(desc))
+                data["caption"] = caption[:1024]
                 data.pop("parse_mode", None)
-                r = await self._client.post(f"{self._base}/sendDocument", data=data, files=files)
+                r = await self._post("sendDocument", data=data, files=files)
                 res = r.json()
             if not res.get("ok"):
-                raise RuntimeError(f"sendDocument failed: {res.get('description')}")
+                raise RuntimeError(self._sanitize(f"sendDocument failed: {res.get('description')}"))
         result = res.get("result") or {}
         mid = result.get("message_id")
         return mid if isinstance(mid, int) else None
@@ -697,7 +895,6 @@ class TelegramClient:
         reply_to_message_id: int | None = None,
         parse_mode: str | None = "HTML",
     ) -> int | None:
-        assert self._client is not None
         p = Path(file_path)
         if not p.is_file():
             raise FileNotFoundError(f"File not found: {file_path}")
@@ -707,7 +904,16 @@ class TelegramClient:
 
         data: dict[str, Any] = {"chat_id": str(chat_id)}
         if caption:
-            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode == "HTML":
+                formatted_caption = markdown_to_telegram_html(caption)
+                if len(formatted_caption) > 1024:
+                    formatted_caption = caption[:1024]
+                    parse_mode = None
+            else:
+                formatted_caption = caption[:1024]
+            if len(formatted_caption) > 1024:
+                formatted_caption = formatted_caption[:1024]
+            data["caption"] = formatted_caption
             if parse_mode:
                 data["parse_mode"] = parse_mode
         if message_thread_id is not None:
@@ -717,18 +923,18 @@ class TelegramClient:
 
         file_bytes = p.read_bytes()
         files = {"photo": (p.name, file_bytes, mime_type)}
-        r = await self._client.post(f"{self._base}/sendPhoto", data=data, files=files)
+        r = await self._post("sendPhoto", data=data, files=files)
         res = r.json()
         if not res.get("ok"):
             desc = str(res.get("description", ""))
-            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
-                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
-                data["caption"] = caption
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower() or "too long" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", self._sanitize(desc))
+                data["caption"] = caption[:1024]
                 data.pop("parse_mode", None)
-                r = await self._client.post(f"{self._base}/sendPhoto", data=data, files=files)
+                r = await self._post("sendPhoto", data=data, files=files)
                 res = r.json()
             if not res.get("ok"):
-                raise RuntimeError(f"sendPhoto failed: {res.get('description')}")
+                raise RuntimeError(self._sanitize(f"sendPhoto failed: {res.get('description')}"))
         result = res.get("result") or {}
         mid = result.get("message_id")
         return mid if isinstance(mid, int) else None
@@ -743,7 +949,6 @@ class TelegramClient:
         reply_to_message_id: int | None = None,
         parse_mode: str | None = "HTML",
     ) -> int | None:
-        assert self._client is not None
         p = Path(file_path)
         if not p.is_file():
             raise FileNotFoundError(f"File not found: {file_path}")
@@ -753,7 +958,16 @@ class TelegramClient:
 
         data: dict[str, Any] = {"chat_id": str(chat_id)}
         if caption:
-            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode == "HTML":
+                formatted_caption = markdown_to_telegram_html(caption)
+                if len(formatted_caption) > 1024:
+                    formatted_caption = caption[:1024]
+                    parse_mode = None
+            else:
+                formatted_caption = caption[:1024]
+            if len(formatted_caption) > 1024:
+                formatted_caption = formatted_caption[:1024]
+            data["caption"] = formatted_caption
             if parse_mode:
                 data["parse_mode"] = parse_mode
         if message_thread_id is not None:
@@ -763,18 +977,18 @@ class TelegramClient:
 
         file_bytes = p.read_bytes()
         files = {"video": (p.name, file_bytes, mime_type)}
-        r = await self._client.post(f"{self._base}/sendVideo", data=data, files=files)
+        r = await self._post("sendVideo", data=data, files=files)
         res = r.json()
         if not res.get("ok"):
             desc = str(res.get("description", ""))
-            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
-                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
-                data["caption"] = caption
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower() or "too long" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", self._sanitize(desc))
+                data["caption"] = caption[:1024]
                 data.pop("parse_mode", None)
-                r = await self._client.post(f"{self._base}/sendVideo", data=data, files=files)
+                r = await self._post("sendVideo", data=data, files=files)
                 res = r.json()
             if not res.get("ok"):
-                raise RuntimeError(f"sendVideo failed: {res.get('description')}")
+                raise RuntimeError(self._sanitize(f"sendVideo failed: {res.get('description')}"))
         result = res.get("result") or {}
         mid = result.get("message_id")
         return mid if isinstance(mid, int) else None
@@ -837,3 +1051,4 @@ class TelegramClient:
                 reply_to_message_id=reply_to_message_id,
                 parse_mode=parse_mode,
             )
+

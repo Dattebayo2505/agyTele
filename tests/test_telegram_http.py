@@ -295,3 +295,182 @@ async def test_send_file_raises_file_not_found_if_missing(tmp_path) -> None:
         with pytest.raises(FileNotFoundError):
             await tg.send_file(chat_id=10, file_path=missing)
 
+
+async def test_telegram_client_redacts_token_on_network_error(httpx_mock: HTTPXMock) -> None:
+    import httpx
+    secret_token = "123456:ABC-DEF_SECRET_KEY"
+    httpx_mock.add_exception(
+        httpx.ConnectError(f"Connection failed to https://api.telegram.org/bot{secret_token}/getMe"),
+        url=f"https://api.telegram.org/bot{secret_token}/getMe",
+    )
+    async with TelegramClient(secret_token) as tg:
+        with pytest.raises(RuntimeError) as exc_info:
+            await tg.get_me()
+        err_msg = str(exc_info.value)
+        assert secret_token not in err_msg
+        assert "/bot<REDACTED>/getMe" in err_msg or "<REDACTED>" in err_msg
+
+
+async def test_send_message_splits_expanded_html_into_multiple_requests(httpx_mock: HTTPXMock) -> None:
+    from src.telegram import prepare_message_chunks
+    text = ("<item> & " * 400).strip()
+    expected_chunks = prepare_message_chunks(text, parse_mode="HTML")
+    assert len(expected_chunks) > 1
+    for _ in expected_chunks:
+        httpx_mock.add_response(
+            url="https://api.telegram.org/botTOKEN/sendMessage",
+            method="POST",
+            json={"ok": True, "result": {"message_id": 301}},
+        )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text=text)
+    assert mid == 301
+    requests = httpx_mock.get_requests()
+    assert len(requests) == len(expected_chunks)
+
+
+
+async def test_send_message_falls_back_to_plain_text_on_too_long_error(httpx_mock: HTTPXMock) -> None:
+    import json
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: message is too long"},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 401}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="some text that failed formatting")
+    assert mid == 401
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 2
+    fallback_payload = json.loads(requests[1].read().decode())
+    assert "parse_mode" not in fallback_payload
+
+
+async def test_telegram_client_retries_on_http_429_rate_limit(
+    httpx_mock: HTTPXMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    slept = []
+
+    async def mock_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", mock_sleep)
+
+    # 1. First attempt returns 429 with parameters.retry_after
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "error_code": 429, "parameters": {"retry_after": 2}},
+        status_code=429,
+    )
+    # 2. Second attempt succeeds
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 999}},
+    )
+
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="hello rate limit")
+    assert mid == 999
+    assert slept == [2.0]
+    assert len(httpx_mock.get_requests()) == 2
+
+
+async def test_telegram_client_429_retry_exhaustion(
+    httpx_mock: HTTPXMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    slept = []
+
+    async def mock_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", mock_sleep)
+
+    # Add 4 consecutive 429 responses (initial + 3 retries)
+    for _ in range(4):
+        httpx_mock.add_response(
+            url="https://api.telegram.org/botTOKEN/sendMessage",
+            method="POST",
+            json={"ok": False, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 1}},
+            status_code=429,
+        )
+
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="Too Many Requests"):
+            await tg.send_message(chat_id=10, text="spam")
+    assert len(slept) == 3
+    assert len(httpx_mock.get_requests()) == 4
+
+
+async def test_get_file_raises_on_download_error(httpx_mock: HTTPXMock) -> None:
+    import httpx
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/getFile?file_id=abc123",
+        method="GET",
+        json={"ok": True, "result": {"file_path": "documents/file_1.txt"}},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/file/botTOKEN/documents/file_1.txt",
+        method="GET",
+        status_code=404,
+    )
+
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(httpx.HTTPStatusError):
+            await tg.get_file("abc123")
+
+
+async def test_media_methods_truncate_long_caption(httpx_mock: HTTPXMock, tmp_path) -> None:
+    import re
+    long_caption = "a" * 2000
+    doc_path = tmp_path / "doc.txt"
+    doc_path.write_text("content", encoding="utf-8")
+    img_path = tmp_path / "img.png"
+    img_path.write_bytes(b"\x89PNG\r\n\x1a\nbytes")
+    vid_path = tmp_path / "vid.mp4"
+    vid_path.write_bytes(b"\x00\x00\x00\x20ftypisomfakevideo")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 501}},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendPhoto",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 502}},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendVideo",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 503}},
+    )
+
+    async with TelegramClient("TOKEN") as tg:
+        await tg.send_document(chat_id=10, file_path=doc_path, caption=long_caption)
+        await tg.send_photo(chat_id=10, file_path=img_path, caption=long_caption)
+        await tg.send_video(chat_id=10, file_path=vid_path, caption=long_caption)
+
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 3
+    for req in requests:
+        body = req.read()
+        # Find caption in multipart body
+        match = re.search(rb'name="caption"\r\n\r\n(.*?)\r\n', body, re.DOTALL)
+        assert match is not None
+        caption_bytes = match.group(1)
+        assert len(caption_bytes) <= 1024
+        assert len(caption_bytes) == 1024
+
+
+
