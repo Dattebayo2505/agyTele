@@ -110,3 +110,15 @@ def test_prompt_directive_steers_english_by_default() -> None:
     assert "English" in t("prompt_language_directive")
     set_language("ru")
     assert "Russian" in t("prompt_language_directive")
+
+
+def test_projects_strings_defined_in_all_languages() -> None:
+    for lang in ("en", "ru"):
+        assert "btn_projects" in STRINGS[lang]
+        assert "btn_new_chat" in STRINGS[lang]
+        assert "btn_back_to_projects" in STRINGS[lang]
+        assert "projects_title" in STRINGS[lang]
+        assert "project_chats_title" in STRINGS[lang]
+        assert "project_chats_none" in STRINGS[lang]
+        assert "toast_new_chat_started" in STRINGS[lang]
+
