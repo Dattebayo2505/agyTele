@@ -491,6 +491,28 @@ def handle_callback(
         parts = data.split(":")
         offset = int(parts[2]) if len(parts) > 2 else 0
         return _render_projects_picker(cs, offset)
+    if data.startswith("proj:"):
+        dir_hash = data[5:]
+        return _render_project_chats_picker(cs, dir_hash)
+    if data.startswith("newchat:"):
+        dir_hash = data[8:]
+        all_projects = _get_recent_projects_from_db()
+        target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
+        if target_proj:
+            cs.chat_dir = target_proj["dir_path"]
+            folder_name = target_proj["folder_name"]
+        elif cs.chat_dir and _dir_hash(cs.chat_dir) == dir_hash:
+            folder_name = os.path.basename(os.path.normpath(cs.chat_dir)) or cs.chat_dir
+        else:
+            folder_name = dir_hash
+        cs.conversation_id = ""
+        cs.has_session = False
+        rep = _render_settings(cs, cfg)
+        return BridgeReply(
+            text=rep.text,
+            keyboard=rep.keyboard,
+            toast=t("toast_new_chat_started", project=folder_name),
+        )
     if data.startswith("stop_turn"):
         import src.turn
         if cq.chat_id in src.turn.ACTIVE_STOPS:
@@ -502,11 +524,24 @@ def handle_callback(
         cs.conversation_id = ""
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=t("toast_session_reset"))
-        
+
     if data.startswith("P:"):
         choice = data[2:]
         cs.conversation_id = choice
         cs.has_session = True
+        db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
+        if os.path.exists(db_path):
+            try:
+                with sqlite3.connect(db_path) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?", (choice,))
+                    row = cursor.fetchone()
+                    if row and row[0]:
+                        paths = _extract_workspace_paths(row[0])
+                        if paths:
+                            cs.chat_dir = paths[0]
+            except Exception:
+                pass
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=t("toast_dialog_selected"))
 

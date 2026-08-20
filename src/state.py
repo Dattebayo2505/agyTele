@@ -75,20 +75,28 @@ def _safe_bool(raw: object) -> bool:
 
 def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
     chat_dir = raw.get("chat_dir")
-    if not isinstance(chat_dir, str):
+    if not isinstance(chat_dir, str) or not chat_dir:
         return None
     p = Path(chat_dir)
+    is_valid_dir = False
     try:
-        # normcase folds case and separators so the same directory spelled
-        # two ways (C:\Users vs c:\users on Windows) still compares equal.
-        # resolve() canonicalizes case only for paths that exist on disk,
-        # so this matters for entries whose directory has been removed.
+        # Case 1: Default per-chat directory under chats_root
         resolved = os.path.normcase(str(p.resolve()))
         root = os.path.normcase(str(chats_root.resolve()))
-        Path(resolved).relative_to(Path(root))
+        try:
+            Path(resolved).relative_to(Path(root))
+            if _CHAT_DIR_RE.match(p.name):
+                is_valid_dir = True
+        except ValueError:
+            pass
+
+        # Case 2: Custom project directory (must be absolute and an existing directory)
+        if not is_valid_dir and p.is_absolute() and p.is_dir():
+            is_valid_dir = True
     except (ValueError, OSError):
         return None
-    if not _CHAT_DIR_RE.match(p.name):
+
+    if not is_valid_dir:
         return None
     raw_projects = raw.get("projects", [])
     projects = []

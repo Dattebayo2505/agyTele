@@ -265,3 +265,62 @@ def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
     assert reply.keyboard[-1][0]["callback_data"] == "nav:projects"
 
 
+def test_handle_callback_nav_projects(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="nav:projects")
+    reply = handle_callback(cq, cs, _cfg())
+    assert reply.keyboard is not None
+    assert any("📁 LinkedTrack" in row[0]["text"] for row in reply.keyboard[:-1])
+
+
+def test_handle_callback_proj_picker(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"proj:{dir_h}")
+    reply = handle_callback(cq, cs, _cfg())
+    assert reply.keyboard is not None
+    assert reply.keyboard[0][0]["callback_data"] == f"newchat:{dir_h}"
+
+
+def test_handle_callback_new_chat(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cs.conversation_id = "old-cid"
+    cs.has_session = True
+    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"newchat:{dir_h}")
+    reply = handle_callback(cq, cs, _cfg())
+    assert cs.conversation_id == ""
+    assert cs.has_session is False
+    assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
+    assert "LinkedTrack" in reply.toast
+
+
+def test_handle_callback_select_conversation(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cs.conversation_id = ""
+    cs.has_session = False
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="P:cid-1")
+    reply = handle_callback(cq, cs, _cfg())
+    assert cs.conversation_id == "cid-1"
+    assert cs.has_session is True
+    assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
+    assert "selected" in reply.toast.lower() or "выбран" in reply.toast.lower()
+
+
+

@@ -159,3 +159,22 @@ def test_save_state_retries_when_replace_is_blocked(tmp_path: Path, monkeypatch)
     save_state(p, State(last_update_id=7, chats={}))
     assert calls["n"] >= 2
     assert load_state(p, tmp_path / "chats").last_update_id == 7
+
+
+def test_load_state_accepts_existing_project_dir(tmp_path: Path) -> None:
+    project_dir = tmp_path / "my_project"
+    project_dir.mkdir()
+    p = tmp_path / "state.json"
+    p.write_text(
+        json.dumps({
+            "last_update_id": 5,
+            "chats": {
+                "123": {"chat_dir": str(project_dir), "has_session": True},
+            },
+        }),
+        encoding="utf-8",
+    )
+    state = load_state(p, tmp_path / "chats")
+    assert state.chats.keys() == {123}
+    assert state.chats[123].chat_dir == str(project_dir)
+
