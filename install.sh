@@ -3,6 +3,12 @@
 # Idempotent: safe to re-run.
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "install.sh targets Linux (systemd --user)." >&2
+    echo "On Windows, run install.ps1 from PowerShell instead." >&2
+    exit 2
+fi
+
 PLUGIN_DIR="${HOME}/.gemini/extensions/antigravity-telegram-bridge"
 RUNTIME_DIR="${HOME}/.antigravity/bridge"
 LOG_DIR="${RUNTIME_DIR}/logs"
