@@ -106,3 +106,29 @@ def test_service_logs_handles_cyrillic(tmp_path) -> None:
     ok, out = compat.service_logs(1, log)
     assert ok is True
     assert "Остановлено" in out
+
+
+def test_windows_spawn_kwargs_includes_no_window() -> None:
+    from src.platform_compat import _windows
+
+    kwargs = _windows.spawn_kwargs()
+    assert "creationflags" in kwargs
+    flags = kwargs["creationflags"]
+    assert flags & _windows._CREATE_NO_WINDOW
+    assert flags & _windows._CREATE_NEW_PROCESS_GROUP
+
+
+def test_windows_schtasks_passes_replace_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    from src.platform_compat import _windows
+
+    captured_kwargs: dict = {}
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        captured_kwargs.update(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _windows._schtasks("/Query")
+    assert captured_kwargs.get("errors") == "replace"
+    assert captured_kwargs.get("creationflags") == _windows._CREATE_NO_WINDOW

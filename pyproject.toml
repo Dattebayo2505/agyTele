@@ -21,10 +21,13 @@ dev = [
     "pytest-httpx>=0.30",
 ]
 
+[project.scripts]
+agy-to-tg = "src.daemon:main"
+agy-control = "src.control:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-addopts = "--basetemp=.pytest_tmp"

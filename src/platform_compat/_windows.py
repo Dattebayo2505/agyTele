@@ -19,7 +19,7 @@ _CREATE_NO_WINDOW = 0x08000000
 
 def spawn_kwargs() -> dict[str, object]:
     """Extra kwargs for create_subprocess_exec so agy gets its own group."""
-    return {"creationflags": _CREATE_NEW_PROCESS_GROUP}
+    return {"creationflags": _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW}
 
 
 async def kill_process_tree(process: object) -> None:
@@ -137,7 +137,7 @@ TASK_NAME = "AntigravityTelegramBridge"
 def _schtasks(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["schtasks", *args],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
         creationflags=_CREATE_NO_WINDOW,
     )
 

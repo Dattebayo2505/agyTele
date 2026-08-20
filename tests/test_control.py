@@ -148,38 +148,33 @@ def test_setup_reports_missing_agy_binary(
     """When `agy` is not on PATH, setup reports it gracefully (no crash)."""
     import src.control as control_mod
 
-    plugin_dir = Path(control_mod.__file__).resolve().parent.parent
-    real_cfg = plugin_dir / "config.json"
-    cleanup_needed = not real_cfg.exists()
-    if cleanup_needed:
-        real_cfg.write_text(
-            '{"telegram": {"bot_token": "12345:abc", "allowed_user_ids": [42]}, '
-            '"agy": {"mode": "code"}}'
-        )
-    try:
-        original = subprocess.run
+    tmp_cfg = tmp_path / "config.json"
+    tmp_cfg.write_text(
+        '{"telegram": {"bot_token": "12345:abc", "allowed_user_ids": [42]}, '
+        '"agy": {"mode": "code"}}'
+    )
+    monkeypatch.setattr(control_mod, "_cfg_path", lambda: tmp_cfg)
 
-        def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
-            if isinstance(cmd, list) and cmd and cmd[0] == "agy":
-                raise FileNotFoundError("[Errno 2] No such file: 'agy'")
-            return original(cmd, **kw)
+    original = subprocess.run
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+        if isinstance(cmd, list) and cmd and cmd[0] == "agy":
+            raise FileNotFoundError("[Errno 2] No such file: 'agy'")
+        return original(cmd, **kw)
 
-        import httpx
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
-        class _FakeResp:
-            def json(self) -> dict:
-                return {"ok": True, "result": {"username": "test_bot"}}
+    import httpx
 
-        monkeypatch.setattr(httpx, "get", lambda *a, **kw: _FakeResp())
+    class _FakeResp:
+        def json(self) -> dict:
+            return {"ok": True, "result": {"username": "test_bot"}}
 
-        result = control_mod.handle({"action": "setup"})
-        assert "agy CLI not on PATH" in result["output"]
-        assert result["ok"] is False
-    finally:
-        if cleanup_needed and real_cfg.exists():
-            real_cfg.unlink()
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _FakeResp())
+
+    result = control_mod.handle({"action": "setup"})
+    assert "agy CLI not on PATH" in result["output"]
+    assert result["ok"] is False
 
 def test_setup_report_includes_uv_check() -> None:
     """The extension manifest invokes the tool via `uv run`, so a missing

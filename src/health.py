@@ -88,32 +88,42 @@ def _metrics_body() -> bytes:
 
 async def _handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
-        req = (await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)).decode().strip()
-    except (asyncio.TimeoutError, ValueError):
-        writer.close()
-        return
+        try:
+            req = (await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)).decode().strip()
+        except (asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, ConnectionError, OSError):
+            return
 
-    path = req.split(" ")[1] if " " in req else "/"
+        path = req.split(" ")[1] if " " in req else "/"
 
-    # Drain headers
-    try:
-        while True:
-            line = await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)
-            if line in (b"\r\n", b""):
-                break
-    except (asyncio.TimeoutError, ValueError):
+        # Drain headers
+        try:
+            while True:
+                line = await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)
+                if line in (b"\r\n", b""):
+                    break
+        except (asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, ConnectionError, OSError):
+            pass
+
+        if path == "/metrics":
+            body, ct = _metrics_body(), "text/plain; version=0.0.4"
+        else:
+            body, ct = _health_body(), "application/json"
+
+        resp = (f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+        writer.write(resp + body)
+        await writer.drain()
+    except (ConnectionError, OSError):
         pass
+    finally:
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
 
-    if path == "/metrics":
-        body, ct = _metrics_body(), "text/plain; version=0.0.4"
-    else:
-        body, ct = _health_body(), "application/json"
 
-    resp = (f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n"
-            f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
-    writer.write(resp + body)
-    await writer.drain()
-    writer.close()
+_handle_client = _handler
 
 
 async def start_server(host: str = HEALTH_HOST, port: int = HEALTH_PORT) -> asyncio.AbstractServer:

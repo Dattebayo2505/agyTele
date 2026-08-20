@@ -9,7 +9,7 @@ from src.turn import StatusUpdater
 @pytest.mark.asyncio
 async def test_status_updater_throttling():
     tg = AsyncMock()
-    updater = StatusUpdater(tg, 123, 456)
+    updater = StatusUpdater(tg, 123, 456, min_interval=0.01)
     
     # First update should happen immediately
     await updater.update("Status 1")
@@ -24,7 +24,7 @@ async def test_status_updater_throttling():
     assert tg.edit_message_text.call_count == 1
     
     # Wait for delay to pass
-    await asyncio.sleep(2.5)
+    await asyncio.sleep(0.025)
     
     # Now the delayed update should have fired
     assert tg.edit_message_text.call_count == 2
