@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
+
 
 class ConfigError(Exception):
     """Raised when config.json is missing, malformed, or fails validation."""
@@ -35,6 +37,7 @@ class AgyConfig:
 class Config:
     telegram: TelegramConfig
     agy: AgyConfig
+    language: str = DEFAULT_LANGUAGE  # UI language; see src/strings.py
 
 
 def load_config(path: Path) -> Config:
@@ -95,7 +98,16 @@ def load_config(path: Path) -> Config:
             f"agy.mode must be one of {sorted(_VALID_MODES)}, got {mode!r}"
         )
 
+    language = raw.get("language")
+    if language is None:
+        language = DEFAULT_LANGUAGE
+    if not isinstance(language, str) or language not in SUPPORTED_LANGUAGES:
+        raise ConfigError(
+            f"language must be one of {sorted(SUPPORTED_LANGUAGES)}, got {language!r}"
+        )
+
     return Config(
+        language=language,
         telegram=TelegramConfig(
             bot_token=bot_token,
             allowed_user_ids=list(allowed_user_ids),

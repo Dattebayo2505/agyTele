@@ -7,6 +7,7 @@ import time
 from typing import TYPE_CHECKING
 
 from src.agy_runner import run_agy
+from src.strings import t
 
 if TYPE_CHECKING:
     from src.config import Config
@@ -26,7 +27,7 @@ class StatusUpdater:
         self.chat_id = chat_id
         self.message_id = message_id
         self.last_update = 0.0
-        self.current_text = "Инициализация..."
+        self.current_text = t("initializing")
         self.pending_task = None
         self.closed = False
         self.start_time = time.time()
@@ -73,7 +74,7 @@ class StatusUpdater:
                 self.chat_id, 
                 self.message_id, 
                 display_text,
-                keyboard=[[{"text": "🛑 Остановить", "callback_data": f"stop_turn:{self.chat_id}"}]]
+                keyboard=[[{"text": t("btn_stop"), "callback_data": f"stop_turn:{self.chat_id}"}]]
             )
         except Exception:
             pass
@@ -95,8 +96,8 @@ async def execute_agy(
     try:
         sent = await tg.send_message(
             chat_id, 
-            "🔄 Думаю...", 
-            keyboard=[[{"text": "🛑 Остановить", "callback_data": f"stop_turn:{chat_id}"}]],
+            t("thinking"),
+            keyboard=[[{"text": t("btn_stop"), "callback_data": f"stop_turn:{chat_id}"}]],
             message_thread_id=msg.message_thread_id,
             reply_to_message_id=msg.message_id if chat_id < 0 else None
         )
@@ -147,9 +148,9 @@ async def execute_agy(
                 if len(extra) > 60:
                     extra = extra[:57] + "..."
                 
-                await updater.update(f"🛠 Выполняю: {tool}{extra}")
+                await updater.update(t("executing_tool", tool=tool, extra=extra))
             elif stype == "agent_response" and state == "ACTIVE":
-                await updater.update("💬 Формирую ответ...")
+                await updater.update(t("composing_reply"))
 
     hb_stop = asyncio.Event()
     hb_task = asyncio.create_task(_heartbeat(tg, chat_id, msg.message_thread_id, hb_stop))
@@ -290,11 +291,11 @@ async def _run_agy_with_retry(
         if updater:
             if delay == 0.0:
                 await updater.update(
-                    f"🔄 Ошибка / Сервер занят, моментальный повтор ({attempt}/{_MAX_RETRIES})…"
+                    t("retry_instant", attempt=attempt, total=_MAX_RETRIES)
                 )
             else:
                 await updater.update(
-                    f"🌐 Сервер занят, повтор через {int(delay)}с ({attempt}/{_MAX_RETRIES})…"
+                    t("retry_delayed", delay=int(delay), attempt=attempt, total=_MAX_RETRIES)
                 )
 
         if delay > 0:

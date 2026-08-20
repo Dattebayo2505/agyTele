@@ -28,13 +28,13 @@ class _FakeMsg:
 async def test_start_command() -> None:
     reply = await handle_text_command(_FakeMsg("/start"), _state(), _cfg())
     assert reply is not None
-    assert "Привет" in reply.text
+    assert "Hi" in reply.text
 
 
 async def test_help_command() -> None:
     reply = await handle_text_command(_FakeMsg("/help"), _state(), _cfg())
     assert reply is not None
-    assert "Команды" in reply.text
+    assert "Commands" in reply.text
 
 
 async def test_info_shows_default_model() -> None:
@@ -46,13 +46,13 @@ async def test_info_shows_default_model() -> None:
 async def test_info_no_session() -> None:
     reply = await handle_text_command(_FakeMsg("/info"), _state(), _cfg())
     assert reply is not None
-    assert "чистая" in reply.text.lower()
+    assert "clean" in reply.text.lower()
 
 
 async def test_thinking_not_available() -> None:
     reply = await handle_text_command(_FakeMsg("/thinking on"), _state(), _cfg())
     assert reply is not None
-    assert "недоступно" in reply.text.lower()
+    assert "available" in reply.text.lower()
 
 
 async def test_model_picker() -> None:
@@ -101,7 +101,7 @@ async def test_callback_reset() -> None:
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="R")
     reply = handle_callback(cq, cs, _cfg())
     assert cs.has_session is False
-    assert "сброшена" in reply.toast.lower()
+    assert "reset" in reply.toast.lower()
 
 
 async def test_callback_mode_choice() -> None:

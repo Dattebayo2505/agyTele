@@ -203,7 +203,7 @@ async def test_prompt_photo_too_large() -> None:
     msg = _FakeMsg(photo=[{"file_id": "abc", "file_size": MAX_PHOTO_SIZE + 1}])
     result = await build_media_prompt(msg, tg, _FakeState(), _FakeCfg())
     assert result is None
-    assert any("большо" in s for _, s in tg.sent)
+    assert any("too large" in s.lower() for _, s in tg.sent)
 
 
 async def test_prompt_document_too_large() -> None:
@@ -218,7 +218,7 @@ async def test_prompt_document_too_large() -> None:
     )
     result = await build_media_prompt(msg, tg, _FakeState(), _FakeCfg())
     assert result is None
-    assert any("большо" in s for _, s in tg.sent)
+    assert any("too large" in s.lower() for _, s in tg.sent)
 
 
 async def test_prompt_document_unsupported_mime() -> None:
@@ -233,7 +233,7 @@ async def test_prompt_document_unsupported_mime() -> None:
     )
     result = await build_media_prompt(msg, tg, _FakeState(), _FakeCfg())
     assert result is None
-    assert any("Неподдерживаем" in s for _, s in tg.sent)
+    assert any("unsupported" in s.lower() for _, s in tg.sent)
 
 
 async def test_prompt_document_injects_path(tmp_path: Path) -> None:
@@ -266,7 +266,7 @@ async def test_prompt_download_error_reported(tmp_path: Path) -> None:
     )
     result = await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg())
     assert result is None
-    assert any("Ошибка загрузки" in s for _, s in tg.sent)
+    assert any("upload error" in s.lower() for _, s in tg.sent)
 
 
 async def test_prompt_both_text_and_media(tmp_path: Path) -> None:

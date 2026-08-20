@@ -30,7 +30,7 @@ async def test_submit_second_message_while_active_is_enqueued() -> None:
     await q.submit(_msg(user_id=1))
     status = await q.submit(_msg(user_id=2))
     assert status is not None
-    assert "очередь" in status.lower() or "#1" in status
+    assert "queue" in status.lower() or "#1" in status
 
 
 async def test_owner_bypasses_queue_even_when_active() -> None:
@@ -46,7 +46,7 @@ async def test_queue_overflow_returns_rejection() -> None:
     for uid in range(1, 6):
         await q.submit(_msg(user_id=uid))
     status = await q.submit(_msg(user_id=99))
-    assert "переполнена" in status.lower()
+    assert "full" in status.lower()
 
 
 async def test_next_pops_fifo_order() -> None:

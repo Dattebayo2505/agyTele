@@ -1,0 +1,327 @@
+"""User-facing message catalogue.
+
+English is the default. Russian is preserved because the upstream project
+is Russian-first — select it with `"language": "ru"` in config.json.
+
+Only strings the Telegram user sees belong here. Log messages stay in
+English at their call sites: they are read by operators, not end users,
+and `docs/operations.md` quotes them verbatim.
+
+The active language is process-wide state set once at startup by
+`src.daemon.main`. The bridge serves one configured language per process,
+so threading a language argument through every call site would add
+plumbing without adding capability.
+"""
+from __future__ import annotations
+
+DEFAULT_LANGUAGE = "en"
+SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "ru")
+
+STRINGS: dict[str, dict[str, str]] = {
+    "en": {
+        # ── Prompt steering ────────────────────────────────────────────
+        # Appended to every prompt. agy's system prompt ignores the
+        # account's preferred-language setting, so the reply language is
+        # steered explicitly here.
+        "prompt_language_directive": (
+            "\n\n[Please respond in English.]"
+        ),
+
+        # ── /start and /help ───────────────────────────────────────────
+        "welcome": (
+            "👋 Hi! I'm your Telegram bot for Antigravity.\n\n"
+            "Send me any message and I'll pass it to the agy agent. "
+            "Each chat or topic gets its own separate session.\n\n"
+            "Commands: /start · /help · /status · /settings · /model · /mode · /reset"
+        ),
+        "help": (
+            "📖 Antigravity bridge help\n\n"
+            "Send any text to talk to agy.\n\n"
+            "Commands:\n"
+            "/status   — system and current chat summary\n"
+            "/settings — control panel with buttons\n"
+            "/model    — choose a model (overrides the chat's settings)\n"
+            "/effort   — choose an effort level (low/medium/high)\n"
+            "/timeout  — agent run timeout (e.g. 30m, 1h)\n"
+            "/mode     — choose a mode (Code or Plan)\n"
+            "/reset    — start a clean agy session for this chat\n"
+            "/info     — same as /status\n"
+            "/image on|off — turn photo processing on or off\n"
+            "/files    — list recent files\n"
+            "/start, /help — show these messages\n\n"
+            "Per-chat settings take priority over config.json."
+        ),
+
+        # ── Status ─────────────────────────────────────────────────────
+        "status_session_active": "active (continuing)",
+        "status_session_fresh": "clean (new session)",
+        "status": (
+            "🟢 Antigravity bridge status\n"
+            "Model:      {model}  [{model_src}]\n"
+            "Mode:       {mode}  [{mode_src}]\n"
+            "Effort:     {effort}\n"
+            "Timeout:    {timeout}\n"
+            "\n"
+            "This chat:\n"
+            "  Session:  {session}\n"
+            "  Turns:    {turns}\n"
+            "  Folder:   {workdir}"
+        ),
+
+        # ── Keyboards ──────────────────────────────────────────────────
+        "btn_change_model": "🤖 Change model",
+        "btn_change_mode": "🛡 Change mode",
+        "btn_change_effort": "⚙️ Change effort",
+        "btn_projects": "📁 Conversations",
+        "btn_reset_session": "🧹 Reset session",
+        "btn_refresh": "🔄 Refresh",
+        "btn_default_from_config": "Default (from config)",
+        "btn_back_to_settings": "← Back to settings",
+        "btn_back": "⬅️ Back",
+        "btn_more": "10 more ➡️",
+        "btn_prev": "⬅️ Prev",
+        "btn_stop": "🛑 Stop",
+
+        # ── Pickers ────────────────────────────────────────────────────
+        "effort_picker": "⚙️ Choose an effort level for this chat\n\nCurrent: {current}",
+        "model_picker": "🤖 Choose a model for this chat\n\nCurrent: {current}  [{src}]",
+        "mode_picker": "🛡 Choose a mode for this chat\n\nCurrent: {current}  [{src}]",
+        "projects_title": "📁 **Select a session:**\n\nChoose a conversation from the whole server:",
+        "projects_none": "No saved conversations",
+        "projects_current_chat": "[This chat] {snippet}",
+
+        # ── Command responses ──────────────────────────────────────────
+        "effort_set": "⚙️ Effort set to {value}",
+        "effort_usage": "⚙️ Usage: /effort low | medium | high",
+        "timeout_set": "⏱️ Timeout set to {value}",
+        "timeout_usage": "⏱️ Usage: /timeout <duration> (for example: 30m, 1h, 5m)",
+        "model_changed": "🤖 Model changed to {value}",
+        "model_unsupported": "⚠️ Unsupported model: {value}",
+        "mode_changed": "🛡 Mode changed to {value}",
+        "mode_unsupported": "⚠️ Unsupported mode: {value}",
+        "reset_done": "🧹 Session reset. The next message will start a clean session.",
+        "stop_requested": "🛑 Stopping the agent...",
+        "stop_none": "⚠️ No active task to stop.",
+        "thinking_unavailable": "💭 Showing the thinking process isn't available in this mode.",
+        "thinking_already_hidden": "💭 The thinking process is already hidden.",
+        "thinking_unsupported": "💭 The thinking process isn't supported.",
+        "compact_unavailable": "🗜️ Context compaction isn't available.",
+        "image_on": "📸 Photo processing: ON",
+        "image_off": "📸 Photo processing: OFF",
+        "image_toggle_unavailable": "📸 Photo processing can't be toggled.",
+        "files_empty": "📂 The folder is empty.",
+        "files_recent": "📂 Recent files:",
+        "queue_in_logs": "📋 Queue status is available in the server logs.",
+
+        # ── Callback toasts ────────────────────────────────────────────
+        "stopping": "Stopping...",
+        "toast_stop_sent": "Stop request sent",
+        "no_active_task": "No active task",
+        "toast_nothing_running": "Nothing is running",
+        "toast_session_reset": "Session reset",
+        "toast_dialog_selected": "Conversation selected",
+        "toast_defaults": "Default settings",
+        "toast_model": "Model: {value}",
+        "toast_effort": "Effort: {value}",
+        "toast_mode": "Mode: {value}",
+        "toast_unknown_choice": "Unknown choice",
+
+        # ── Turn lifecycle ─────────────────────────────────────────────
+        "initializing": "Initializing...",
+        "thinking": "🔄 Thinking...",
+        "executing_tool": "🛠 Running: {tool}{extra}",
+        "composing_reply": "💬 Composing a reply...",
+        "retry_instant": "🔄 Error / server busy, retrying now ({attempt}/{total})…",
+        "retry_delayed": "🌐 Server busy, retrying in {delay}s ({attempt}/{total})…",
+        "stopped_by_user": "[Stopped by user]",
+
+        # ── Queue ──────────────────────────────────────────────────────
+        "queue_updated": "⏳ Message updated (queue #{position})",
+        "queue_full": "🚫 The queue is full. Please try again shortly.",
+        "queue_position": "⏳ Queued (position #{position}). Processing will start soon…",
+
+        # ── Daemon replies ─────────────────────────────────────────────
+        "turn_timed_out": "⚠️ Timed out waiting for a reply.",
+        "turn_stopped": "🛑 Execution stopped.",
+        "agy_failed": (
+            "⚠️ agy exited with an error (code {code}). "
+            "If this keeps happening, try /reset"
+        ),
+        "empty_reply": "(empty reply)",
+        "rate_limited": "⏳ Too many messages. Please wait {wait}s.",
+        "internal_error": (
+            "❌ An internal bridge error occurred while handling your request. "
+            "Please try again."
+        ),
+        "internal_error_toast": "❌ Internal error. Please try again.",
+
+        # ── Media ──────────────────────────────────────────────────────
+        "photo_too_large": "📸 Photo is too large (max 10MB)",
+        "photo_download_error": "⚠️ Photo upload error: {error}",
+        "file_too_large": "📎 File is too large (max 20MB)",
+        "unsupported_format": "⛔ Unsupported format: {name}",
+        "file_download_error": "⚠️ Upload error: {error}",
+    },
+    "ru": {
+        "prompt_language_directive": (
+            "\n\n[Please respond in Russian language. System prompt ignores "
+            "preferred language, so always force Russian output.]"
+        ),
+
+        "welcome": (
+            "👋 Привет! Я твой Telegram-бот для Antigravity.\n\n"
+            "Отправь мне любое сообщение, и я передам его агенту agy. "
+            "Для каждого чата или темы создается своя отдельная сессия.\n\n"
+            "Команды: /start · /help · /status · /settings · /model · /mode · /reset"
+        ),
+        "help": (
+            "📖 Справка по мосту Antigravity\n\n"
+            "Отправьте любой текст для общения с agy.\n\n"
+            "Команды:\n"
+            "/status   — сводка по системе и текущему чату\n"
+            "/settings — панель управления с кнопками\n"
+            "/model    — выбрать модель (переопределяет настройки для чата)\n"
+            "/effort   — выбрать уровень effort (low/medium/high)\n"
+            "/timeout  — таймаут работы агента (напр. 30m, 1h)\n"
+            "/mode     — выбрать режим (Code или Plan)\n"
+            "/reset    — начать чистую сессию agy для этого чата\n"
+            "/info     — то же, что и /status\n"
+            "/image on|off — вкл/выкл обработку фото\n"
+            "/files    — список недавних файлов\n"
+            "/start, /help — показать эти сообщения\n\n"
+            "Настройки для конкретного чата имеют приоритет над config.json."
+        ),
+
+        "status_session_active": "активна (продолжение)",
+        "status_session_fresh": "чистая (новая сессия)",
+        "status": (
+            "🟢 Статус моста Antigravity\n"
+            "Модель:     {model}  [{model_src}]\n"
+            "Режим:      {mode}  [{mode_src}]\n"
+            "Effort:     {effort}\n"
+            "Таймаут:    {timeout}\n"
+            "\n"
+            "Этот чат:\n"
+            "  Сессия:   {session}\n"
+            "  Ходов:    {turns}\n"
+            "  Папка:    {workdir}"
+        ),
+
+        "btn_change_model": "🤖 Сменить модель",
+        "btn_change_mode": "🛡 Сменить режим",
+        "btn_change_effort": "⚙️ Изменить Effort",
+        "btn_projects": "📁 Диалоги",
+        "btn_reset_session": "🧹 Сбросить сессию",
+        "btn_refresh": "🔄 Обновить",
+        "btn_default_from_config": "По умолчанию (из конфига)",
+        "btn_back_to_settings": "← Назад к настройкам",
+        "btn_back": "⬅️ Назад",
+        "btn_more": "Ещё 10 ➡️",
+        "btn_prev": "⬅️ Пред.",
+        "btn_stop": "🛑 Остановить",
+
+        "effort_picker": "⚙️ Выберите effort для этого чата\n\nТекущий: {current}",
+        "model_picker": "🤖 Выберите модель для этого чата\n\nТекущая: {current}  [{src}]",
+        "mode_picker": "🛡 Выберите режим для этого чата\n\nТекущий: {current}  [{src}]",
+        "projects_title": "📁 **Выбор сессии:**\n\nВыберите диалог со всего сервера:",
+        "projects_none": "Нет сохраненных диалогов",
+        "projects_current_chat": "[Текущий чат] {snippet}",
+
+        "effort_set": "⚙️ Effort установлен на {value}",
+        "effort_usage": "⚙️ Используйте: /effort low | medium | high",
+        "timeout_set": "⏱️ Таймаут установлен на {value}",
+        "timeout_usage": "⏱️ Используйте: /timeout <время> (например: 30m, 1h, 5m)",
+        "model_changed": "🤖 Модель изменена на {value}",
+        "model_unsupported": "⚠️ Неподдерживаемая модель: {value}",
+        "mode_changed": "🛡 Режим изменен на {value}",
+        "mode_unsupported": "⚠️ Неподдерживаемый режим: {value}",
+        "reset_done": "🧹 Сессия сброшена. Следующее сообщение начнет чистую сессию.",
+        "stop_requested": "🛑 Остановка агента...",
+        "stop_none": "⚠️ Нет активной задачи для остановки.",
+        "thinking_unavailable": "💭 Отображение процесса мышления недоступно в этом режиме.",
+        "thinking_already_hidden": "💭 Процесс мышления уже скрыт.",
+        "thinking_unsupported": "💭 Процесс мышления не поддерживается.",
+        "compact_unavailable": "🗜️ Сжатие контекста недоступно.",
+        "image_on": "📸 Обработка фото: ВКЛ",
+        "image_off": "📸 Обработка фото: ВЫКЛ",
+        "image_toggle_unavailable": "📸 Переключение обработки фото недоступно.",
+        "files_empty": "📂 Папка пуста.",
+        "files_recent": "📂 Недавние файлы:",
+        "queue_in_logs": "📋 Статус очереди доступен в логах сервера.",
+
+        "stopping": "Останавливаю...",
+        "toast_stop_sent": "Запрос на остановку отправлен",
+        "no_active_task": "Нет активной задачи",
+        "toast_nothing_running": "Ничего не выполняется",
+        "toast_session_reset": "Сессия сброшена",
+        "toast_dialog_selected": "Диалог выбран",
+        "toast_defaults": "Настройки по умолчанию",
+        "toast_model": "Модель: {value}",
+        "toast_effort": "Effort: {value}",
+        "toast_mode": "Mode: {value}",
+        "toast_unknown_choice": "Неизвестный выбор",
+
+        "initializing": "Инициализация...",
+        "thinking": "🔄 Думаю...",
+        "executing_tool": "🛠 Выполняю: {tool}{extra}",
+        "composing_reply": "💬 Формирую ответ...",
+        "retry_instant": "🔄 Ошибка / Сервер занят, моментальный повтор ({attempt}/{total})…",
+        "retry_delayed": "🌐 Сервер занят, повтор через {delay}с ({attempt}/{total})…",
+        "stopped_by_user": "[Остановлено пользователем]",
+
+        "queue_updated": "⏳ Сообщение обновлено (очередь #{position})",
+        "queue_full": "🚫 Очередь переполнена. Попробуйте чуть позже.",
+        "queue_position": "⏳ В очереди (позиция #{position}). Скоро начнется обработка…",
+
+        "turn_timed_out": "⚠️ Время ожидания ответа истекло.",
+        "turn_stopped": "🛑 Выполнение остановлено.",
+        "agy_failed": (
+            "⚠️ agy завершился с ошибкой (код {code}). "
+            "Если ошибка повторяется, попробуйте /reset"
+        ),
+        "empty_reply": "(пустой ответ)",
+        "rate_limited": "⏳ Слишком много сообщений. Подождите {wait}с.",
+        "internal_error": (
+            "❌ Произошла внутренняя ошибка моста при обработке запроса. "
+            "Пожалуйста, повторите попытку."
+        ),
+        "internal_error_toast": "❌ Внутренняя ошибка. Повторите попытку.",
+
+        "photo_too_large": "📸 Фото слишком большое (макс. 10МБ)",
+        "photo_download_error": "⚠️ Ошибка загрузки фото: {error}",
+        "file_too_large": "📎 Файл слишком большой (макс. 20МБ)",
+        "unsupported_format": "⛔ Неподдерживаемый формат: {name}",
+        "file_download_error": "⚠️ Ошибка загрузки: {error}",
+    },
+}
+
+_active_language = DEFAULT_LANGUAGE
+
+
+def set_language(code: str) -> None:
+    """Select the catalogue used by `t`. Unknown codes fall back to the default."""
+    global _active_language
+    _active_language = code if code in STRINGS else DEFAULT_LANGUAGE
+
+
+def get_language() -> str:
+    return _active_language
+
+
+def t(key: str, /, **params: object) -> str:
+    """Look up `key` in the active language and interpolate `params`.
+
+    Falls back to English, then to the key itself, so a missing string
+    shows up as a visible marker rather than crashing a turn mid-flight.
+    """
+    text = STRINGS.get(_active_language, {}).get(key)
+    if text is None:
+        text = STRINGS[DEFAULT_LANGUAGE].get(key)
+    if text is None:
+        return key
+    if not params:
+        return text
+    try:
+        return text.format(**params)
+    except (KeyError, IndexError):
+        return text

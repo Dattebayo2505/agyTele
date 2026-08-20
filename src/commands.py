@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from src.media import clean_inbox, list_inbox
 from src.models import FALLBACK_MODELS, get_available_models
 from src.state import is_valid_model
+from src.strings import t
 from src.telegram import InlineKeyboard
 
 if TYPE_CHECKING:
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
     from src.state import ChatState
     from src.telegram import CallbackQuery, InboundMessage
 
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-3.7-flash"
 
 EFFORT_CHOICES: tuple[str, ...] = ("low", "medium", "high")
 MODE_CHOICES: tuple[tuple[str, str], ...] = (
@@ -26,30 +27,7 @@ MODE_CHOICES: tuple[tuple[str, str], ...] = (
 )
 _DEFAULT_TOKEN = "_DEFAULT"
 
-WELCOME_TEXT = (
-    "👋 Привет! Я твой Telegram-бот для Antigravity.\n\n"
-    "Отправь мне любое сообщение, и я передам его агенту agy. "
-    "Для каждого чата или темы создается своя отдельная сессия.\n\n"
-    "Команды: /start · /help · /status · /settings · /model · /mode · /reset"
-)
-
-HELP_TEXT = (
-    "📖 Справка по мосту Antigravity\n\n"
-    "Отправьте любой текст для общения с agy.\n\n"
-    "Команды:\n"
-    "/status   — сводка по системе и текущему чату\n"
-    "/settings — панель управления с кнопками\n"
-    "/model    — выбрать модель (переопределяет настройки для чата)\n"
-    "/effort   — выбрать уровень effort (low/medium/high)\n"
-    "/timeout  — таймаут работы агента (напр. 30m, 1h)\n"
-    "/mode     — выбрать режим (Code или Plan)\n"
-    "/reset    — начать чистую сессию agy для этого чата\n"
-    "/info     — то же, что и /status\n"
-    "/image on|off — вкл/выкл обработку фото\n"
-    "/files    — список недавних файлов\n"
-    "/start, /help — показать эти сообщения\n\n"
-    "Настройки для конкретного чата имеют приоритет над config.json."
-)
+# User-facing text lives in src/strings.py — see the `language` config key.
 
 
 @dataclass(frozen=True)
@@ -78,35 +56,35 @@ def _effective_mode(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
 def render_status(cs: "ChatState", cfg: "Config") -> str:
     model, model_src = _effective_model(cs, cfg)
     mode, mode_src = _effective_mode(cs, cfg)
-    session = "активна (продолжение)" if cs.has_session else "чистая (новая сессия)"
+    session = t("status_session_active") if cs.has_session else t("status_session_fresh")
     home = os.path.expanduser("~")
     workdir = cs.chat_dir.replace(home, "~", 1)
-    return (
-        "🟢 Статус моста Antigravity\n"
-        f"Модель:     {model}  [{model_src}]\n"
-        f"Режим:      {mode}  [{mode_src}]\n" \
-        f"Effort:     {cs.effort or 'default'}\n" \
-        f"Таймаут:    {cs.print_timeout or '15m'}\n"
-        "\n"
-        "Этот чат:\n"
-        f"  Сессия:   {session}\n"
-        f"  Ходов:    {cs.turn_count}\n"
-        f"  Папка:    {workdir}"
+    return t(
+        "status",
+        model=model,
+        model_src=model_src,
+        mode=mode,
+        mode_src=mode_src,
+        effort=cs.effort or "default",
+        timeout=cs.print_timeout or "15m",
+        session=session,
+        turns=cs.turn_count,
+        workdir=workdir,
     )
 
 
 def _settings_keyboard() -> InlineKeyboard:
     return [
         [
-            {"text": "🤖 Сменить модель", "callback_data": "nav:model"},
-            {"text": "🛡 Сменить режим", "callback_data": "nav:mode"},
+            {"text": t("btn_change_model"), "callback_data": "nav:model"},
+            {"text": t("btn_change_mode"), "callback_data": "nav:mode"},
         ],
         [
-            {"text": "⚙️ Изменить Effort", "callback_data": "nav:effort"},
-            {"text": "📁 Диалоги", "callback_data": "nav:projects"},
+            {"text": t("btn_change_effort"), "callback_data": "nav:effort"},
+            {"text": t("btn_projects"), "callback_data": "nav:projects"},
         ],
-        [{"text": "🧹 Сбросить сессию", "callback_data": "R"}],
-        [{"text": "🔄 Обновить", "callback_data": "nav:settings"}],
+        [{"text": t("btn_reset_session"), "callback_data": "R"}],
+        [{"text": t("btn_refresh"), "callback_data": "nav:settings"}],
     ]
 
 
@@ -119,9 +97,9 @@ def _model_keyboard(current_per_chat: str) -> InlineKeyboard:
         rows.append([{"text": label, "callback_data": f"m:{model_id}"}])
     default_marker = "● " if not current_per_chat else "○ "
     rows.append([
-        {"text": default_marker + "По умолчанию (из конфига)", "callback_data": f"m:{_DEFAULT_TOKEN}"}
+        {"text": default_marker + t("btn_default_from_config"), "callback_data": f"m:{_DEFAULT_TOKEN}"}
     ])
-    rows.append([{"text": "← Назад к настройкам", "callback_data": "nav:settings"}])
+    rows.append([{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}])
     return rows
 
 
@@ -133,8 +111,8 @@ def _mode_keyboard(current_per_chat: str) -> InlineKeyboard:
     default_marker = "● " if not current_per_chat else "○ "
     return [
         cells,
-        [{"text": default_marker + "По умолчанию (из конфига)", "callback_data": f"M:{_DEFAULT_TOKEN}"}],
-        [{"text": "← Назад к настройкам", "callback_data": "nav:settings"}],
+        [{"text": default_marker + t("btn_default_from_config"), "callback_data": f"M:{_DEFAULT_TOKEN}"}],
+        [{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}],
     ]
 
 
@@ -150,14 +128,14 @@ def _effort_keyboard(current_per_chat: str) -> InlineKeyboard:
         rows.append([{"text": marker + e, "callback_data": f"e:{e}"}])
     default_marker = "● " if not current_per_chat else "○ "
     rows.append([
-        {"text": default_marker + "По умолчанию (из конфига)", "callback_data": f"e:{_DEFAULT_TOKEN}"}
+        {"text": default_marker + t("btn_default_from_config"), "callback_data": f"e:{_DEFAULT_TOKEN}"}
     ])
-    rows.append([{"text": "← Назад к настройкам", "callback_data": "nav:settings"}])
+    rows.append([{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}])
     return rows
 
 def _render_effort_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
     return BridgeReply(
-        text=f"⚙️ Выберите effort для этого чата\n\nТекущий: {cs.effort or 'default'}",
+        text=t("effort_picker", current=cs.effort or "default"),
         keyboard=_effort_keyboard(cs.effort),
     )
 
@@ -211,7 +189,10 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
         for p in cs.projects:
             pid = p.get("id")
             if pid and pid not in seen_ids:
-                projects.append({"id": pid, "snippet": f"[Текущий чат] {p.get('snippet')}"})
+                projects.append({
+                    "id": pid,
+                    "snippet": t("projects_current_chat", snippet=p.get("snippet")),
+                })
                 seen_ids.add(pid)
                 
     # 3. Add SQLite projects
@@ -227,7 +208,7 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
         projects = projects[:10]
 
     if not projects:
-        rows.append([{"text": "Нет сохраненных диалогов", "callback_data": "nav:settings"}])
+        rows.append([{"text": t("projects_none"), "callback_data": "nav:settings"}])
     for p in projects:
         marker = "● " if p.get("id") == cs.conversation_id else "○ "
         text = marker + p.get("snippet", "")
@@ -235,23 +216,20 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
             text = text[:37] + "..."
         rows.append([{"text": text, "callback_data": f"P:{p.get('id')}"}])
         
-    nav_row = [{"text": "⬅️ Назад", "callback_data": "nav:settings"}]
+    nav_row = [{"text": t("btn_back"), "callback_data": "nav:settings"}]
     if has_more:
-        nav_row.append({"text": "Ещё 10 ➡️", "callback_data": f"nav:projects:{offset + 10}"})
+        nav_row.append({"text": t("btn_more"), "callback_data": f"nav:projects:{offset + 10}"})
     if offset > 0:
         prev_offset = max(0, offset - 10)
-        nav_row.insert(1, {"text": "⬅️ Пред.", "callback_data": f"nav:projects:{prev_offset}"})
-        
+        nav_row.insert(1, {"text": t("btn_prev"), "callback_data": f"nav:projects:{prev_offset}"})
+
     rows.append(nav_row)
-    return BridgeReply(
-        text="📁 **Выбор сессии:**\n\nВыберите диалог со всего сервера:",
-        keyboard=rows,
-    )
+    return BridgeReply(text=t("projects_title"), keyboard=rows)
 
 def _render_model_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
     cur, src = _effective_model(cs, cfg)
     return BridgeReply(
-        text=f"🤖 Choose a model for this chat\n\nCurrent: {cur}  [{src}]",
+        text=t("model_picker", current=cur, src=src),
         keyboard=_model_keyboard(cs.model),
     )
 
@@ -259,7 +237,7 @@ def _render_model_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
 def _render_mode_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
     cur, src = _effective_mode(cs, cfg)
     return BridgeReply(
-        text=f"🛡 Choose a mode for this chat\n\nCurrent: {cur}  [{src}]",
+        text=t("mode_picker", current=cur, src=src),
         keyboard=_mode_keyboard(cs.mode),
     )
 
@@ -280,9 +258,9 @@ async def handle_text_command(
     args = parts[1] if len(parts) > 1 else ""
 
     if cmd == "/start":
-        return BridgeReply(WELCOME_TEXT)
+        return BridgeReply(t("welcome"))
     if cmd == "/help":
-        return BridgeReply(HELP_TEXT)
+        return BridgeReply(t("help"))
     if cmd in ("/status", "/info"):
         return BridgeReply(render_status(cs, cfg))
     if cmd == "/settings":
@@ -290,62 +268,62 @@ async def handle_text_command(
     if cmd == "/effort":
         if args:
             cs.effort = args
-            return BridgeReply(f"⚙️ Effort установлен на {args}")
-        return BridgeReply("⚙️ Используйте: /effort low | medium | high")
+            return BridgeReply(t("effort_set", value=args))
+        return BridgeReply(t("effort_usage"))
     if cmd == "/timeout":
         if args:
             cs.print_timeout = args
-            return BridgeReply(f"⏱️ Таймаут установлен на {args}")
-        return BridgeReply("⏱️ Используйте: /timeout <время> (например: 30m, 1h, 5m)")
+            return BridgeReply(t("timeout_set", value=args))
+        return BridgeReply(t("timeout_usage"))
     if cmd == "/model":
         if args:
             if is_valid_model(args):
                 cs.model = args
-                return BridgeReply(f"🤖 Модель изменена на {args}")
-            return BridgeReply(f"⚠️ Неподдерживаемая модель: {args}")
+                return BridgeReply(t("model_changed", value=args))
+            return BridgeReply(t("model_unsupported", value=args))
         return _render_model_picker(cs, cfg)
     if cmd == "/mode":
         if args:
             if args in {"code", "plan"}:
                 cs.mode = args
-                return BridgeReply(f"🛡 Режим изменен на {args}")
-            return BridgeReply(f"⚠️ Неподдерживаемый режим: {args}")
+                return BridgeReply(t("mode_changed", value=args))
+            return BridgeReply(t("mode_unsupported", value=args))
         return _render_mode_picker(cs, cfg)
     if cmd == "/reset":
         cs.has_session = False
-        return BridgeReply("🧹 Сессия сброшена. Следующее сообщение начнет чистую сессию.")
+        return BridgeReply(t("reset_done"))
     if cmd == "/stop":
         import src.turn
         if msg.chat_id in src.turn.ACTIVE_STOPS:
             src.turn.ACTIVE_STOPS[msg.chat_id].set()
-            return BridgeReply("🛑 Остановка агента...")
-        return BridgeReply("⚠️ Нет активной задачи для остановки.")
+            return BridgeReply(t("stop_requested"))
+        return BridgeReply(t("stop_none"))
     if cmd == "/thinking":
         mode = args.strip().lower()
         if mode in ("on", "true", "1"):
-            return BridgeReply("💭 Отображение процесса мышления недоступно в этом режиме.")
+            return BridgeReply(t("thinking_unavailable"))
         if mode in ("off", "false", "0"):
-            return BridgeReply("💭 Процесс мышления уже скрыт.")
-        return BridgeReply("💭 Процесс мышления не поддерживается.")
+            return BridgeReply(t("thinking_already_hidden"))
+        return BridgeReply(t("thinking_unsupported"))
     if cmd == "/compact":
-        return BridgeReply("🗜️ Сжатие контекста недоступно.")
+        return BridgeReply(t("compact_unavailable"))
     if cmd == "/image":
         mode = args.strip().lower()
         if mode in ("on", "true", "1"):
             cs.photo_enabled = True  # type: ignore[attr-defined]
-            return BridgeReply("📸 Обработка фото: ВКЛ")
+            return BridgeReply(t("image_on"))
         if mode in ("off", "false", "0"):
             cs.photo_enabled = False  # type: ignore[attr-defined]
-            return BridgeReply("📸 Обработка фото: ВЫКЛ")
-        return BridgeReply("📸 Переключение обработки фото недоступно.")
+            return BridgeReply(t("image_off"))
+        return BridgeReply(t("image_toggle_unavailable"))
     if cmd == "/files":
         wd = cfg.agy.default_workdir if hasattr(cfg.agy, "default_workdir") else ""
         files = list_inbox(wd)
         if not files:
-            return BridgeReply("📂 Папка пуста.")
-        return BridgeReply("📂 Недавние файлы:\n" + "\n".join(f"• {f}" for f in files))
+            return BridgeReply(t("files_empty"))
+        return BridgeReply(t("files_recent") + "\n" + "\n".join(f"• {f}" for f in files))
     if cmd == "/queue":
-        return BridgeReply("📋 Статус очереди доступен в логах сервера.")
+        return BridgeReply(t("queue_in_logs"))
     return None
 
 
@@ -375,31 +353,31 @@ def handle_callback(
         import src.turn
         if cq.chat_id in src.turn.ACTIVE_STOPS:
             src.turn.ACTIVE_STOPS[cq.chat_id].set()
-            return BridgeReply("Останавливаю...", toast="Запрос на остановку отправлен")
-        return BridgeReply("Нет активной задачи", toast="Ничего не выполняется")
+            return BridgeReply(t("stopping"), toast=t("toast_stop_sent"))
+        return BridgeReply(t("no_active_task"), toast=t("toast_nothing_running"))
     if data == "R":
         cs.has_session = False
         cs.conversation_id = ""
         rep = _render_settings(cs, cfg)
-        return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast="Сессия сброшена")
+        return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=t("toast_session_reset"))
         
     if data.startswith("P:"):
         choice = data[2:]
         cs.conversation_id = choice
         cs.has_session = True
         rep = _render_settings(cs, cfg)
-        return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast="Диалог выбран")
+        return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=t("toast_dialog_selected"))
 
     if data.startswith("m:"):
         choice = data[2:]
         if choice == _DEFAULT_TOKEN:
             cs.model = ""
-            toast = "Настройки по умолчанию"
+            toast = t("toast_defaults")
         elif is_valid_model(choice):
             cs.model = choice
-            toast = f"Модель: {choice}"
+            toast = t("toast_model", value=choice)
         else:
-            toast = "Неизвестный выбор"
+            toast = t("toast_unknown_choice")
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=toast)
 
@@ -408,12 +386,12 @@ def handle_callback(
         choice = data[2:]
         if choice == _DEFAULT_TOKEN:
             cs.effort = ""
-            toast = "Настройки по умолчанию"
+            toast = t("toast_defaults")
         elif choice in EFFORT_CHOICES:
             cs.effort = choice
-            toast = f"Effort: {choice}"
+            toast = t("toast_effort", value=choice)
         else:
-            toast = "Неизвестный выбор"
+            toast = t("toast_unknown_choice")
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=toast)
 
@@ -422,12 +400,12 @@ def handle_callback(
         valid_modes = {v for v, _ in MODE_CHOICES}
         if choice == _DEFAULT_TOKEN:
             cs.mode = ""
-            toast = "Настройки по умолчанию"
+            toast = t("toast_defaults")
         elif choice in valid_modes:
             cs.mode = choice
-            toast = f"Mode: {choice}"
+            toast = t("toast_mode", value=choice)
         else:
-            toast = "Неизвестный выбор"
+            toast = t("toast_unknown_choice")
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=toast)
 

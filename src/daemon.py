@@ -20,6 +20,7 @@ from src.media import build_media_prompt, clean_inbox
 from src.okf_memory import attach_memory
 from src.queue import TurnQueue
 from src.state import ChatState, State, load_state, save_state
+from src.strings import set_language, t
 from src.telegram import CallbackQuery, InboundMessage, TelegramClient, is_authorized
 from src.turn import execute_agy
 from src.webhook import drain_webhook_updates, start_webhook_server
@@ -119,9 +120,9 @@ async def _do_turn(
     text, code = await execute_agy(tg, msg.chat_id, prompt, msg, cs, cfg, agy_path)
     if code == 124:
         record_error()
-        reply = "⚠️ Время ожидания ответа истекло."
+        reply = t("turn_timed_out")
     elif code == 130:
-        reply = text or "🛑 Выполнение остановлено."
+        reply = text or t("turn_stopped")
     elif code != 0:
         record_error()
         # `text` may carry a partial response or the API error string
@@ -129,16 +130,13 @@ async def _do_turn(
         if text:
             reply = text
         else:
-            reply = (
-                f"⚠️ agy завершился с ошибкой (код {code}). "
-                "Если ошибка повторяется, попробуйте /reset"
-            )
+            reply = t("agy_failed", code=code)
     else:
         record_turn()
         if not cs.has_session:
             cs.has_session = True
         cs.turn_count += 1
-        reply = text or "(пустой ответ)"
+        reply = text or t("empty_reply")
     # Post-turn maintenance: update OKF memory layer, clean inbox
     try:
         attach_memory(cs.chat_dir, None, bridge_version="0.2.0")
@@ -307,7 +305,7 @@ async def run(
                     if not allowed:
                         await tg.send_message(
                             msg.chat_id,
-                            f"⏳ Слишком много сообщений. Подождите {wait:.0f}с.",
+                            t("rate_limited", wait=f"{wait:.0f}"),
                             message_thread_id=msg.message_thread_id,
                         )
                         continue
@@ -319,7 +317,7 @@ async def run(
                             import traceback
                             LOG.error("Error in _process_text: %s\n%s", e, traceback.format_exc())
                             try:
-                                await tg.send_message(msg.chat_id, "❌ Произошла внутренняя ошибка моста при обработке запроса. Пожалуйста, повторите попытку.", message_thread_id=msg.message_thread_id)
+                                await tg.send_message(msg.chat_id, t("internal_error"), message_thread_id=msg.message_thread_id)
                             except Exception:
                                 pass
                     
@@ -338,7 +336,7 @@ async def run(
                             import traceback
                             LOG.error("Error in _process_callback: %s\n%s", e, traceback.format_exc())
                             try:
-                                await tg.answer_callback_query(cq.callback_query_id, text="❌ Внутренняя ошибка. Повторите попытку.")
+                                await tg.answer_callback_query(cq.callback_query_id, text=t("internal_error_toast"))
                             except Exception:
                                 pass
                     
@@ -407,6 +405,8 @@ def main() -> None:
     cfg_path = Path(os.environ.get("AGY_BRIDGE_CONFIG") or DEFAULT_CONFIG_PATH)
     state_path = Path(os.environ.get("AGY_BRIDGE_STATE") or DEFAULT_STATE_PATH)
     cfg = load_config(cfg_path)
+    # Select the message catalogue before anything user-facing is emitted.
+    set_language(cfg.language)
     chats_root = _resolve_chats_root(cfg)
     agy_path = _resolve_agy_path()
     stop = asyncio.Event()

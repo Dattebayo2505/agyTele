@@ -11,6 +11,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Get a Telegram Bot Token](#get-a-telegram-bot-token)
    - [Find Your Telegram User ID](#find-your-telegram-user-id)
    - [Configuration Reference](#configuration-reference)
+   - [Language](#language)
    - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
 3. [Installation](#installation)
    - [Installation on Windows](#installation-on-windows)
@@ -134,6 +135,7 @@ Example `config.json`:
 
 | Key | Required? | Description |
 |---|---|---|
+| `language` | Optional | UI language: `"en"` (default) or `"ru"`. Sets every bot-facing message **and** the language agy is asked to reply in. See [Language](#language). |
 | `telegram.bot_token` | **Yes** | Telegram Bot API token from BotFather. |
 | `telegram.allowed_user_ids` | **Yes** | Non-empty list of allowed numeric user IDs. |
 | `telegram.allowed_chat_ids` | Optional | Whitelist of allowed chat IDs (e.g. your DM user ID to prevent group use). |
@@ -144,6 +146,31 @@ Example `config.json`:
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.
+
+### Language
+
+`"language"` controls two separate things:
+
+1. **Every message the bot sends** — `/start`, `/help`, `/settings`, button labels, queue and
+   error messages.
+2. **The language agy is asked to reply in.** agy's system prompt ignores the account's
+   preferred-language setting, so `src/media.py` appends an explicit directive to every
+   prompt — `[Please respond in English.]` for `en`. Without it, replies drift.
+
+| Value | Effect |
+|---|---|
+| `"en"` *(default)* | English UI, agy asked to reply in English |
+| `"ru"` | Russian UI, agy asked to reply in Russian (the upstream project's behavior) |
+
+Any other value is rejected at startup with a `ConfigError`. Omitting the key entirely gives
+English.
+
+All user-facing text lives in `src/strings.py`, one table per language.
+`tests/test_strings.py` fails if the two tables drift — a key or a `{placeholder}` present in
+one but not the other. Log messages are deliberately **not** translated: operators read them,
+and this runbook quotes them verbatim.
+
+Language is read once at startup, so **restart the service after changing it.**
 
 ### Working Directories & the agy Workspace
 
@@ -846,6 +873,7 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 | `src/media.py` | Photo and document download and inbox handling |
 | `src/queue.py` | Sliding-window rate limiting and FIFO turn queue |
 | `src/webhook.py` | Webhook HTTP receiver with HMAC secret verification |
+| `src/strings.py` | User-facing message catalogue (`en`/`ru`), selected by the `language` config key |
 | `src/platform_compat/__init__.py` | Platform seam — selects a backend and re-exports the neutral API |
 | `src/platform_compat/_posix.py` | Linux/macOS: process groups, `/proc` RSS, `systemctl`, `journalctl` |
 | `src/platform_compat/_windows.py` | Windows: `taskkill`, `GetProcessMemoryInfo`, `schtasks` |

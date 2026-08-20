@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from src.strings import t
+
 if TYPE_CHECKING:
     from src.telegram import InboundMessage
 
@@ -94,15 +96,17 @@ class TurnQueue:
         # Already active — enqueue
         if self.active:
             if self._already_queued(cid, uid, tid):
-                for i, (c, u, t, m, f) in enumerate(self.pending):
-                    if c == cid and u == uid and t == tid:
-                        self.pending[i] = (cid, uid, tid, msg, f)
-                        return f"⏳ Сообщение обновлено (очередь #{i+1})"
+                # NB: none of these may be named `t` — that would shadow the
+                # imported translation helper for the whole function scope.
+                for i, (p_cid, p_uid, p_tid, _p_msg, p_fut) in enumerate(self.pending):
+                    if p_cid == cid and p_uid == uid and p_tid == tid:
+                        self.pending[i] = (cid, uid, tid, msg, p_fut)
+                        return t("queue_updated", position=i + 1)
             if len(self.pending) >= MAX_QUEUE_DEPTH:
-                return "🚫 Очередь переполнена. Попробуйте чуть позже."
+                return t("queue_full")
             fut: asyncio.Future[str | None] = asyncio.Future()
             self.pending.append((cid, uid, tid, msg, fut))
-            return f"⏳ В очереди (позиция #{len(self.pending)}). Скоро начнется обработка…"
+            return t("queue_position", position=len(self.pending))
 
         # Not active — proceed
         self.active = True

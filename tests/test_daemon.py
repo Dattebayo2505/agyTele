@@ -165,7 +165,7 @@ async def test_run_replies_with_error_when_agy_fails(tmp_path: Path, monkeypatch
     )
     assert len(tg.sent_messages) == 1
     _, text = tg.sent_messages[-1]
-    assert "ошибкой" in text
+    assert "error" in text.lower()
 
 
 async def test_run_uses_continue_after_first_successful_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

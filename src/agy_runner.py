@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass
 
 from src import platform_compat as compat
+from src.strings import t
 
 # Safety cap on stdout capture — prevents unbounded memory growth from
 # runaway agy output. 1MB is generous (typical replies are 1–5KB).
@@ -159,7 +160,7 @@ async def run_agy(
                     text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
                 else:
                     text = final_text
-                text += "\n\n[Остановлено пользователем]"
+                text += "\n\n" + t("stopped_by_user")
                 stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace") + "\n[stopped by user]"
                 return AgyResult(text=text, exit_code=130, stderr=stderr_out)
             elif not done: # Timeout
