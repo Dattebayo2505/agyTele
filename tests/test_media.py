@@ -462,3 +462,16 @@ def test_detect_output_files_ignores_http_urls(tmp_path: Path) -> None:
     text = "Visit https://example.com/image.png or http://test.org/doc.pdf"
     detected = detect_output_files(text, workdir=tmp_path)
     assert detected == []
+
+
+def test_detect_output_files_with_parentheses_and_spaces(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    complex_file = tmp_path / "SS_2026-08-20-(15-44)-3842 (copy) [1].png"
+    complex_file.write_bytes(b"screenshot data")
+
+    text = f"Saved file to [Screenshot](file:///{complex_file.as_posix()})"
+    detected = detect_output_files(text, workdir=tmp_path)
+
+    assert len(detected) == 1
+    assert detected[0].resolve() == complex_file.resolve()

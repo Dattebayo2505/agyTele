@@ -189,11 +189,38 @@ async def _handle_document(msg, tg, workdir: str) -> str | None:
         return None
 
 
-_MD_LINK_RE = re.compile(r"!?\[(?:[^\]]*)\]\(([^)]+)\)")
-_FILE_URI_RE = re.compile(r"file:///[^\s)<>\"`]+")
+_FILE_URI_RE = re.compile(r"file:///[^\s<>\"`]+")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s*?\"<>|`]+")
 _POSIX_PATH_RE = re.compile(r"/(?:tmp|var|home|usr|etc|opt|Users|Projects)/[^\s*?\"<>|`]+")
 _BACKTICK_RE = re.compile(r"`([^`\r\n]+)`")
+
+
+def _extract_markdown_links(text: str) -> list[tuple[int, str]]:
+    """Extract markdown link targets supporting nested/balanced parentheses."""
+    results: list[tuple[int, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "[" or (text[i] == "!" and i + 1 < n and text[i + 1] == "["):
+            start_bracket = i if text[i] == "[" else i + 1
+            close_bracket = text.find("]", start_bracket)
+            if close_bracket != -1 and close_bracket + 1 < n and text[close_bracket + 1] == "(":
+                paren_start = close_bracket + 2
+                paren_depth = 1
+                j = paren_start
+                while j < n and paren_depth > 0:
+                    if text[j] == "(":
+                        paren_depth += 1
+                    elif text[j] == ")":
+                        paren_depth -= 1
+                    j += 1
+                if paren_depth == 0:
+                    target = text[paren_start : j - 1].strip()
+                    results.append((start_bracket, target))
+                    i = j
+                    continue
+        i += 1
+    return results
 
 
 def normalize_file_uri(uri_or_path: str, workdir: str | Path = "") -> Path | None:
@@ -202,8 +229,6 @@ def normalize_file_uri(uri_or_path: str, workdir: str | Path = "") -> Path | Non
         return None
 
     clean = uri_or_path.strip().strip("'\"<>`()")
-    # Strip trailing sentence punctuation if accidentally captured in raw path matching
-    clean = clean.rstrip(".,;:!?")
     if not clean:
         return None
 
@@ -224,19 +249,35 @@ def normalize_file_uri(uri_or_path: str, workdir: str | Path = "") -> Path | Non
     if not clean:
         return None
 
+    # Strip trailing sentence punctuation unless the path exists as-is
     p = Path(clean)
     if not p.is_absolute() and workdir:
         p = (Path(workdir) / p).resolve()
     else:
         p = p.resolve()
+
+    if p.is_file():
+        return p
+
+    # If trailing punctuation was captured (e.g. at end of sentence: "Check E:\file.txt."), test stripped
+    stripped = clean.rstrip(".,;:!?")
+    if stripped != clean:
+        p_stripped = Path(stripped)
+        if not p_stripped.is_absolute() and workdir:
+            p_stripped = (Path(workdir) / p_stripped).resolve()
+        else:
+            p_stripped = p_stripped.resolve()
+        if p_stripped.is_file():
+            return p_stripped
+
     return p
 
 
 def _extract_candidates(text: str) -> list[str]:
     raw_matches: list[tuple[int, str]] = []
 
-    for m in _MD_LINK_RE.finditer(text):
-        raw_matches.append((m.start(1), m.group(1).strip()))
+    # Balanced markdown links and image embeds
+    raw_matches.extend(_extract_markdown_links(text))
 
     for m in _FILE_URI_RE.finditer(text):
         raw_matches.append((m.start(), m.group(0).strip()))
