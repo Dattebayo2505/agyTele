@@ -52,3 +52,12 @@ def read_rss_bytes() -> int:
     except Exception:
         pass
     return 0
+
+
+def install_stop_handlers(loop: object, callback: object) -> None:
+    """Invoke `callback` on SIGTERM/SIGINT."""
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, callback)
+        except (NotImplementedError, RuntimeError, ValueError, OSError):
+            pass

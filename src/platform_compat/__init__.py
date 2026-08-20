@@ -27,10 +27,12 @@ spawn_kwargs = _backend.spawn_kwargs
 kill_process_tree = _backend.kill_process_tree
 reap_children = _backend.reap_children
 read_rss_bytes = _backend.read_rss_bytes
+install_stop_handlers = _backend.install_stop_handlers
 
 __all__ = [
     "spawn_kwargs",
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",
+    "install_stop_handlers",
 ]

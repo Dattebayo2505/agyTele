@@ -5,13 +5,13 @@ import asyncio
 import logging
 import os
 import secrets
-import signal
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
+from src import platform_compat as compat
 from src.agy_runner import AgyResult
 from src.commands import BridgeReply, handle_callback, handle_text_command
 from src.config import Config, load_config
@@ -231,20 +231,38 @@ async def _process_callback(
             LOG.error("fallback sendMessage failed: %s", err2)
 
 
-async def _fetch_updates(tg: _TelegramLike, offset: int) -> list[dict[str, Any]]:
+async def _fetch_updates(
+    tg: _TelegramLike, offset: int, stop_event: asyncio.Event | None = None
+) -> list[dict[str, Any]]:
+    fetch = asyncio.ensure_future(
+        tg.get_updates(offset=offset, timeout=LONG_POLL_TIMEOUT)
+    )
+    waiters: list[asyncio.Future] = [fetch]
+    stop_task: asyncio.Task | None = None
+    if stop_event is not None:
+        stop_task = asyncio.ensure_future(stop_event.wait())
+        waiters.append(stop_task)
     try:
-        return await asyncio.wait_for(
-            tg.get_updates(offset=offset, timeout=LONG_POLL_TIMEOUT),
+        done, _pending = await asyncio.wait(
+            waiters,
+            return_when=asyncio.FIRST_COMPLETED,
             timeout=LONG_POLL_TIMEOUT + 5,
         )
-    except asyncio.TimeoutError:
-        return []
+        if fetch not in done:
+            # Stop requested (or timed out) — abandon the poll so shutdown
+            # does not have to wait out a 30s long-poll.
+            fetch.cancel()
+            return []
+        return fetch.result()
     except Exception as err:
         # str(err) is empty for some httpx exceptions (e.g. bare
         # ReadTimeout), so include the exception type for diagnosability.
         LOG.warning("getUpdates failed: %s: %s", type(err).__name__, err)
         await asyncio.sleep(2)
         return []
+    finally:
+        if stop_task is not None:
+            stop_task.cancel()
 
 
 async def run(
@@ -269,7 +287,7 @@ async def run(
                 stop_event.set()
                 break
 
-            updates = await _fetch_updates(tg, state.last_update_id + 1)
+            updates = await _fetch_updates(tg, state.last_update_id + 1, stop_event)
             wh_updates = drain_webhook_updates()
             updates.extend(wh_updates)
             for upd in updates:
@@ -367,8 +385,7 @@ def main() -> None:
 
     async def _go() -> None:
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, stop.set)
+        compat.install_stop_handlers(loop, stop.set)
 
         health_srv = await start_server()
 

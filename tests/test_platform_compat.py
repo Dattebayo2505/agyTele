@@ -19,6 +19,7 @@ PUBLIC_API = [
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",
+    "install_stop_handlers",
 ]
 
 
@@ -70,3 +71,14 @@ def test_read_rss_bytes_returns_plausible_value() -> None:
     rss = compat.read_rss_bytes()
     assert isinstance(rss, int)
     assert rss > 1_048_576, f"implausible RSS: {rss}"
+
+def test_install_stop_handlers_is_callable_on_a_running_loop() -> None:
+    import asyncio
+
+    import src.platform_compat as compat
+
+    async def _go() -> None:
+        loop = asyncio.get_running_loop()
+        compat.install_stop_handlers(loop, lambda: None)
+
+    asyncio.run(_go())  # must not raise NotImplementedError

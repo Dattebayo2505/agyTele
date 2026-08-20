@@ -102,3 +102,28 @@ def read_rss_bytes() -> int:
     except Exception:
         pass
     return 0
+
+
+def install_stop_handlers(loop: object, callback: object) -> None:
+    """Invoke `callback` on Ctrl+C / Ctrl+Break / terminate.
+
+    loop.add_signal_handler is unimplemented on the Windows proactor
+    loop, so signal.signal is used instead. Its handler runs on the main
+    thread outside the loop, hence call_soon_threadsafe.
+
+    SIGBREAK does not exist on Linux, so it is resolved with getattr —
+    this module must import there too.
+    """
+    import signal
+
+    def _handler(_signum: object, _frame: object) -> None:
+        loop.call_soon_threadsafe(callback)
+
+    for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _handler)
+        except (ValueError, OSError, RuntimeError):
+            pass

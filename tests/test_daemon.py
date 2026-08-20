@@ -263,3 +263,49 @@ async def test_run_logs_one_line_per_turn(
     assert "exit=0" in msg
     assert "ms=" in msg
     assert "reply_len=" in msg
+
+async def test_run_returns_promptly_when_stop_event_is_set() -> None:
+    """Ctrl+C must not wait out a 30s long-poll before the daemon exits."""
+    import asyncio
+    import time
+    from pathlib import Path
+
+    from src.config import AgyConfig, Config, TelegramConfig
+    from src.daemon import DaemonInfo, run
+
+    class HangingTelegram:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get_updates(self, offset, timeout=30):
+            await asyncio.sleep(30)
+            return []
+
+        async def send_message(self, *a, **k):
+            return None
+
+    cfg = Config(
+        telegram=TelegramConfig(bot_token="t", allowed_user_ids=[1]),
+        agy=AgyConfig(default_workdir="", model="", mode="code"),
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.1, stop.set)
+
+    started = time.monotonic()
+    await asyncio.wait_for(
+        run(
+            cfg=cfg,
+            state_path=Path("state.json"),
+            chats_root=Path("chats"),
+            tg=HangingTelegram(),
+            agy_path="agy",
+            info=DaemonInfo(bot_username="@t", started_at=0.0, agy_version="x"),
+            stop_event=stop,
+        ),
+        timeout=5,
+    )
+    assert time.monotonic() - started < 5
