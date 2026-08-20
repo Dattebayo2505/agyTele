@@ -18,7 +18,7 @@ from src.agy_runner import AgyResult
 from src.commands import BridgeReply, handle_callback, handle_text_command
 from src.config import Config, load_config
 from src.health import memory_healthy, record_error, record_turn, start_server
-from src.media import build_media_prompt, clean_inbox
+from src.media import build_media_prompt, clean_inbox, detect_output_files
 from src.okf_memory import attach_memory
 from src.queue import TurnQueue
 from src.state import ChatState, State, load_state, save_state
@@ -48,6 +48,16 @@ class _TelegramLike(Protocol):
         text: str,
         *,
         keyboard: Any | None = None,
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> int | None: ...
+    async def send_file(
+        self,
+        chat_id: int,
+        file_path: Any,
+        *,
+        caption: str = "",
         message_thread_id: int | None = None,
         reply_to_message_id: int | None = None,
         parse_mode: str | None = "HTML",
@@ -160,6 +170,21 @@ async def _do_turn(
         clean_inbox(cs.chat_dir)
     except Exception:
         pass
+
+    # Detect referenced output files and deliver at most 1 valid file
+    try:
+        output_files = detect_output_files(reply, cs.chat_dir)
+        if output_files:
+            first_file = output_files[0]
+            await tg.send_file(
+                msg.chat_id,
+                first_file,
+                message_thread_id=msg.message_thread_id,
+                reply_to_message_id=msg.message_id if msg.chat_id < 0 else None,
+            )
+    except Exception as err:
+        LOG.warning("Failed to send output file chat=%s: %s", msg.chat_id, err)
+
     try:
         await tg.send_message(
             msg.chat_id, 

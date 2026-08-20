@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,8 @@ class _FakeTelegram:
     updates_to_serve: list[list[dict[str, Any]]]
     sent_messages: list[tuple[int, str]]
     chat_actions: list[tuple[int, str]]
+    sent_files: list[tuple[int, Any]] = field(default_factory=list)
+    send_file_error: Exception | None = None
 
     async def __aenter__(self) -> "_FakeTelegram":
         return self
@@ -39,6 +41,12 @@ class _FakeTelegram:
         self.sent_messages.append((chat_id, text))
         return None
 
+    async def send_file(self, chat_id: int, file_path: Any, **kwargs: Any) -> int | None:
+        if self.send_file_error:
+            raise self.send_file_error
+        self.sent_files.append((chat_id, file_path))
+        return None
+
     async def edit_message_text(self, chat_id: int, message_id: int, text: str, *, keyboard: Any | None = None) -> None:
         self.sent_messages.append((chat_id, text))
 
@@ -47,7 +55,6 @@ class _FakeTelegram:
 
     async def send_chat_action(self, chat_id: int, action: str = "typing") -> None:
         self.chat_actions.append((chat_id, action))
-
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         pass
@@ -351,4 +358,104 @@ async def test_run_group_message_scoping(tmp_path: Path, monkeypatch: pytest.Mon
     assert len(tg.sent_messages) == 2
     assert "Hi" in tg.sent_messages[0][1]
     assert "hello please assist" in tg.sent_messages[1][1]
+
+
+async def test_do_turn_sends_output_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    chart_path = tmp_path / "chart.png"
+    chart_path.write_bytes(b"png data")
+
+    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", output_file_agy)
+
+    tg = _FakeTelegram(
+        updates_to_serve=[[_msg("generate chart", update_id=601)]],
+        sent_messages=[],
+        chat_actions=[],
+    )
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, stop.set)
+
+    await run(
+        cfg=_cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+    )
+
+    assert len(tg.sent_files) == 1
+    assert tg.sent_files[0][0] == 10
+    assert tg.sent_files[0][1].resolve() == chart_path.resolve()
+    assert len(tg.sent_messages) == 1
+    assert "chart" in tg.sent_messages[0][1].lower()
+
+
+async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f1 = tmp_path / "first.png"
+    f1.write_bytes(b"1")
+    f2 = tmp_path / "second.png"
+    f2.write_bytes(b"2")
+
+    async def multi_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        return f"Generated [First](file:///{f1.as_posix()}) and [Second](file:///{f2.as_posix()})", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", multi_file_agy)
+
+    tg = _FakeTelegram(
+        updates_to_serve=[[_msg("generate both", update_id=602)]],
+        sent_messages=[],
+        chat_actions=[],
+    )
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, stop.set)
+
+    await run(
+        cfg=_cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+    )
+
+    assert len(tg.sent_files) == 1
+    assert tg.sent_files[0][1].resolve() == f1.resolve()
+
+
+async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    chart_path = tmp_path / "chart.png"
+    chart_path.write_bytes(b"png data")
+
+    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", output_file_agy)
+
+    tg = _FakeTelegram(
+        updates_to_serve=[[_msg("generate chart", update_id=603)]],
+        sent_messages=[],
+        chat_actions=[],
+        send_file_error=RuntimeError("Network error during file upload"),
+    )
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, stop.set)
+
+    await run(
+        cfg=_cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+    )
+
+    # File sending failed, but text message should still be delivered
+    assert len(tg.sent_messages) == 1
+    assert "chart" in tg.sent_messages[0][1].lower()
 
