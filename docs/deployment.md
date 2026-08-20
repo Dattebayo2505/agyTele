@@ -133,6 +133,83 @@ Without lingering, the user systemd manager only runs while you have an active l
 
 ---
 
+## Windows Deployment
+
+Steps 1–4 (bot token, user ID, clone, configure) are identical. Steps 5–9 differ as follows.
+
+The Windows deployment replaces `systemd --user` with a per-user Scheduled Task. It requires
+no administrator rights, and the daemon runs as the signed-in user — the same account that
+holds `agy`'s OAuth token in `%USERPROFILE%\.gemini\antigravity-cli`.
+
+### Prerequisites
+
+- Windows 10 or 11
+- Python ≥ 3.11 and `uv` on `PATH`
+- `agy.exe` on `PATH`, already authenticated (run `agy` once interactively)
+
+### Install
+
+```powershell
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+Copy-Item config.example.json config.json
+icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+notepad config.json
+```
+
+### Pre-flight check and start
+
+```powershell
+'{"action":"setup"}' | .venv\Scripts\python.exe -m src.control
+Start-ScheduledTask -TaskName AntigravityTelegramBridge
+Get-ScheduledTask -TaskName AntigravityTelegramBridge | Select-Object State
+```
+
+### What gets registered
+
+`install.ps1` renders `windows/antigravity-telegram-bridge.task.xml` and registers it as
+`AntigravityTelegramBridge`. The task declares:
+
+| Setting | Value | Linux counterpart |
+|---|---|---|
+| Trigger | At logon, current user | `WantedBy=default.target` + `loginctl enable-linger` |
+| `ExecutionTimeLimit` | `PT0S` (none) | no systemd equivalent needed |
+| `RestartOnFailure` | every 5 min, up to 99 times | `Restart=on-failure`, `RestartSec=5s` |
+| `MultipleInstancesPolicy` | `IgnoreNew` | `Type=simple`, one instance |
+| `RunLevel` | `LeastPrivilege` | user unit, unprivileged |
+
+`RestartOnFailure` is what the memory OOM-gate depends on: when the daemon exceeds 768 MiB it
+terminates itself, and the task brings up a clean replacement.
+
+### Environment
+
+The task XML carries no `<EnvironmentVariables>` element, so `install.ps1` sets these in the
+`User` scope instead. The daemon reads them at startup:
+
+| Variable | Value | Purpose |
+|---|---|---|
+| `AGY_BRIDGE_LOG_FILE` | `%USERPROFILE%\.antigravity\bridge\logs\bridge.log` | enables the self-rotating log handler |
+| `AGY_BRIDGE_HEALTH_PORT` | `9100` | matches the systemd unit |
+| `PYTHONUNBUFFERED` | `1` | matches the systemd unit |
+
+Changing any of these requires signing out and back in, or re-running `install.ps1`.
+
+### Limitations
+
+- **The bridge stops when you sign out.** The task runs under an interactive token by design.
+  For unattended, always-on operation, use a Linux host.
+- **No sandboxing.** The systemd hardening directives (`PrivateTmp`, `ProtectKernelTunables`,
+  `RestrictNamespaces`, …) have no Scheduled Task equivalent. The Windows deployment runs the
+  daemon — and therefore `agy --dangerously-skip-permissions` — with the full privileges of
+  your user account. Treat `allowed_user_ids` as the only real boundary.
+- **Stopping is not graceful.** `Stop-ScheduledTask` terminates the process outright, so the
+  webhook is not deregistered. See the warning in [`operations.md`](operations.md#windows-scheduled-task-commands).
+
+Day-to-day start/stop/status/logs commands live in [`operations.md`](operations.md#windows-scheduled-task-commands).
+
+---
+
 ## Done
 
 The bridge is operational. Day-to-day ops are in [`operations.md`](operations.md). Architecture rationale is in [`design.md`](design.md). Security notes are in [`SECURITY.md`](../SECURITY.md) and [`security-scan.md`](security-scan.md).

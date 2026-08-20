@@ -12,9 +12,12 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Find Your Telegram User ID](#find-your-telegram-user-id)
    - [Configuration Reference](#configuration-reference)
 3. [Installation](#installation)
+   - [Installation on Windows](#installation-on-windows)
+   - [Pre-flight Verification](#pre-flight-verification)
 4. [Service Management](#service-management)
    - [Quick Cheat-Sheet](#quick-cheat-sheet)
    - [Systemd Commands](#systemd-commands)
+   - [Windows Scheduled Task Commands](#windows-scheduled-task-commands)
    - [Control via agy Plugin](#control-via-agy-plugin)
    - [Headless Boot (Lingering)](#headless-boot-lingering)
 5. [Health Checks & Verification](#health-checks--verification)
@@ -34,6 +37,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [agy CLI Errors](#agy-cli-errors)
    - [Webhook Issues](#webhook-issues)
    - [Common Failure Modes & Solutions](#common-failure-modes--solutions)
+   - [Windows-Specific Failure Modes](#windows-specific-failure-modes)
 10. [Upgrading](#upgrading)
 11. [Uninstall](#uninstall)
 12. [Pushing to GitHub & Pre-Push Checklist](#pushing-to-github--pre-push-checklist)
@@ -43,16 +47,30 @@ Step-by-step guide and operational reference for installing, configuring, runnin
 
 ## Prerequisites
 
+The bridge runs on **Linux** (supervised by `systemd --user`) and **Windows 10/11**
+(supervised by a per-user Scheduled Task).
+
 | Requirement | Why | How to verify |
 |---|---|---|
-| Linux with `systemd --user` | Daemon supervisor | `systemctl --user status` returns without error |
-| Python ≥ 3.11 | Runtime | `python3 --version` |
-| `uv` ≥ 0.4 | Venv & dependency management | `uv --version` (install: `curl -LsSf https://astral.sh/uv/install.sh \| sh`) |
+| **Linux:** `systemd --user` | Daemon supervisor | `systemctl --user status` returns without error |
+| **Windows:** Windows 10/11 + Task Scheduler | Daemon supervisor (per-user task, no admin) | `Get-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| Python ≥ 3.11 | Runtime | `python3 --version` (Windows: `python --version`) |
+| `uv` ≥ 0.4 | Venv & dependency management, and the plugin tool launcher | `uv --version` (install: `curl -LsSf https://astral.sh/uv/install.sh \| sh`; Windows: `winget install astral-sh.uv`) |
 | `agy` CLI on `PATH` | The backend CLI | `agy --version` |
-| Authenticated `agy` session | Required for CLI execution | `~/.gemini/antigravity-cli/` exists |
+| Authenticated `agy` session | Required for CLI execution | `~/.gemini/antigravity-cli/` exists (Windows: `$HOME\.gemini\antigravity-cli\`) |
 | Outbound HTTPS to `api.telegram.org` | Telegram polling / API access | `curl -sSI https://api.telegram.org/` returns 200 |
 
 If `agy` is missing, install it from the official Antigravity distribution and run `agy` once interactively to complete OAuth.
+
+> [!NOTE]
+> Windows supervision uses a per-user Scheduled Task rather than a Windows Service: no
+> administrator rights are required, and the task runs as the logged-in user, which is where
+> `agy` stores its OAuth token. The trade-off is that the bridge stops when you sign out —
+> see [Windows Scheduled Task Commands](#windows-scheduled-task-commands).
+
+> [!IMPORTANT]
+> Linux support is currently **unverified on the `feat/windows-compatibility` branch**. See
+> [platform-support.md](platform-support.md) for what that means and how to close the gap.
 
 ---
 
@@ -141,6 +159,28 @@ What `install.sh` performs:
 6. Executes `systemctl --user daemon-reload` and enables `antigravity-telegram-bridge.service`.
 7. Installs the `logrotate` config to `/etc/logrotate.d/antigravity-telegram-bridge` (if writable).
 
+### Installation on Windows
+
+Run the PowerShell installer instead. No administrator rights are required:
+
+```powershell
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` performs the same steps as `install.sh`, with these substitutions:
+
+| `install.sh` (Linux) | `install.ps1` (Windows) |
+|---|---|
+| renders the systemd user unit | registers the `AntigravityTelegramBridge` scheduled task from `windows/antigravity-telegram-bridge.task.xml` |
+| `systemctl --user daemon-reload && enable` | `Register-ScheduledTask` (at-logon trigger, restart-on-failure every 5 min) |
+| installs the logrotate config | sets `AGY_BRIDGE_LOG_FILE`; the daemon rotates its own log |
+| `chmod 600 config.json` | `icacls config.json /inheritance:r /grant:r` |
+
+The installer also sets three user-scoped environment variables the daemon reads at startup:
+`AGY_BRIDGE_LOG_FILE`, `AGY_BRIDGE_HEALTH_PORT` (9100), and `PYTHONUNBUFFERED`. Changing them
+requires signing out and back in, or re-running `install.ps1`.
+
 ### Pre-flight Verification
 
 Validate configuration, credentials, and dependencies:
@@ -148,6 +188,15 @@ Validate configuration, credentials, and dependencies:
 ```sh
 echo '{"action":"setup"}' | .venv/bin/python -m src.control | python3 -m json.tool
 ```
+
+On Windows:
+
+```powershell
+'{"action":"setup"}' | .venv\Scripts\python.exe -m src.control
+```
+
+The report covers `config.json`, the `agy` CLI and its auth directory, `uv` (required because
+the plugin manifest launches the tool via `uv run`), and the Telegram token.
 
 ---
 
@@ -179,6 +228,33 @@ systemctl --user restart antigravity-telegram-bridge
 # Stop service
 systemctl --user stop antigravity-telegram-bridge
 ```
+
+### Windows Scheduled Task Commands
+
+| Action | Command |
+|---|---|
+| **Start** | `Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| **Stop** | `Stop-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| **Restart** | `Stop-ScheduledTask -TaskName AntigravityTelegramBridge; Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| **Status** | `Get-ScheduledTask -TaskName AntigravityTelegramBridge \| Select-Object State` |
+| **Last exit code** | `(Get-ScheduledTaskInfo -TaskName AntigravityTelegramBridge).LastTaskResult` |
+| **Live Logs** | `Get-Content $HOME\.antigravity\bridge\logs\bridge.log -Wait -Tail 50` |
+| **Self-Test** | `'{"action":"setup"}' \| .venv\Scripts\python.exe -m src.control` |
+| **Health Check** | `Invoke-RestMethod http://127.0.0.1:9100/health` |
+| **Prometheus Metrics** | `Invoke-RestMethod http://127.0.0.1:9100/metrics` |
+
+> [!WARNING]
+> `Stop-ScheduledTask` (and `schtasks /End`) terminate the process outright. The daemon's
+> shutdown path — deregistering the Telegram webhook and closing the health server — does
+> **not** run. On Linux, `systemctl --user stop` sends `SIGTERM` and the cleanup does run.
+> If you use webhook mode on Windows, deregister manually after stopping.
+
+> [!NOTE]
+> The task uses an interactive logon token, so the bridge **stops when you sign out** and
+> restarts at your next logon. For unattended, always-on operation, use a Linux host.
+> There is also no Windows equivalent of the [systemd hardening](#systemd-hardening)
+> directives — the daemon runs with the full privileges of your user account, so
+> `allowed_user_ids` is the only real boundary.
 
 ### Control via agy Plugin
 
@@ -339,6 +415,16 @@ The log file at `~/.antigravity/bridge/logs/bridge.log` receives all stdout and 
 
 *`copytruncate` is required because systemd maintains the open file descriptor across turns.*
 
+### Windows
+
+There is no logrotate, and a Scheduled Task cannot reproduce systemd's
+`StandardOutput=append:`. Instead the daemon rotates its own log when `AGY_BRIDGE_LOG_FILE`
+is set — **8 MiB per file, 8 files retained** (`bridge.log`, `bridge.log.1`, …). `install.ps1`
+sets the variable.
+
+On Linux the variable is left unset and the systemd + logrotate path is used unchanged, so
+this handler never attaches there.
+
 ---
 
 ## Metrics & Observability
@@ -445,6 +531,18 @@ If running in webhook receiver mode:
 | Telegram replies truncated | Output exceeds Telegram's 4096 character limit. | The bridge auto-splits messages at newlines. Extremely long blocks are hard-chunked. |
 | Leaked token in git history | Token was accidentally committed. | Revoke token in BotFather, update `config.json`, and scrub git history with `git filter-repo`. |
 
+### Windows-Specific Failure Modes
+
+| Symptom / Log Error | Root Cause | Solution |
+|---|---|---|
+| `uv not on PATH — the bridge plugin tool cannot launch` | `antigravity-extension.json` invokes the tool via `uv run`. | Install uv and confirm it is on `PATH` in the shell agy launches from. |
+| Task shows `Ready` but the bot is silent | The at-logon trigger has not fired since the last sign-in. | `Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| Bridge stops when you sign out | The task runs under an interactive token by design. | Stay signed in, or use a Linux host for unattended operation. |
+| `LastTaskResult` is non-zero immediately after start | The daemon exited at startup — usually a missing or invalid `config.json`. | Run the self-test: `'{"action":"setup"}' \| .venv\Scripts\python.exe -m src.control` |
+| `agy timed out` leaves stray `agy.exe` processes | `taskkill /T` could not reach part of the tree. | `Get-Process agy \| Stop-Process -Force`, then check `bridge.log` for the timeout. |
+| `bash: install.sh: /bin/bash^M: bad interpreter` (on Linux, after a Windows checkout) | Line endings were rewritten to CRLF. | `.gitattributes` pins `*.sh` to LF. Re-clone, or run `git add --renormalize .`. |
+| Webhook stays registered after stopping | `Stop-ScheduledTask` kills the process before cleanup runs. | Deregister manually, or stop via `'{"action":"stop"}'` and accept the same limitation. |
+
 ---
 
 ## Upgrading
@@ -456,6 +554,16 @@ cd ~/.gemini/extensions/antigravity-telegram-bridge
 git pull
 bash install.sh   # Idempotent: updates dependencies and re-renders service unit
 systemctl --user restart antigravity-telegram-bridge.service
+```
+
+On Windows:
+
+```powershell
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+git pull
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # Idempotent: re-registers the task
+Stop-ScheduledTask -TaskName AntigravityTelegramBridge -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName AntigravityTelegramBridge
 ```
 
 ---
@@ -472,6 +580,22 @@ systemctl --user daemon-reload
 
 # Remove extension code and runtime state
 rm -rf ~/.gemini/extensions/antigravity-telegram-bridge ~/.antigravity/bridge
+```
+
+On Windows:
+
+```powershell
+# Stop and unregister the task
+Stop-ScheduledTask -TaskName AntigravityTelegramBridge -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName AntigravityTelegramBridge -Confirm:$false
+
+# Remove the user-scoped environment variables the installer set
+foreach ($v in 'AGY_BRIDGE_LOG_FILE','AGY_BRIDGE_HEALTH_PORT','PYTHONUNBUFFERED') {
+    [Environment]::SetEnvironmentVariable($v, $null, 'User')
+}
+
+# Remove extension code and runtime state
+Remove-Item -Recurse -Force $HOME\.gemini\extensions\antigravity-telegram-bridge, $HOME\.antigravity\bridge
 ```
 
 ### Temporary Pause
@@ -527,10 +651,11 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
        agy CLI session ───────▶│   src/control.py "bridge"               │     (start/stop/status/logs)
                                │     tool dispatcher                     │
                                └────────────────────┬────────────────────┘
-                                                    │ systemctl --user
+                                                    │ systemctl --user  (Linux)
+                                                    │ schtasks          (Windows)
                                                     ▼
                                ┌─────────────────────────────────────────┐
-                               │  systemd user daemon                    │
+                               │  supervised daemon                      │
                                │  python -m src.daemon                   │
                                │                                         │
        Telegram Phone ────────▶│  • Polls getUpdates / Webhook receiver  │
@@ -559,3 +684,21 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 | `src/media.py` | Photo and document download and inbox handling |
 | `src/queue.py` | Sliding-window rate limiting and FIFO turn queue |
 | `src/webhook.py` | Webhook HTTP receiver with HMAC secret verification |
+| `src/platform_compat/__init__.py` | Platform seam — selects a backend and re-exports the neutral API |
+| `src/platform_compat/_posix.py` | Linux/macOS: process groups, `/proc` RSS, `systemctl`, `journalctl` |
+| `src/platform_compat/_windows.py` | Windows: `taskkill`, `GetProcessMemoryInfo`, `schtasks` |
+
+Nothing outside `src/platform_compat/` branches on the operating system. Adding a function to
+one backend without the other turns `tests/test_platform_compat.py` red, which is what keeps
+the two in step while each is maintained separately.
+
+### Deployment Artifacts
+
+| Path | Platform | Responsibility |
+|---|---|---|
+| `install.sh` | Linux | Renders and enables the systemd user unit |
+| `systemd/*.service.template` | Linux | Unit definition with hardening directives |
+| `systemd/*.logrotate` | Linux | Log rotation via logrotate |
+| `install.ps1` | Windows | Registers the per-user Scheduled Task, locks `config.json` |
+| `windows/*.task.xml` | Windows | Task definition (at-logon, restart-on-failure) |
+| `.gitattributes` | Both | Pins `*.sh` to LF so a Windows checkout cannot break Linux |

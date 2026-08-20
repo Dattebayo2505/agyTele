@@ -25,7 +25,9 @@ Forked and optimized for `agy`. The core feature is strict session isolation. A 
 * **Deployment:** Ready-to-use systemd units, Prometheus (`/metrics`), and health checks.
 
 ### Setup & Installation
-Requires Linux, Python ≥3.11, the `uv` package manager, and a pre-authenticated `agy` CLI in your `$PATH`.
+Requires Python ≥3.11, the `uv` package manager, and a pre-authenticated `agy` CLI on your `PATH`. Supported on **Linux** (supervised by `systemd --user`) and **Windows 10/11** (supervised by a per-user Scheduled Task, no administrator rights required).
+
+> **Note:** Linux is currently unverified on the `feat/windows-compatibility` branch — see [docs/platform-support.md](docs/platform-support.md).
 
 1. **Create a bot** via [@BotFather](https://t.me/BotFather) and save the token. Find your Telegram ID via [@userinfobot](https://t.me/userinfobot).
    > **Important:** If you plan to use the bot in a group chat, you must disable **Group Privacy** in BotFather settings; otherwise, the bot will not receive standard text messages.
@@ -50,6 +52,46 @@ Requires Linux, Python ≥3.11, the `uv` package manager, and a pre-authenticate
    systemctl --user enable --now antigravity-telegram-bridge.service
    # Ensure user lingering is enabled: loginctl enable-linger $USER
    ```
+
+#### On Windows
+
+Steps 1, 2 and 4 are identical. Substitute steps 3 and 5:
+
+```powershell
+# 3. Deploy the bridge
+git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+Copy-Item config.example.json config.json
+icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+
+# 5. Start the service
+Start-ScheduledTask -TaskName AntigravityTelegramBridge
+```
+
+The bridge runs as the signed-in user and starts automatically at logon. It stops when you sign out — for unattended operation, use a Linux host. Note also that the Windows deployment has no equivalent of the systemd sandboxing directives; see [docs/deployment.md](docs/deployment.md#limitations).
+
+#### Installing without uv
+
+`uv` is the recommended path and what `install.sh` / `install.ps1` use. If you prefer another tool, create the environment yourself first — the installers reuse an existing `.venv`.
+
+**Plain pip and venv:**
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip install -e ".[dev]"
+```
+
+**conda / mamba:**
+
+```bash
+conda create -n agy-bridge python=3.11
+conda activate agy-bridge
+pip install -e ".[dev]"
+```
+
+Note that the agy plugin manifest (`antigravity-extension.json`) invokes the bridge tool via `uv run`, so `uv` still needs to be on `PATH` for the in-agy `bridge` tool to work, even if you built the environment another way. The daemon itself does not require uv at runtime.
 
 ### Commands
 * `/settings` — Interactive settings menu (model, effort, timeouts).
@@ -101,7 +143,9 @@ flowchart LR
 * **Деплой:** Готовые systemd-юниты, поддержка Prometheus (`/metrics`) и health-чеков.
 
 ### Установка и запуск
-Для работы требуется Linux, Python ≥3.11, менеджер пакетов `uv` и предварительно авторизованный `agy` CLI в `$PATH`.
+Для работы требуется Python ≥3.11, менеджер пакетов `uv` и предварительно авторизованный `agy` CLI в `PATH`. Поддерживаются **Linux** (управление через `systemd --user`) и **Windows 10/11** (управление через задачу планировщика, права администратора не нужны).
+
+> **Примечание:** в ветке `feat/windows-compatibility` работа под Linux пока не проверена — см. [docs/platform-support.md](docs/platform-support.md).
 
 1. **Создайте бота** через [@BotFather](https://t.me/BotFather) и сохраните токен. Узнайте свой Telegram ID через [@userinfobot](https://t.me/userinfobot).
    > **Важно:** Если бот будет работать в группе, обязательно отключите **Group Privacy** в настройках BotFather, иначе он не будет видеть обычные текстовые сообщения.
@@ -126,6 +170,46 @@ flowchart LR
    systemctl --user enable --now antigravity-telegram-bridge.service
    # Убедитесь, что для вашего юзера включен linger: loginctl enable-linger $USER
    ```
+
+#### В Windows
+
+Шаги 1, 2 и 4 идентичны. Замените шаги 3 и 5:
+
+```powershell
+# 3. Разверните мост
+git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+Copy-Item config.example.json config.json
+icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+
+# 5. Запустите службу
+Start-ScheduledTask -TaskName AntigravityTelegramBridge
+```
+
+Мост работает от имени вошедшего пользователя и запускается автоматически при входе в систему. При выходе из системы он останавливается — для автономной работы используйте Linux-хост. Учтите также, что в Windows нет аналога systemd-песочницы; см. [docs/deployment.md](docs/deployment.md#limitations).
+
+#### Установка без uv
+
+`uv` — рекомендуемый способ, именно его используют `install.sh` и `install.ps1`. Если вы предпочитаете другой инструмент, создайте окружение сами — установщики переиспользуют существующий `.venv`.
+
+**Обычные pip и venv:**
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip install -e ".[dev]"
+```
+
+**conda / mamba:**
+
+```bash
+conda create -n agy-bridge python=3.11
+conda activate agy-bridge
+pip install -e ".[dev]"
+```
+
+Обратите внимание: манифест плагина (`antigravity-extension.json`) запускает инструмент через `uv run`, поэтому для работы команды `bridge` внутри agy `uv` всё равно должен быть в `PATH`, даже если окружение собрано иначе. Самому демону uv во время работы не нужен.
 
 ### Доступные команды
 * `/settings` — графическое меню настроек (выбор модели, effort, таймаутов).
