@@ -323,4 +323,53 @@ def test_handle_callback_select_conversation(tmp_path, monkeypatch) -> None:
     assert "selected" in reply.toast.lower() or "выбран" in reply.toast.lower()
 
 
+async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cfg = _cfg()
+
+    # 1. /settings
+    settings_reply = await handle_text_command(_FakeMsg("/settings"), cs, cfg)
+    assert settings_reply is not None
+    assert settings_reply.keyboard is not None
+    # Find Projects button in settings
+    projects_btn = None
+    for row in settings_reply.keyboard:
+        for btn in row:
+            if btn["callback_data"] == "nav:projects":
+                projects_btn = btn
+                break
+    assert projects_btn is not None
+    assert "Projects" in projects_btn["text"] or "Проекты" in projects_btn["text"]
+
+    # 2. Click Projects button (nav:projects)
+    cq_proj = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=projects_btn["callback_data"])
+    picker_reply = handle_callback(cq_proj, cs, cfg)
+    assert picker_reply.keyboard is not None
+    linked_track_btn = next(btn for row in picker_reply.keyboard for btn in row if "LinkedTrack" in btn["text"])
+    assert linked_track_btn["callback_data"].startswith("proj:")
+
+    # 3. Click LinkedTrack project button (proj:<hash>)
+    cq_lt = CallbackQuery(update_id=2, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=linked_track_btn["callback_data"])
+    chats_reply = handle_callback(cq_lt, cs, cfg)
+    assert chats_reply.keyboard is not None
+    assert chats_reply.keyboard[0][0]["text"] == "➕ New chat"
+    assert chats_reply.keyboard[0][0]["callback_data"].startswith("newchat:")
+    assert chats_reply.keyboard[1][0]["callback_data"] == "P:cid-2"
+
+    # 4. Click New Chat button (newchat:<hash>)
+    cq_newchat = CallbackQuery(update_id=3, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=chats_reply.keyboard[0][0]["callback_data"])
+    newchat_reply = handle_callback(cq_newchat, cs, cfg)
+    assert cs.conversation_id == ""
+    assert cs.has_session is False
+    assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
+    assert "LinkedTrack" in newchat_reply.toast
+    # Navigates back to settings keyboard
+    assert any(btn["callback_data"] == "nav:projects" for row in newchat_reply.keyboard for btn in row)
+
+
+
 
