@@ -341,7 +341,6 @@ src/state.py               explicit utf-8; normcase; os.replace retry
 src/media.py               filename sanitization
 antigravity-extension.json uv run command
 install.sh                 non-Linux guard
-pyproject.toml             package list includes src.platform_compat
 .github/workflows/test.yml OS matrix
 tests/test_state.py        json.dumps
 tests/test_agy_runner.py   cross-platform fake-agy fixture
@@ -349,6 +348,10 @@ README.md                  Windows setup; non-uv install paths
 docs/operations.md         Windows threaded into existing sections
 docs/deployment.md         Scheduled Task walkthrough
 ```
+
+`pyproject.toml` needs **no** change: hatchling's editable install places the repo root on
+`sys.path` (verified — `src._probe_pkg` imported cleanly with `packages = ["src"]` unmodified),
+so `src.platform_compat` resolves as an ordinary subpackage.
 
 **Untouched:** `src/telegram.py`, `src/turn.py`, `src/commands.py`, `src/queue.py`,
 `src/webhook.py`, `src/models.py`, `src/okf_exporter.py`, `src/okf_validator.py`,
