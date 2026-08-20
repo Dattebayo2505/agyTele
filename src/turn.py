@@ -145,13 +145,41 @@ def format_usage_footer(
     return f"📊 `{token_str}`"
 
 
-ACTIVE_STOPS: dict[int, asyncio.Event] = {}
+class _StopSet(set[asyncio.Event]):
+    """Set of active stop events for a chat.
+
+    Calling .set() signals all stop events in the set.
+    """
+
+    def set(self) -> None:
+        for event in list(self):
+            event.set()
+
+    def is_set(self) -> bool:
+        return any(event.is_set() for event in self)
+
+
+ACTIVE_STOPS: dict[int, _StopSet] = {}
+
+
+def stop_chat(chat_id: int) -> bool:
+    """Trigger all active stop events for a given chat_id.
+
+    Returns True if at least one active turn was signalled.
+    """
+    stops = ACTIVE_STOPS.get(chat_id)
+    if stops:
+        stops.set()
+        return True
+    return False
+
 
 class StatusUpdater:
-    def __init__(self, tg: "_TelegramLike", chat_id: int, message_id: int):
+    def __init__(self, tg: "_TelegramLike", chat_id: int, message_id: int, min_interval: float = 2.0):
         self.tg = tg
         self.chat_id = chat_id
         self.message_id = message_id
+        self.min_interval = min_interval
         self.last_update = 0.0
         self.current_text = t("initializing")
         self.pending_task = None
@@ -174,12 +202,12 @@ class StatusUpdater:
             return
         self.current_text = new_text
         now = time.time()
-        if now - self.last_update > 2.0:
+        if now - self.last_update > self.min_interval:
             self.last_update = now
             await self._edit(new_text)
         else:
             if not (self.pending_task and not self.pending_task.done()):
-                delay = 2.0 - (now - self.last_update)
+                delay = self.min_interval - (now - self.last_update)
                 self.pending_task = asyncio.create_task(self._delayed_edit(new_text, delay))
 
     async def _delayed_edit(self, text: str, delay: float):
@@ -281,7 +309,9 @@ async def execute_agy(
     hb_stop = asyncio.Event()
     hb_task = asyncio.create_task(_heartbeat(tg, chat_id, msg.message_thread_id, hb_stop))
     stop_event = asyncio.Event()
-    ACTIVE_STOPS[chat_id] = stop_event
+    if chat_id not in ACTIVE_STOPS:
+        ACTIVE_STOPS[chat_id] = _StopSet()
+    ACTIVE_STOPS[chat_id].add(stop_event)
     turn_start = time.perf_counter()
     try:
         result = await _run_agy_with_retry(
@@ -296,7 +326,10 @@ async def execute_agy(
         if result.exit_code != 0:
             LOG.error("agy exited with %d. stderr: %s", result.exit_code, result.stderr or "(empty)")
     finally:
-        ACTIVE_STOPS.pop(chat_id, None)
+        if chat_id in ACTIVE_STOPS:
+            ACTIVE_STOPS[chat_id].discard(stop_event)
+            if not ACTIVE_STOPS[chat_id]:
+                ACTIVE_STOPS.pop(chat_id, None)
         hb_stop.set()
         hb_task.cancel()
         if updater:
@@ -354,8 +387,8 @@ def _is_quota_error(result: "AgyResult") -> bool:
 
 def _is_retryable_failure(result: "AgyResult") -> bool:
     """Check if the agy result is a failure that should be retried."""
-    # Successful execution with non-empty response — no retry needed.
-    if result.exit_code == 0 and result.text and result.text.strip():
+    # Successful execution — no retry needed (even if response text is empty).
+    if result.exit_code == 0:
         return False
     # User cancellation (130) or hard timeout (124) — do not retry.
     if result.exit_code in (130, 124):
@@ -363,8 +396,9 @@ def _is_retryable_failure(result: "AgyResult") -> bool:
     # Quota exhaustion — do not retry.
     if _is_quota_error(result):
         return False
-    # Any other error (servers are busy, overload, exit_code != 0, empty response) is retryable.
+    # Nonzero exit codes due to transient issues (servers busy, overload, etc.) are retryable.
     return True
+
 
 
 async def _run_agy_with_retry(

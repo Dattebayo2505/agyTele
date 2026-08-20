@@ -119,76 +119,124 @@ async def run_agy(
 
     async def read_stdout():
         nonlocal final_text, final_error, final_usage
-        while True:
-            line = await process.stdout.readline()
-            if not line:
-                break
-            if on_event is not None:
-                try:
-                    data = json.loads(line.decode("utf-8", errors="replace"))
-                    await on_event(data)
-                    if data.get("event") == "result":
-                        result_obj = data.get("result", {})
-                        final_text = result_obj.get("response", "")
-                        final_error = result_obj.get("error", "")
-                        usage_obj = result_obj.get("usage")
-                        if isinstance(usage_obj, dict):
-                            final_usage = usage_obj
-                except Exception:
-                    pass
-            else:
-                stdout_chunks.append(line)
+        try:
+            while True:
+                line = await process.stdout.readline()
+                if not line:
+                    break
+                if on_event is not None:
+                    try:
+                        data = json.loads(line.decode("utf-8", errors="replace"))
+                        await on_event(data)
+                        if data.get("event") == "result":
+                            result_obj = data.get("result", {})
+                            final_text = result_obj.get("response", "")
+                            final_error = result_obj.get("error", "")
+                            usage_obj = result_obj.get("usage")
+                            if isinstance(usage_obj, dict):
+                                final_usage = usage_obj
+                    except Exception:
+                        pass
+                else:
+                    stdout_chunks.append(line)
+        except Exception:
+            pass
 
     async def read_stderr():
-        while True:
-            line = await process.stderr.readline()
-            if not line:
-                break
-            stderr_chunks.append(line)
+        try:
+            while True:
+                line = await process.stderr.readline()
+                if not line:
+                    break
+                stderr_chunks.append(line)
+        except Exception:
+            pass
 
     try:
         if stop_event:
             stop_task = asyncio.create_task(stop_event.wait())
             async def run_all():
-                await asyncio.gather(read_stdout(), read_stderr(), process.wait())
+                await asyncio.gather(read_stdout(), read_stderr(), process.wait(), return_exceptions=True)
             main_task = asyncio.create_task(run_all())
-            done, pending = await asyncio.wait(
-                [main_task, stop_task],
-                return_when=asyncio.FIRST_COMPLETED,
-                timeout=timeout
-            )
-            if stop_task in done:
-                await compat.kill_process_tree(process)
-                main_task.cancel()
-                await process.wait()
-                if on_event is None:
-                    text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+            try:
+                done, pending = await asyncio.wait(
+                    [main_task, stop_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=timeout
+                )
+                if stop_task in done:
+                    await compat.kill_process_tree(process)
+                    main_task.cancel()
+                    await process.wait()
+                    if on_event is None:
+                        text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+                    else:
+                        text = final_text
+                    text += "\n\n" + t("stopped_by_user")
+                    stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace") + "\n[stopped by user]"
+                    return AgyResult(text=text, exit_code=130, stderr=stderr_out)
+                elif not done: # Timeout
+                    await compat.kill_process_tree(process)
+                    main_task.cancel()
+                    stop_task.cancel()
+                    await process.wait()
+                    msg = f"agy timed out after {timeout}s"
+                    stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+                    if stderr_out:
+                        stderr_out += "\n" + msg
+                    else:
+                        stderr_out = msg
+                    if on_event is None:
+                        stdout_bytes = b"".join(stdout_chunks)
+                        if len(stdout_bytes) > _STDOUT_CAP_BYTES:
+                            stdout_bytes = stdout_bytes[:_STDOUT_CAP_BYTES]
+                        out_text = stdout_bytes.decode("utf-8", errors="replace")
+                    else:
+                        out_text = final_text
+                    return AgyResult(text=out_text, exit_code=124, stderr=stderr_out)
                 else:
-                    text = final_text
-                text += "\n\n" + t("stopped_by_user")
-                stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace") + "\n[stopped by user]"
-                return AgyResult(text=text, exit_code=130, stderr=stderr_out)
-            elif not done: # Timeout
+                    stop_task.cancel()
+                    if process.returncode is None:
+                        await process.wait()
+            except Exception:
+                if process.returncode is None:
+                    await compat.kill_process_tree(process)
+                    await process.wait()
+                raise
+        else:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(read_stdout(), read_stderr(), process.wait(), return_exceptions=True),
+                    timeout=timeout
+                )
+                if process.returncode is None:
+                    await process.wait()
+            except asyncio.TimeoutError:
                 await compat.kill_process_tree(process)
-                main_task.cancel()
-                stop_task.cancel()
                 await process.wait()
                 msg = f"agy timed out after {timeout}s"
-                stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace") + "\n" + msg
-                return AgyResult(text=final_text, exit_code=124, stderr=stderr_out)
-            else:
-                stop_task.cancel()
-        else:
-            await asyncio.wait_for(
-                asyncio.gather(read_stdout(), read_stderr(), process.wait()),
-                timeout=timeout
-            )
-    except asyncio.TimeoutError:
-        await compat.kill_process_tree(process)
-        await process.wait()
-        msg = f"agy timed out after {timeout}s"
-        return AgyResult(text=final_text, exit_code=124, stderr=msg)
+                stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+                if stderr_out:
+                    stderr_out += "\n" + msg
+                else:
+                    stderr_out = msg
+                if on_event is None:
+                    stdout_bytes = b"".join(stdout_chunks)
+                    if len(stdout_bytes) > _STDOUT_CAP_BYTES:
+                        stdout_bytes = stdout_bytes[:_STDOUT_CAP_BYTES]
+                    out_text = stdout_bytes.decode("utf-8", errors="replace")
+                else:
+                    out_text = final_text
+                return AgyResult(text=out_text, exit_code=124, stderr=stderr_out)
+            except Exception:
+                if process.returncode is None:
+                    await compat.kill_process_tree(process)
+                    await process.wait()
+                raise
     finally:
+        if process.returncode is None:
+            await compat.kill_process_tree(process)
+            await process.wait()
         gc.collect()
 
     stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace")
@@ -210,9 +258,11 @@ async def run_agy(
             prefix = stderr_out + "\n" if stderr_out else ""
             stderr_out = prefix + final_error
 
+    exit_code = process.returncode if process.returncode is not None else -1
+
     return AgyResult(
         text=text,
-        exit_code=process.returncode,
+        exit_code=exit_code,
         stderr=stderr_out,
         usage=final_usage,
     )

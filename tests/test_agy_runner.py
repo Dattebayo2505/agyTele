@@ -1,6 +1,7 @@
 """Tests for src.agy_runner — subprocess spawn and argv construction."""
 from __future__ import annotations
 
+import asyncio
 import stat
 import sys
 from pathlib import Path
@@ -190,3 +191,74 @@ def test_build_args_plan_mode_has_no_os_level_sandbox(monkeypatch) -> None:
     assert "bwrap" not in args
     assert "--sandbox" not in args
     assert "-p" in args and "run-security-scan" in args
+
+
+async def test_run_agy_with_stop_event(tmp_path: Path) -> None:
+    import asyncio
+    script = make_stub(tmp_path, "agy-long", "import time\ntime.sleep(5)\n")
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.1, stop.set)
+
+    result = await run_agy(
+        prompt="test stop",
+        chat_dir=str(tmp_path),
+        has_session=False,
+        model="",
+        mode="code",
+        agy_path=str(script),
+        stop_event=stop,
+    )
+    assert result.exit_code == 130
+    assert "stopped" in result.stderr.lower() or "stopped" in result.text.lower()
+
+
+async def test_run_agy_timeout_preserves_partial_stdout(tmp_path: Path) -> None:
+    script = make_stub(
+        tmp_path,
+        "agy-partial-hang",
+        "import sys, time\n"
+        "sys.stdout.write('partial output before timeout\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(5)\n",
+    )
+
+    result = await run_agy(
+        prompt="test timeout partial",
+        chat_dir=str(tmp_path),
+        has_session=False,
+        model="",
+        mode="code",
+        agy_path=str(script),
+        timeout=0.3,
+    )
+    assert result.exit_code == 124
+    assert "partial output before timeout" in result.text
+    assert "timed out" in result.stderr
+
+
+async def test_run_agy_timeout_with_stop_event_preserves_partial_stdout(tmp_path: Path) -> None:
+    script = make_stub(
+        tmp_path,
+        "agy-partial-hang-stop",
+        "import sys, time\n"
+        "sys.stdout.write('partial output with stop event\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(5)\n",
+    )
+
+    stop = asyncio.Event()  # not triggered, so it hits timeout
+    result = await run_agy(
+        prompt="test timeout partial with stop",
+        chat_dir=str(tmp_path),
+        has_session=False,
+        model="",
+        mode="code",
+        agy_path=str(script),
+        timeout=0.3,
+        stop_event=stop,
+    )
+    assert result.exit_code == 124
+    assert "partial output with stop event" in result.text
+    assert "timed out" in result.stderr
+
+

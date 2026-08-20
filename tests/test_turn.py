@@ -219,3 +219,118 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
     assert code == 0
     assert text == "Here is your answer.\n\n📊 `Tokens: 129.9k/1M` • `14% used (Reset in 4h33m)`"
 
+
+def test_okf_export_and_extract_preserves_directed_relations(tmp_path: Path) -> None:
+    import json
+    from src.okf_exporter import export_to_okf_bundle, extract_okf_bundle_to_graph
+
+    graph_data = {
+        "directed": True,
+        "multigraph": False,
+        "graph": {},
+        "nodes": [
+            {"id": "node_a", "label": "NodeA", "file_type": "code", "source_file": "a.py", "source_location": "L1", "community": 0, "community_name": "Core"},
+            {"id": "node_b", "label": "NodeB", "file_type": "code", "source_file": "b.py", "source_location": "L10", "community": 0, "community_name": "Core"},
+        ],
+        "links": [
+            {"source": "node_a", "target": "node_b", "relation": "calls", "confidence": "EXTRACTED", "weight": 1.0}
+        ]
+    }
+
+    graph_json_path = tmp_path / "graph.json"
+    graph_json_path.write_text(json.dumps(graph_data), encoding="utf-8")
+
+    bundle_dir = tmp_path / "okf_bundle"
+    export_to_okf_bundle(graph_json_path, bundle_dir)
+
+    reconstructed_json = tmp_path / "reconstructed_graph.json"
+    extract_okf_bundle_to_graph(bundle_dir, reconstructed_json)
+
+    reconstructed_data = json.loads(reconstructed_json.read_text(encoding="utf-8"))
+    
+    # Check that extracted links have only 1 directed link from node_a -> node_b
+    extracted_links = reconstructed_data.get("links", [])
+    assert len(extracted_links) == 1
+    link = extracted_links[0]
+    assert link["source"] == "node_a"
+    assert link["target"] == "node_b"
+    assert link["relation"] == "calls"
+
+
+def test_is_retryable_failure() -> None:
+    from src.turn import _is_retryable_failure
+
+    # Exit code 0 is never retryable, even with empty response
+    assert _is_retryable_failure(AgyResult(text="", exit_code=0, stderr="")) is False
+    assert _is_retryable_failure(AgyResult(text="hello", exit_code=0, stderr="")) is False
+
+    # Stop / timeout / quota errors are not retryable
+    assert _is_retryable_failure(AgyResult(text="", exit_code=130, stderr="")) is False
+    assert _is_retryable_failure(AgyResult(text="", exit_code=124, stderr="")) is False
+    assert _is_retryable_failure(AgyResult(text="", exit_code=1, stderr="quota exceeded")) is False
+
+    # Other non-zero exit codes are retryable
+    assert _is_retryable_failure(AgyResult(text="", exit_code=1, stderr="server busy")) is True
+    assert _is_retryable_failure(AgyResult(text="", exit_code=2, stderr="temporary network glitch")) is True
+
+
+async def test_execute_agy_does_not_retry_on_empty_text_exit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = 0
+
+    async def fake_run_agy(**_: Any) -> AgyResult:
+        nonlocal attempts
+        attempts += 1
+        return AgyResult(text="", exit_code=0, stderr="")
+
+    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+
+    tg = _FakeTG()
+    cs = ChatState(chat_dir="/tmp/chat")
+    cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
+    text, code = await execute_agy(tg, 42, "silent command", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    assert code == 0
+    assert text == ""
+    assert attempts == 1  # Exactly 1 attempt, no 10 prompt retries!
+
+
+async def test_concurrent_turns_active_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.turn import ACTIVE_STOPS, stop_chat
+
+    started_events = [asyncio.Event(), asyncio.Event()]
+
+    async def fake_run_agy(prompt: str, stop_event: asyncio.Event | None = None, **kwargs: Any) -> AgyResult:
+        idx = int(prompt)
+        started_events[idx].set()
+        if stop_event:
+            await stop_event.wait()
+            return AgyResult(text="stopped", exit_code=130, stderr="[stopped by user]")
+        return AgyResult(text="done", exit_code=0, stderr="")
+
+    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+
+    tg = _FakeTG()
+    cs = ChatState(chat_dir="/tmp/chat")
+    cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
+
+    chat_id = 999
+    task0 = asyncio.create_task(execute_agy(tg, chat_id, "0", _FakeMsg(), cs, cfg, "/usr/bin/agy"))
+    task1 = asyncio.create_task(execute_agy(tg, chat_id, "1", _FakeMsg(), cs, cfg, "/usr/bin/agy"))
+
+    await asyncio.gather(started_events[0].wait(), started_events[1].wait())
+
+    assert chat_id in ACTIVE_STOPS
+    assert len(ACTIVE_STOPS[chat_id]) == 2
+
+    # Stop all turns for this chat
+    stopped = stop_chat(chat_id)
+    assert stopped is True
+
+    res0, code0 = await task0
+    res1, code1 = await task1
+
+    assert code0 == 130
+    assert code1 == 130
+    assert chat_id not in ACTIVE_STOPS
+
+
+

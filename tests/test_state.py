@@ -178,3 +178,40 @@ def test_load_state_accepts_existing_project_dir(tmp_path: Path) -> None:
     assert state.chats.keys() == {123}
     assert state.chats[123].chat_dir == str(project_dir)
 
+
+def test_save_state_concurrent_saves(tmp_path: Path) -> None:
+    import concurrent.futures
+
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "123")
+
+    def worker(i: int) -> None:
+        st = State(last_update_id=i, chats={123: ChatState(chat_dir=chat_dir, turn_count=i)})
+        save_state(p, st)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(worker, i) for i in range(20)]
+        for f in futures:
+            f.result()
+
+    loaded = load_state(p, tmp_path / "chats")
+    assert loaded.last_update_id in range(20)
+    assert loaded.chats[123].turn_count == loaded.last_update_id
+    # Ensure no leftover temporary files
+    siblings = list(p.parent.iterdir())
+    assert siblings == [p]
+
+
+async def test_async_save_state_roundtrip(tmp_path: Path) -> None:
+    from src.state import async_save_state
+
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "456")
+    st = State(last_update_id=99, chats={456: ChatState(chat_dir=chat_dir, model="claude-3-5")})
+    await async_save_state(p, st)
+
+    loaded = load_state(p, tmp_path / "chats")
+    assert loaded.last_update_id == 99
+    assert loaded.chats[456].model == "claude-3-5"
+
+

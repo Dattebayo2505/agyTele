@@ -6,9 +6,11 @@ so we do not store opaque session UUIDs.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -149,7 +151,7 @@ def load_state(path: Path, chats_root: Path) -> State:
 
 def save_state(path: Path, state: State) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
     payload = {
         "last_update_id": state.last_update_id,
         "chats": {str(k): asdict(v) for k, v in state.chats.items()},
@@ -160,11 +162,25 @@ def save_state(path: Path, state: State) -> None:
     # surfaces as PermissionError/WinError 5. This runs on every turn, so
     # a transient lock must not lose the write.
     last_err: Exception | None = None
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError as err:
-            last_err = err
-            time.sleep(0.05 * (attempt + 1))
-    raise last_err
+    try:
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as err:
+                last_err = err
+                time.sleep(0.02 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+async def async_save_state(path: Path, state: State) -> None:
+    """Save state in a worker thread to avoid blocking the asyncio event loop."""
+    await asyncio.to_thread(save_state, path, state)
+
