@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src import platform_compat as compat
 from src.okf_validator import validate_okf_bundle
 
 MEMORY_DIR = "okf_memory"
@@ -107,12 +108,7 @@ confidence: high
     concept_files.append({"name": "Bridge Configuration", "path": "concepts/bridge_config.md", "tags": "bridge, config"})
 
     # 3. Health snapshot concept
-    try:
-        with open("/proc/self/statm") as f:
-            rss_pages = int(f.read().split()[1]) if os.path.exists("/proc/self/statm") else 0
-        rss_mb = (rss_pages * os.sysconf("SC_PAGE_SIZE")) // 1_048_576 if rss_pages else 0
-    except Exception:
-        rss_mb = 0
+    rss_mb = compat.read_rss_bytes() // 1_048_576
 
     health_md = f"""---
 type: status

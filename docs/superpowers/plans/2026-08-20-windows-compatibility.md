@@ -652,17 +652,36 @@ def read_rss_bytes() -> int:
                 ("PeakPagefileUsage", ctypes.c_size_t),
             ]
 
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+        # argtypes/restype are mandatory, not decoration: GetCurrentProcess
+        # returns the pseudo-handle -1, and without an explicit HANDLE
+        # restype ctypes marshals it as a 32-bit int on 64-bit Windows.
+        # The call then fails and WorkingSetSize stays 0.
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+
         counters = PROCESS_MEMORY_COUNTERS()
         counters.cb = ctypes.sizeof(counters)
-        handle = ctypes.windll.kernel32.GetCurrentProcess()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(
-            handle, ctypes.byref(counters), counters.cb
+        if psapi.GetProcessMemoryInfo(
+            kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
         ):
             return int(counters.WorkingSetSize)
     except Exception:
         pass
     return 0
 ```
+
+> The `except Exception: pass` here means a broken call returns 0 silently — which is the
+> original bug, not a fix. `test_read_rss_bytes_returns_plausible_value` asserts a value above
+> 1 MiB rather than merely "does not crash", which is what catches it.
 
 - [ ] **Step 5: Export it from the facade**
 

@@ -32,3 +32,23 @@ def reap_children() -> None:
                 break
     except (ChildProcessError, OSError, AttributeError):
         pass
+
+
+_RSS_PATH = "/proc/self/statm"
+
+
+def read_rss_bytes() -> int:
+    """Resident memory in bytes, or 0 if unavailable.
+
+    Reads /proc/self/statm (page count * page size). Returns 0 on macOS,
+    which has no /proc — the OOM-gate degrades to a no-op there, which is
+    why macOS is out of scope rather than claimed.
+    """
+    try:
+        with open(_RSS_PATH, encoding="utf-8") as f:
+            parts = f.read().split()
+        if len(parts) >= 2:
+            return int(parts[1]) * os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        pass
+    return 0

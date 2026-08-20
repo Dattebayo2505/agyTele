@@ -47,3 +47,58 @@ async def kill_process_tree(process: object) -> None:
 def reap_children() -> None:
     """No-op: Windows has no zombie processes to reap."""
     return None
+
+
+def read_rss_bytes() -> int:
+    """Resident memory in bytes, or 0 if unavailable.
+
+    Uses GetProcessMemoryInfo's WorkingSetSize — the closest analogue to
+    the RSS that /proc/self/statm reports. ctypes rather than psutil so
+    the runtime dependency footprint stays at httpx + pyyaml.
+
+    ctypes.wintypes only imports on Windows, so it is imported here
+    rather than at module scope.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+        # argtypes/restype are mandatory, not decoration: GetCurrentProcess
+        # returns the pseudo-handle -1, and without an explicit HANDLE
+        # restype ctypes marshals it as a 32-bit int on 64-bit Windows.
+        # The call then fails and WorkingSetSize stays 0.
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+
+        counters = PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        if psapi.GetProcessMemoryInfo(
+            kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+        ):
+            return int(counters.WorkingSetSize)
+    except Exception:
+        pass
+    return 0

@@ -7,6 +7,8 @@ import json
 import os
 import time
 
+from src import platform_compat as compat
+
 HEALTH_HOST = "127.0.0.1"
 HEALTH_PORT = int(os.environ.get("AGY_BRIDGE_HEALTH_PORT") or "9099")
 # Self-restart if resident memory exceeds this threshold (bytes).
@@ -16,7 +18,6 @@ _started = time.time()
 _turns_total = 0
 _errors_total = 0
 _turn_latencies: list[float] = []
-_RSS_PATH = "/proc/self/statm"
 
 
 def record_turn() -> None:
@@ -37,15 +38,8 @@ def record_latency(ms: float) -> None:
 
 
 def _read_rss_bytes() -> int:
-    """Read resident memory from /proc/self/statm (page count * page size)."""
-    try:
-        with open(_RSS_PATH) as f:
-            parts = f.read().split()
-            if len(parts) >= 2:
-                return int(parts[1]) * os.sysconf("SC_PAGE_SIZE")
-    except Exception:
-        pass
-    return 0
+    """Resident memory in bytes (0 when the platform cannot report it)."""
+    return compat.read_rss_bytes()
 
 
 def memory_healthy() -> bool:

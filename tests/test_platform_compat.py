@@ -18,6 +18,7 @@ PUBLIC_API = [
     "spawn_kwargs",
     "kill_process_tree",
     "reap_children",
+    "read_rss_bytes",
 ]
 
 
@@ -60,3 +61,12 @@ def test_reap_children_is_safe_to_call() -> None:
     import src.platform_compat as compat
 
     compat.reap_children()  # must never raise
+
+
+def test_read_rss_bytes_returns_plausible_value() -> None:
+    """A live Python process holds at least 1 MiB resident."""
+    import src.platform_compat as compat
+
+    rss = compat.read_rss_bytes()
+    assert isinstance(rss, int)
+    assert rss > 1_048_576, f"implausible RSS: {rss}"
