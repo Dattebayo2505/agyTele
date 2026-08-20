@@ -7,7 +7,7 @@
     {
       "name": "bridge",
       "description": "Control the Antigravity telegram bridge daemon (start/stop/status/logs/setup).",
-      "command": [".venv/bin/python", "-m", "src.control"],
+      "command": ["uv", "run", "--no-sync", "--project", ".", "python", "-m", "src.control"],
       "parameters": {
         "type": "object",
         "properties": {
