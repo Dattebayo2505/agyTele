@@ -368,13 +368,41 @@ async def _detect_bot_username(cfg: Config) -> str:
     return "?"
 
 
-def main() -> None:
+def _configure_logging() -> None:
+    """Set up logging.
+
+    On Linux, systemd captures stdout via StandardOutput=append: and
+    rotates it with logrotate, so stdout alone is enough. A Windows
+    Scheduled Task can do neither, so setting AGY_BRIDGE_LOG_FILE adds a
+    self-rotating file handler. Unset — the systemd path — behavior is
+    unchanged.
+    """
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    log_file = os.environ.get("AGY_BRIDGE_LOG_FILE")
+    if not log_file:
+        return
+
+    from logging.handlers import RotatingFileHandler
+
+    path = Path(log_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        path, maxBytes=8 * 1024 * 1024, backupCount=8, encoding="utf-8"
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    logging.getLogger().addHandler(handler)
+
+
+def main() -> None:
+    _configure_logging()
 
     cfg_path = Path(os.environ.get("AGY_BRIDGE_CONFIG") or DEFAULT_CONFIG_PATH)
     state_path = Path(os.environ.get("AGY_BRIDGE_STATE") or DEFAULT_STATE_PATH)
