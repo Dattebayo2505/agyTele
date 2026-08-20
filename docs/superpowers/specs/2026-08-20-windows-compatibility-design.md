@@ -239,6 +239,26 @@ The traversal fix was found while reading `save_to_inbox` for the Windows reserv
 It is flagged explicitly rather than absorbed silently; it can be split into its own change if
 preferred.
 
+### Line Endings — `.gitattributes` (new)
+
+The moment Windows contributors exist, git's `core.autocrlf` will rewrite checked-out files.
+A shell script committed with CRLF fails on Linux with
+`bad interpreter: /bin/bash^M` — a direct violation of the no-Linux-regression constraint,
+and one that would surface as a confusing CI failure rather than an obvious mistake.
+
+`.gitattributes` pins line endings by file type:
+
+| Pattern | Setting | Why |
+|---|---|---|
+| `* text=auto` | normalize in the repo | Sane default for text files |
+| `*.sh`, `install.sh` | `text eol=lf` | Must stay LF or Linux cannot execute them |
+| `*.service.template`, `*.logrotate` | `text eol=lf` | Consumed by Linux tooling |
+| `*.ps1`, `*.bat`, `*.cmd` | `text eol=crlf` | Safest for Windows shells |
+| `*.py`, `*.json`, `*.md`, `*.yml` | `text eol=lf` | Consistent across platforms |
+
+Without this file, the split-backend isolation of §2 still holds for *code*, but the build and
+install scripts remain a shared surface where a Windows checkout can silently break Linux.
+
 ---
 
 ## 10. Tests & CI
@@ -305,6 +325,7 @@ src/platform_compat/_windows.py
 install.ps1
 windows/antigravity-telegram-bridge.task.xml
 tests/test_platform_compat.py
+.gitattributes
 ```
 
 **Modified**
