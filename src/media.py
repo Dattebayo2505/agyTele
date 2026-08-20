@@ -48,11 +48,51 @@ async def download_document(tg: "TelegramClient", file_id: str) -> bytes:
     return await tg.get_file(file_id)
 
 
+# Characters Windows forbids in filenames, plus both separators.
+_ILLEGAL_CHARS = '<>:"/\\|?*'
+
+# Device names Windows reserves — a file called NUL.txt cannot be created.
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _safe_filename(name: str) -> str:
+    """Reduce a Telegram-supplied filename to a safe single path segment.
+
+    Telegram controls this string, so it must not be able to traverse out
+    of the inbox, name a Windows device (NUL.txt), or carry characters the
+    filesystem rejects.
+
+    The `{ts}_` prefix applied by save_to_inbox absorbs exactly one level
+    of `..`, which is why it never looked exploitable: `../../x` lands
+    back in the inbox. Three levels escape it, and four climb above the
+    chat working directory entirely.
+    """
+    # Keep only the final segment — kills ../.. and absolute paths.
+    name = name.replace("\\", "/").split("/")[-1]
+
+    name = "".join("_" if ch in _ILLEGAL_CHARS else ch for ch in name)
+    # Control characters are illegal on Windows and confusing everywhere.
+    name = "".join(ch for ch in name if ch.isprintable())
+    # Windows silently strips trailing dots and spaces; do it explicitly so
+    # the name on disk is the name we chose.
+    name = name.rstrip(". ")
+
+    if not name or set(name) <= {"."}:
+        return "upload"
+    if name.split(".")[0].upper() in _RESERVED_NAMES:
+        name = f"_{name}"
+    return name[:120]
+
+
 def save_to_inbox(workdir: str, filename: str, data: bytes) -> Path:
     inbox = Path(workdir) / INBOX_DIR_NAME
     inbox.mkdir(parents=True, exist_ok=True)
     ts = int(time.time())
-    dest = inbox / f"{ts}_{filename}"
+    dest = inbox / f"{ts}_{_safe_filename(filename)}"
     dest.write_bytes(data)
     return dest
 

@@ -275,3 +275,70 @@ async def test_prompt_both_text_and_media(tmp_path: Path) -> None:
     result = await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg())
     assert result is not None
     assert result.startswith("analyze [Photo:")
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "../evil.txt",
+        "../../evil.txt",
+        # The {ts}_ prefix absorbs one level, so three '..' are needed to
+        # climb out of the inbox. Two only reach the inbox itself, which is
+        # why a weaker case here would pass against vulnerable code.
+        "../../../evil.txt",
+        "../../../../evil.txt",
+        "..\\..\\..\\evil.txt",
+        "/etc/passwd",
+        "C:\\Windows\\System32\\evil.txt",
+        "....//....//evil.txt",
+    ],
+)
+def test_save_to_inbox_blocks_path_traversal(tmp_path, hostile: str) -> None:
+    """file_name comes straight from Telegram — it must not escape the inbox."""
+    from src.media import INBOX_DIR_NAME, save_to_inbox
+
+    workdir = tmp_path / "chat"
+    workdir.mkdir()
+    inbox = (workdir / INBOX_DIR_NAME).resolve()
+
+    dest = save_to_inbox(str(workdir), hostile, b"x")
+
+    assert dest.resolve().parent == inbox, (
+        f"{hostile!r} escaped the inbox to {dest.resolve()}"
+    )
+    assert not (workdir / "evil.txt").exists()
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_save_to_inbox_strips_directory_separators(tmp_path) -> None:
+    from src.media import INBOX_DIR_NAME, save_to_inbox
+
+    dest = save_to_inbox(str(tmp_path), "a/b\\c.txt", b"x")
+    assert dest.resolve().parent == (tmp_path / INBOX_DIR_NAME).resolve()
+    assert "/" not in dest.name and "\\" not in dest.name
+
+
+def test_save_to_inbox_rewrites_windows_reserved_names(tmp_path) -> None:
+    """CON, NUL, COM1... are device names on Windows and cannot be files."""
+    from src.media import save_to_inbox
+
+    dest = save_to_inbox(str(tmp_path), "NUL.txt", b"x")
+    assert dest.exists()
+    assert dest.read_bytes() == b"x"
+
+
+def test_save_to_inbox_strips_illegal_windows_characters(tmp_path) -> None:
+    from src.media import save_to_inbox
+
+    dest = save_to_inbox(str(tmp_path), 'we:ir"d<na>me|?.txt', b"x")
+    assert dest.exists()
+    for ch in ':"<>|?*':
+        assert ch not in dest.name
+
+
+def test_save_to_inbox_handles_empty_and_dot_names(tmp_path) -> None:
+    from src.media import save_to_inbox
+
+    for name in ("", ".", "..", "   ", "..."):
+        dest = save_to_inbox(str(tmp_path), name, b"x")
+        assert dest.exists()
+        assert dest.name not in (".", "..")

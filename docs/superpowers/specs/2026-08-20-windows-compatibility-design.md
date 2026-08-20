@@ -233,7 +233,18 @@ already being modified.
 | `read_text()`/`write_text()` without encoding are locale-dependent. `control.py:41` reads `bridge.log`, which contains Cyrillic — mojibake on Windows **today**. | `config.py:45,56`, `control.py:41`, `state.py:114,142` | Explicit `encoding="utf-8"` |
 | `_safe_chat_state` compares paths case- and separator-sensitively; drive-letter or case differences silently drop valid chats | `state.py:82` | `os.path.normcase` before `relative_to` |
 | `os.replace` can raise `PermissionError` under AV/indexer locks, on a hot path | `state.py:143` | Bounded retry, then raise |
-| **Path traversal:** `file_name` comes straight from Telegram and is only prefixed with `{ts}_`, so `../../evil` escapes the inbox. Affects Linux too. Windows additionally needs illegal-char and reserved-name (`CON`, `NUL`, `COM1`…) handling. | `media.py` `save_to_inbox` | Sanitize filename: strip separators and `..`, reject reserved names, strip trailing dots/spaces |
+| **Path traversal:** `file_name` comes straight from Telegram and is only prefixed with `{ts}_`. Affects Linux too. Windows additionally needs illegal-char and reserved-name (`CON`, `NUL`, `COM1`…) handling. | `media.py` `save_to_inbox` | Sanitize filename: strip separators and `..`, reject reserved names, strip trailing dots/spaces |
+
+**Correction (found during implementation).** An earlier draft of this spec said `../../evil`
+escapes the inbox. It does not: the `{ts}_` prefix forms a literal directory segment that
+absorbs exactly one `..`, so `../../evil` resolves back to the inbox itself. The bug is real
+but needs one more level — `../../../evil` escapes into the chat working directory, and
+`../../../../evil` climbs above it. Verified against the unfixed code: 7 of 8 hostile inputs
+escaped, including `/etc/passwd` and `C:\Windows\System32\evil.txt`.
+
+This matters beyond pedantry: the first test written for this used `../../evil` and **passed
+against vulnerable code**, which would have shipped the bug with a green test standing over
+it.
 
 The traversal fix was found while reading `save_to_inbox` for the Windows reserved-name work.
 It is flagged explicitly rather than absorbed silently; it can be split into its own change if
