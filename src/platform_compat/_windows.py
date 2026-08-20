@@ -143,15 +143,16 @@ def _schtasks(*args: str) -> subprocess.CompletedProcess:
 
 
 def service_start() -> tuple[bool, str]:
+    _schtasks("/Change", "/TN", TASK_NAME, "/ENABLE")
     res = _schtasks("/Run", "/TN", TASK_NAME)
     ok = res.returncode == 0
     return ok, (res.stdout + res.stderr).strip() or ("started" if ok else "failed")
 
 
 def service_stop() -> tuple[bool, str]:
-    # NOTE: /End terminates the process outright, so the daemon's cleanup
-    # (delete_webhook, health server close) does not run. Documented in
-    # docs/operations.md rather than silently absorbed.
+    # Disable the task first so the watchdog repetition trigger does not restart it,
+    # then terminate the running instance with /End.
+    _schtasks("/Change", "/TN", TASK_NAME, "/DISABLE")
     res = _schtasks("/End", "/TN", TASK_NAME)
     return res.returncode == 0, (res.stdout + res.stderr).strip() or "stopped"
 

@@ -78,7 +78,10 @@ def test_windows_start_invokes_schtasks_run(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(subprocess, "run", _fake_run(calls))
     ok, _out = _windows.service_start()
     assert ok is True
-    assert calls == [["schtasks", "/Run", "/TN", "AntigravityTelegramBridge"]]
+    assert calls == [
+        ["schtasks", "/Change", "/TN", "AntigravityTelegramBridge", "/ENABLE"],
+        ["schtasks", "/Run", "/TN", "AntigravityTelegramBridge"],
+    ]
 
 
 def test_windows_stop_invokes_schtasks_end(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,7 +91,10 @@ def test_windows_stop_invokes_schtasks_end(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(subprocess, "run", _fake_run(calls))
     ok, _out = _windows.service_stop()
     assert ok is True
-    assert calls == [["schtasks", "/End", "/TN", "AntigravityTelegramBridge"]]
+    assert calls == [
+        ["schtasks", "/Change", "/TN", "AntigravityTelegramBridge", "/DISABLE"],
+        ["schtasks", "/End", "/TN", "AntigravityTelegramBridge"],
+    ]
 
 
 def test_handle_start_delegates_to_the_active_backend(

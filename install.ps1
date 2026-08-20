@@ -33,7 +33,11 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 if (-not (Test-Path $VenvPython)) {
     uv venv (Join-Path $PluginDir '.venv') --python 3.11
 }
-uv pip install --python $VenvPython -e $PluginDir
+uv pip install --python $VenvPython --link-mode=copy pyyaml httpx
+$SitePackages = Join-Path $PluginDir '.venv\Lib\site-packages'
+if (Test-Path $SitePackages) {
+    Set-Content -Path (Join-Path $SitePackages 'agytele.pth') -Value $PluginDir -Encoding utf8
+}
 
 Write-Host '==> Verifying agy CLI is available'
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) {

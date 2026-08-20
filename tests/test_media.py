@@ -421,12 +421,13 @@ def test_detect_output_files_filters_nonexistent_and_oversized(tmp_path: Path, m
     oversized = tmp_path / "huge.bin"
     oversized.write_bytes(b"huge")
 
+    oversized_name = oversized.name
     import os
     orig_stat = os.stat
     def mock_stat(path, *args, **kwargs):
         st = orig_stat(path, *args, **kwargs)
         try:
-            if Path(path).resolve() == oversized.resolve():
+            if str(path).endswith(oversized_name):
                 class StatResult:
                     st_size = 55 * 1024 * 1024
                     st_mode = st.st_mode
