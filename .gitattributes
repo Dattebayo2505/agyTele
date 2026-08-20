@@ -1,0 +1,28 @@
+# Normalize text files in the repository.
+* text=auto
+
+# Linux consumes these directly — CRLF makes them unrunnable
+# (`bad interpreter: /bin/bash^M`).
+*.sh                text eol=lf
+install.sh          text eol=lf
+*.service.template  text eol=lf
+*.logrotate         text eol=lf
+
+# Windows shells are happiest with CRLF.
+*.ps1  text eol=crlf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# Keep source and config identical across platforms.
+*.py    text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.toml  text eol=lf
+*.xml   text eol=lf
+
+# Binary — never touch.
+*.png binary
+*.jpg binary
+*.gif binary
