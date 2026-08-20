@@ -11,6 +11,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Get a Telegram Bot Token](#get-a-telegram-bot-token)
    - [Find Your Telegram User ID](#find-your-telegram-user-id)
    - [Configuration Reference](#configuration-reference)
+   - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
 3. [Installation](#installation)
    - [Installation on Windows](#installation-on-windows)
    - [Pre-flight Verification](#pre-flight-verification)
@@ -40,8 +41,13 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Windows-Specific Failure Modes](#windows-specific-failure-modes)
 10. [Upgrading](#upgrading)
 11. [Uninstall](#uninstall)
-12. [Pushing to GitHub & Pre-Push Checklist](#pushing-to-github--pre-push-checklist)
-13. [Architecture Refresher & File Index](#architecture-refresher--file-index)
+12. [Running on a Second Machine](#running-on-a-second-machine)
+    - [Setup on the second Windows machine](#setup-on-the-second-windows-machine)
+    - [Setup on a second Linux machine](#setup-on-a-second-linux-machine)
+    - [Moving a bridge between hosts](#moving-a-bridge-between-hosts)
+    - [Migrating sessions](#migrating-sessions-optional)
+13. [Pushing to GitHub & Pre-Push Checklist](#pushing-to-github--pre-push-checklist)
+14. [Architecture Refresher & File Index](#architecture-refresher--file-index)
 
 ---
 
@@ -131,13 +137,51 @@ Example `config.json`:
 | `telegram.bot_token` | **Yes** | Telegram Bot API token from BotFather. |
 | `telegram.allowed_user_ids` | **Yes** | Non-empty list of allowed numeric user IDs. |
 | `telegram.allowed_chat_ids` | Optional | Whitelist of allowed chat IDs (e.g. your DM user ID to prevent group use). |
-| `agy.chats_root` | Optional | Directory root for per-chat sessions (default: `~/.antigravity/bridge/chats`). |
-| `agy.default_workdir` | Optional | Base working directory for `agy`. |
+| `agy.chats_root` | Optional | Directory root for per-chat sessions (default: `~/.antigravity/bridge/chats`). **This is what controls where `agy` runs.** |
+| `agy.default_workdir` | Optional | Used only by the `/files` command (`src/commands.py`). Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
 | `agy.model` | Optional | Override model ID (empty string = agy default). |
 | `agy.mode` | Optional | `code` (auto-approve) or `plan` (instructs agent to only plan; no OS-level isolation). |
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.
+
+### Working Directories & the agy Workspace
+
+`agy` is spawned with its current working directory set to a **per-chat directory**, so each
+Telegram chat gets an isolated workspace and sessions never collide:
+
+```
+<chats_root>/<chat_id>/
+```
+
+`chats_root` resolves in `src/daemon.py`:
+
+| `agy.chats_root` | Resulting workspace root |
+|---|---|
+| empty (default) | `~/.antigravity/bridge/chats` — Windows: `C:\Users\<you>\.antigravity\bridge\chats` |
+| set | that path, with `~` expanded |
+
+The directory name is the numeric Telegram chat ID, so a group chat produces a directory like
+`-1001234567890`. Each one is created on first message and contains:
+
+| Path | Written by | Contents |
+|---|---|---|
+| `<chat_dir>/` | `agy` | The project workspace — anything `agy` creates or edits lands here |
+| `<chat_dir>/.bridge-inbox/` | `src/media.py` | Photos and documents uploaded from Telegram, prefixed with a timestamp; cleaned after 24h |
+| `<chat_dir>/okf_memory/` | `src/okf_memory.py` | OKF knowledge bundle refreshed after each turn |
+
+On the first turn of a chat the bridge passes `--new-project`; afterwards `--continue` (or
+`--conversation <id>` if one was selected via `/settings`). The `cwd` of each turn is logged:
+
+```
+INFO antigravity_telegram_bridge: turn chat=123456789 cwd=/home/user/.antigravity/bridge/chats/123456789 exit=0 ...
+```
+
+> [!NOTE]
+> To have `agy` operate on a real project rather than a scratch directory, point `chats_root`
+> at a parent directory of your work, or symlink/junction the project into the chat directory.
+> Be deliberate about this: `agy` runs with `--dangerously-skip-permissions`, so it can modify
+> anything reachable from its working directory.
 
 ---
 
@@ -524,6 +568,8 @@ If running in webhook receiver mode:
 | Symptom / Log Error | Root Cause | Solution |
 |---|---|---|
 | `telegram getUpdates failed: Unauthorized` | Token is invalid, expired, or revoked. | Retrieve a new token from BotFather, update `config.json`, and restart. |
+| `Conflict: terminated by other getUpdates request` | A second bridge instance is polling with the same bot token — commonly a second machine, or an old host that resurrected at logon. | Stop every other instance, or give the second machine its own bot. See [Running on a Second Machine](#running-on-a-second-machine). |
+| Replies land on the wrong machine, or intermittently vanish | Same cause as above: two instances splitting the update stream between them. | As above. Confirm only one host is live before investigating anything else. |
 | `agy CLI not found on PATH` | `agy` is missing from systemd PATH. | Ensure `agy` is in `~/.local/bin` or update `Environment=PATH=...` in the service file and run `daemon-reload`. |
 | `agy error (exit <code>)` | Backend CLI failed (expired OAuth, invalid model, prompt error). | Check full stderr in `bridge.log`; re-run `agy` interactively or fix model string in `config.json`. |
 | `agy timed out after 900.0s` | Turn ran for >15 minutes and was terminated. | If long turns are expected, adjust `AGY_TIMEOUT_S` in `src/turn.py`. |
@@ -611,6 +657,122 @@ Re-enable when ready:
 ```sh
 systemctl --user enable --now antigravity-telegram-bridge.service
 ```
+
+---
+
+## Running on a Second Machine
+
+> [!CAUTION]
+> **Only one machine may run the bridge with a given bot token.** Telegram permits a single
+> `getUpdates` consumer per bot. Two live instances produce
+> `Conflict: terminated by other getUpdates request`, and the two bots will fight over every
+> message — with turns landing unpredictably on either host.
+>
+> Before starting the bridge on a second machine, **stop it on the first**, or register a
+> separate bot with BotFather and give the second machine its own token.
+
+### What does and does not travel with the repository
+
+| Item | In the repo? | Action on the new machine |
+|---|---|---|
+| Source, installers, task/unit templates | Yes | `git clone` |
+| `config.json` (bot token) | **No** — gitignored | Recreate from `config.example.json` and re-apply permissions |
+| `.venv/` | **No** — gitignored | Rebuilt by the installer; never copy it between machines |
+| `agy` OAuth credentials (`~/.gemini/antigravity-cli/`) | No | Run `agy` once interactively to complete OAuth |
+| Chat sessions (`~/.antigravity/bridge/chats/`) | No | Not synced — every conversation starts fresh. See [Migrating sessions](#migrating-sessions-optional) |
+| `state.json` (chat → directory map, update offset) | No | Regenerated on first run |
+| Scheduled Task / systemd unit | Template only | Re-registered by the installer with **machine-local absolute paths** |
+
+### Setup on the second Windows machine
+
+Assumes `agy` and `uv` are already installed and `agy` is authenticated.
+
+```powershell
+# 1. Clone anywhere. On Windows the location is NOT fixed - install.ps1 uses
+#    $PSScriptRoot. Use ~\.gemini\extensions\ only if you also want the
+#    in-agy `bridge` tool, which agy discovers by scanning that directory.
+git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
+cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+
+# 2. Install - builds a fresh venv and registers the task with this
+#    machine's paths and user account.
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+# 3. Recreate the config (it is gitignored, so the clone does not include it)
+Copy-Item config.example.json config.json
+icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+notepad config.json
+
+# 4. Sign out and back in, so the task picks up the user-scoped environment
+#    variables the installer just set (see the warning below).
+
+# 5. Verify, then start
+'{"action":"setup"}' | .venv\Scripts\python.exe -m src.control
+Start-ScheduledTask -TaskName AntigravityTelegramBridge
+```
+
+> [!IMPORTANT]
+> **Never copy `.venv/`, the registered task, or the rendered systemd unit between machines.**
+> They embed absolute paths — the task records the full path to
+> `<repo>\.venv\Scripts\python.exe` and its working directory. Re-running the installer is the
+> supported way to move or relocate an install; it is idempotent.
+
+> [!WARNING]
+> `install.ps1` sets `AGY_BRIDGE_LOG_FILE`, `AGY_BRIDGE_HEALTH_PORT`, and `PYTHONUNBUFFERED`
+> in the **User** environment scope. Task Scheduler may use a cached environment block, so
+> until you sign out and back in the daemon can start without them — most visibly, no log file
+> appears at the documented path. Re-running `install.ps1` alone does not refresh this.
+
+### Setup on a second Linux machine
+
+Identical, except `install.sh` **requires** the canonical location and exits 2 otherwise:
+
+```sh
+git clone https://github.com/DiM3NT0R/agy-to-tg.git ~/.gemini/extensions/antigravity-telegram-bridge
+cd ~/.gemini/extensions/antigravity-telegram-bridge
+bash install.sh
+
+cp config.example.json config.json
+chmod 600 config.json
+$EDITOR config.json
+
+systemctl --user enable --now antigravity-telegram-bridge.service
+loginctl enable-linger $USER    # so it survives logout
+```
+
+### Moving a bridge between hosts
+
+1. **Stop the old host first** — this is the step that prevents the `getUpdates` conflict:
+   ```powershell
+   Stop-ScheduledTask -TaskName AntigravityTelegramBridge   # Windows
+   ```
+   ```sh
+   systemctl --user stop antigravity-telegram-bridge.service   # Linux
+   ```
+2. Install on the new host as above, reusing the same `bot_token`.
+3. Confirm exactly one instance is live:
+   ```sh
+   curl -s "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"
+   ```
+   Then watch `bridge.log` on the new host for a clean `getUpdates` cycle with no `Conflict`
+   entries.
+4. Only then disable the task/unit on the old host so it does not resurrect at next logon.
+
+### Migrating sessions (optional)
+
+Chat working directories are plain folders, so history can be carried over. Copy
+`~/.antigravity/bridge/chats/` to the new host **while both bridges are stopped**:
+
+```powershell
+robocopy "\\oldhost\C$\Users\<you>\.antigravity\bridge\chats" "$HOME\.antigravity\bridge\chats" /E
+```
+
+Leave `state.json` behind — it is regenerated, and a stale `last_update_id` can cause the new
+host to re-process or skip messages. The bridge recreates each chat's entry on first message.
+
+> [!NOTE]
+> Session continuity also depends on `agy`'s own project state inside each chat directory. If
+> `--continue` fails after a migration, send `/reset` in that chat to start a clean session.
 
 ---
 
