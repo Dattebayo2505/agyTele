@@ -71,3 +71,63 @@ async def test_send_chat_action_posts_typing(httpx_mock: HTTPXMock) -> None:
     body = req.read().decode()
     assert "typing" in body
     assert "10" in body
+
+
+async def test_send_message_formats_markdown_to_html(httpx_mock: HTTPXMock) -> None:
+    import json
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 101}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="**bold** and `code`")
+    assert mid == 101
+    req = httpx_mock.get_requests()[0]
+    payload = json.loads(req.read().decode())
+    assert payload["chat_id"] == 10
+    assert payload["text"] == "<b>bold</b> and <code>code</code>"
+    assert payload["parse_mode"] == "HTML"
+
+
+async def test_send_message_falls_back_to_plain_text_on_parse_error(httpx_mock: HTTPXMock) -> None:
+    import json
+    # First attempt with HTML fails with entity error
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: can't parse entities"},
+    )
+    # Second fallback attempt succeeds
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 102}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="**broken<tag")
+    assert mid == 102
+    requests = httpx_mock.get_requests()
+    assert len(requests) == 2
+    # Fallback request shouldn't have parse_mode
+    fallback_payload = json.loads(requests[1].read().decode())
+    assert fallback_payload["text"] == "**broken<tag"
+    assert "parse_mode" not in fallback_payload
+
+
+async def test_edit_message_text_formats_html(httpx_mock: HTTPXMock) -> None:
+    import json
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/editMessageText",
+        method="POST",
+        json={"ok": True, "result": {}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        await tg.edit_message_text(chat_id=10, message_id=5, text="*italic* update")
+    req = httpx_mock.get_requests()[0]
+    payload = json.loads(req.read().decode())
+    assert payload["chat_id"] == 10
+    assert payload["message_id"] == 5
+    assert payload["text"] == "<i>italic</i> update"
+    assert payload["parse_mode"] == "HTML"
+

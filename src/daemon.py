@@ -43,13 +43,28 @@ class _TelegramLike(Protocol):
     async def get_me(self) -> dict[str, Any]: ...
     async def get_updates(self, offset: int, timeout: int = 30) -> list[dict[str, Any]]: ...
     async def send_message(
-        self, chat_id: int, text: str, *, keyboard: Any | None = None
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        keyboard: Any | None = None,
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
     ) -> int | None: ...
     async def edit_message_text(
-        self, chat_id: int, message_id: int, text: str, *, keyboard: Any | None = None
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        keyboard: Any | None = None,
+        parse_mode: str | None = "HTML",
     ) -> None: ...
     async def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None: ...
-    async def send_chat_action(self, chat_id: int, action: str = "typing") -> None: ...
+    async def send_chat_action(
+        self, chat_id: int, action: str = "typing", *, message_thread_id: int | None = None
+    ) -> None: ...
     async def delete_message(self, chat_id: int, message_id: int) -> None: ...
 
 

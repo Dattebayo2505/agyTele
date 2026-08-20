@@ -4,7 +4,14 @@ from __future__ import annotations
 import pytest
 
 from src.config import TelegramConfig
-from src.telegram import InboundMessage, chunk_message, is_authorized, parse_update
+from src.telegram import (
+    InboundMessage,
+    balance_html_tags,
+    chunk_message,
+    is_authorized,
+    markdown_to_telegram_html,
+    parse_update,
+)
 
 
 # --- parse_update ----------------------------------------------------
@@ -107,3 +114,171 @@ def test_chunk_default_max_is_4096() -> None:
     body = "x" * 5000
     chunks = chunk_message(body)
     assert all(len(c) <= 4096 for c in chunks)
+
+
+# --- markdown_to_telegram_html ---------------------------------------
+
+def test_markdown_to_telegram_html_empty() -> None:
+    assert markdown_to_telegram_html("") == ""
+
+
+def test_markdown_to_telegram_html_bold_and_italic() -> None:
+    text = "**bold** and *italic* and ***bold-italic*** and __alt_bold__"
+    html = markdown_to_telegram_html(text)
+    assert html == "<b>bold</b> and <i>italic</i> and <b><i>bold-italic</i></b> and <b>alt_bold</b>"
+
+
+def test_markdown_to_telegram_html_preserves_snake_case() -> None:
+    text = "variable_name_one and ANOTHER_ENV_VAR"
+    html = markdown_to_telegram_html(text)
+    assert "<i>" not in html
+    assert html == "variable_name_one and ANOTHER_ENV_VAR"
+
+
+def test_markdown_to_telegram_html_inline_code() -> None:
+    text = "Use `print('hello <world> & all')` now"
+    html = markdown_to_telegram_html(text)
+    assert html == "Use <code>print('hello &lt;world&gt; &amp; all')</code> now"
+
+
+def test_markdown_to_telegram_html_code_block() -> None:
+    text = "```python\ndef test():\n    return 1 < 2\n```"
+    html = markdown_to_telegram_html(text)
+    assert html == '<pre><code class="language-python">def test():\n    return 1 &lt; 2</code></pre>'
+
+
+def test_markdown_to_telegram_html_code_block_no_lang() -> None:
+    text = "```\nplain code\n```"
+    html = markdown_to_telegram_html(text)
+    assert html == "<pre>plain code</pre>"
+
+
+def test_markdown_to_telegram_html_headings_and_blockquotes() -> None:
+    text = "## Course Title\n\n> Important quote\n> Second line"
+    html = markdown_to_telegram_html(text)
+    assert "<b>Course Title</b>" in html
+    assert "<blockquote>Important quote\nSecond line</blockquote>" in html
+
+
+def test_markdown_to_telegram_html_links_and_spoilers() -> None:
+    text = "[Google](https://google.com?a=1&b=2) and ||secret|| and ~~struck~~"
+    html = markdown_to_telegram_html(text)
+    assert '<a href="https://google.com?a=1&amp;b=2">Google</a>' in html
+    assert "<tg-spoiler>secret</tg-spoiler>" in html
+    assert "<s>struck</s>" in html
+
+
+def test_markdown_to_telegram_html_user_gerizal_example() -> None:
+    raw = (
+        "**GERIZAL (The Life and Works of Jose Rizal)** is a general education course mandated by Republic Act 1425...\n"
+        "masterpieces—such as *Noli Me Tángere* and *El Filibusterismo*—to modern...\n\n"
+        "📊 `Tokens: 98.2k/1M` • `20% used (Reset in 46m)`"
+    )
+    html = markdown_to_telegram_html(raw)
+    assert "<b>GERIZAL (The Life and Works of Jose Rizal)</b>" in html
+    assert "<i>Noli Me Tángere</i>" in html
+    assert "<i>El Filibusterismo</i>" in html
+    assert "<code>Tokens: 98.2k/1M</code>" in html
+    assert "<code>20% used (Reset in 46m)</code>" in html
+
+
+def test_markdown_to_telegram_html_bullet_lists() -> None:
+    text = (
+        "* Amazon CloudFront\n"
+        "* Application Load Balancer (ALB)\n"
+        "* Amazon API Gateway\n"
+        "- AWS AppSync\n"
+        "+ Amazon Cognito User Pools"
+    )
+    html = markdown_to_telegram_html(text)
+    assert "• Amazon CloudFront" in html
+    assert "• Application Load Balancer (ALB)" in html
+    assert "• Amazon API Gateway" in html
+    assert "• AWS AppSync" in html
+    assert "• Amazon Cognito User Pools" in html
+    assert "*" not in html
+
+
+def test_markdown_to_telegram_html_nested_bullet_lists() -> None:
+    text = (
+        "* Level 1\n"
+        "  * Level 2\n"
+        "    * Level 3"
+    )
+    html = markdown_to_telegram_html(text)
+    assert "• Level 1" in html
+    assert "  ◦ Level 2" in html
+    assert "    ▪ Level 3" in html
+
+
+def test_markdown_to_telegram_html_task_lists() -> None:
+    text = (
+        "- [ ] Pending task\n"
+        "- [x] Completed task\n"
+        "* [X] Another completed task"
+    )
+    html = markdown_to_telegram_html(text)
+    assert "☐ Pending task" in html
+    assert "☑ Completed task" in html
+    assert "☑ Another completed task" in html
+
+
+def test_markdown_to_telegram_html_tables() -> None:
+    text = (
+        "| Service | Category |\n"
+        "|---|---|\n"
+        "| CloudFront | CDN |\n"
+        "| S3 | Storage |"
+    )
+    html = markdown_to_telegram_html(text)
+    assert "<pre>" in html
+    assert "</pre>" in html
+    assert "CloudFront" in html
+    assert "CDN" in html
+    assert "-+-" in html
+
+
+def test_markdown_to_telegram_html_aws_table_with_hash_header() -> None:
+    text = (
+        "# | AWS Services Protected by AWS WAF | AWS Perimeter & Firewall Security Services\n"
+        ":--- | :--- | :---\n"
+        "| 1 | Amazon CloudFront | AWS WAF (Web Application Firewall) |\n"
+        "| 2 | Application Load Balancer (ALB) | AWS Shield |\n"
+        "| 3 | Amazon API Gateway | AWS Firewall Manager |\n"
+        "| 4 | AWS AppSync | AWS Network Firewall |\n"
+        "| 5 | Amazon Cognito User Pools | Amazon Route 53 Resolver DNS Firewall |"
+    )
+    html = markdown_to_telegram_html(text)
+    # The entire table must be in a single <pre> block
+    assert html.startswith("<pre>")
+    assert html.endswith("</pre>")
+    assert "Amazon CloudFront" in html
+    assert "AWS WAF (Web Application Firewall)" in html
+    assert "Amazon Cognito User Pools" in html
+    assert "Amazon Route 53 Resolver DNS Firewall" in html
+    assert "<b>" not in html  # `#` was part of table header, not a Markdown heading
+
+
+def test_markdown_to_telegram_html_math_latex() -> None:
+    text = "Block math:\n$$\n\\sum_{i=1}^n x_i\n$$\n\nInline math: $E = mc^2$ and $a_1 + b_2$."
+    html = markdown_to_telegram_html(text)
+    assert "<pre>\\sum_{i=1}^n x_i</pre>" in html
+    assert "<code>E = mc^2</code>" in html
+    assert "<code>a_1 + b_2</code>" in html
+    assert "<i>" not in html
+
+
+def test_markdown_to_telegram_html_horizontal_rule() -> None:
+    text = "Section 1\n\n---\n\nSection 2\n\n***\n\nSection 3"
+    html = markdown_to_telegram_html(text)
+    assert "───────────────" in html
+    assert "---" not in html
+    assert "***" not in html
+
+
+def test_balance_html_tags() -> None:
+    text = "<b>Unclosed bold and <i>unclosed italic"
+    balanced = balance_html_tags(text)
+    assert balanced == "<b>Unclosed bold and <i>unclosed italic</i></b>"
+
+
