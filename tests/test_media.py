@@ -342,3 +342,123 @@ def test_save_to_inbox_handles_empty_and_dot_names(tmp_path) -> None:
         dest = save_to_inbox(str(tmp_path), name, b"x")
         assert dest.exists()
         assert dest.name not in (".", "..")
+
+
+# ── Output file detection & URI normalization tests ────────────────
+
+def test_normalize_file_uri_decodes_percent_encoding(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    target = tmp_path / "my document with spaces.pdf"
+    target.write_bytes(b"content")
+
+    # file:/// URL with percent encoding
+    uri = f"file:///{target.as_posix().replace(' ', '%20')}"
+    normalized = normalize_file_uri(uri)
+    assert normalized is not None
+    assert normalized.resolve() == target.resolve()
+
+
+def test_normalize_file_uri_strips_fragments(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    target = tmp_path / "code.py"
+    target.write_text("print(1)", encoding="utf-8")
+
+    uri = f"file:///{target.as_posix()}#L10-L20"
+    normalized = normalize_file_uri(uri)
+    assert normalized is not None
+    assert normalized.resolve() == target.resolve()
+
+
+def test_normalize_file_uri_relative_path(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    target = tmp_path / "sub" / "output.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"png")
+
+    normalized = normalize_file_uri("sub/output.png", workdir=tmp_path)
+    assert normalized is not None
+    assert normalized.resolve() == target.resolve()
+
+
+def test_detect_output_files_markdown_images_and_links(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    img = tmp_path / "chart.png"
+    img.write_bytes(b"image")
+    doc = tmp_path / "report.pdf"
+    doc.write_bytes(b"pdf")
+
+    text = f"Here is the report: [Report](file:///{doc.as_posix()})\nAnd chart: ![Chart](file:///{img.as_posix()})"
+    detected = detect_output_files(text, workdir=tmp_path)
+
+    assert len(detected) == 2
+    assert detected[0].resolve() == doc.resolve()
+    assert detected[1].resolve() == img.resolve()
+
+
+def test_detect_output_files_raw_paths(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    f1 = tmp_path / "data.csv"
+    f1.write_text("a,b,c", encoding="utf-8")
+
+    text = f"Saved results to {str(f1)} for your review."
+    detected = detect_output_files(text, workdir=tmp_path)
+
+    assert len(detected) == 1
+    assert detected[0].resolve() == f1.resolve()
+
+
+def test_detect_output_files_filters_nonexistent_and_oversized(tmp_path: Path, monkeypatch) -> None:
+    from src.media import detect_output_files
+
+    valid = tmp_path / "valid.txt"
+    valid.write_text("small", encoding="utf-8")
+
+    oversized = tmp_path / "huge.bin"
+    oversized.write_bytes(b"huge")
+
+    import os
+    orig_stat = os.stat
+    def mock_stat(path, *args, **kwargs):
+        st = orig_stat(path, *args, **kwargs)
+        if str(path) == str(oversized):
+            class StatResult:
+                st_size = 55 * 1024 * 1024
+                st_mode = st.st_mode
+            return StatResult()
+        return st
+    monkeypatch.setattr(os, "stat", mock_stat)
+
+    text = f"Files: file:///{valid.as_posix()} file:///{oversized.as_posix()} file:///nonexistent/file.png"
+    detected = detect_output_files(text, workdir=tmp_path)
+
+    assert len(detected) == 1
+    assert detected[0].resolve() == valid.resolve()
+
+
+def test_detect_output_files_deduplicates_preserving_order(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    f1 = tmp_path / "first.png"
+    f1.write_bytes(b"1")
+    f2 = tmp_path / "second.png"
+    f2.write_bytes(b"2")
+
+    text = f"See {str(f1)} and {str(f2)} and again [First](file:///{f1.as_posix()})"
+    detected = detect_output_files(text, workdir=tmp_path)
+
+    assert len(detected) == 2
+    assert detected[0].resolve() == f1.resolve()
+    assert detected[1].resolve() == f2.resolve()
+
+
+def test_detect_output_files_ignores_http_urls(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    text = "Visit https://example.com/image.png or http://test.org/doc.pdf"
+    detected = detect_output_files(text, workdir=tmp_path)
+    assert detected == []

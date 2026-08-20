@@ -1,7 +1,9 @@
 """Media handling — photo download, file upload, inbox management."""
 from __future__ import annotations
 
+import re
 import time
+import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -185,3 +187,101 @@ async def _handle_document(msg, tg, workdir: str) -> str | None:
     except Exception as e:
         await tg.send_message(msg.chat_id, t("file_download_error", error=e), message_thread_id=msg.message_thread_id)
         return None
+
+
+_MD_LINK_RE = re.compile(r"!?\[(?:[^\]]*)\]\(([^)]+)\)")
+_FILE_URI_RE = re.compile(r"file:///[^\s)<>\"`]+")
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s*?\"<>|`]+")
+_POSIX_PATH_RE = re.compile(r"/(?:tmp|var|home|usr|etc|opt|Users|Projects)/[^\s*?\"<>|`]+")
+_BACKTICK_RE = re.compile(r"`([^`\r\n]+)`")
+
+
+def normalize_file_uri(uri_or_path: str, workdir: str | Path = "") -> Path | None:
+    """Normalize a file:/// URI, relative path, or absolute path to a Path object."""
+    if not uri_or_path:
+        return None
+
+    clean = uri_or_path.strip().strip("'\"<>`()")
+    # Strip trailing sentence punctuation if accidentally captured in raw path matching
+    clean = clean.rstrip(".,;:!?")
+    if not clean:
+        return None
+
+    if clean.startswith(("http://", "https://", "ftp://", "mailto:", "tg://")):
+        return None
+
+    if clean.startswith("file:"):
+        clean = re.sub(r"^file://localhost/", "file:///", clean)
+        clean = re.sub(r"^file://", "", clean)
+        clean = urllib.parse.unquote(clean)
+        clean = clean.split("#")[0].split("?")[0]
+        # Normalize Windows drive letter with leading slash (e.g. /E:/path -> E:/path)
+        clean = re.sub(r"^/+([a-zA-Z]:)", r"\1", clean)
+    else:
+        clean = urllib.parse.unquote(clean)
+        clean = clean.split("#")[0].split("?")[0]
+
+    if not clean:
+        return None
+
+    p = Path(clean)
+    if not p.is_absolute() and workdir:
+        p = (Path(workdir) / p).resolve()
+    else:
+        p = p.resolve()
+    return p
+
+
+def _extract_candidates(text: str) -> list[str]:
+    raw_matches: list[tuple[int, str]] = []
+
+    for m in _MD_LINK_RE.finditer(text):
+        raw_matches.append((m.start(1), m.group(1).strip()))
+
+    for m in _FILE_URI_RE.finditer(text):
+        raw_matches.append((m.start(), m.group(0).strip()))
+
+    for m in _WIN_PATH_RE.finditer(text):
+        raw_matches.append((m.start(), m.group(0).strip()))
+
+    for m in _POSIX_PATH_RE.finditer(text):
+        raw_matches.append((m.start(), m.group(0).strip()))
+
+    for m in _BACKTICK_RE.finditer(text):
+        raw_matches.append((m.start(1), m.group(1).strip()))
+
+    raw_matches.sort(key=lambda x: x[0])
+    return [s for _, s in raw_matches]
+
+
+def detect_output_files(
+    text: str,
+    workdir: str | Path = "",
+    max_size_bytes: int = 50 * 1024 * 1024,
+) -> list[Path]:
+    """Detect and validate local output files referenced in agent output text."""
+    if not text:
+        return []
+
+    candidates = _extract_candidates(text)
+    detected: list[Path] = []
+    seen_canonical: set[str] = set()
+
+    for cand in candidates:
+        try:
+            path = normalize_file_uri(cand, workdir=workdir)
+            if path is None:
+                continue
+            if not path.is_file():
+                continue
+            if path.stat().st_size > max_size_bytes:
+                continue
+            canonical = str(path.resolve()).lower()
+            if canonical in seen_canonical:
+                continue
+            seen_canonical.add(canonical)
+            detected.append(path)
+        except Exception:
+            continue
+
+    return detected
