@@ -16,19 +16,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 import yaml
 
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
 # Helper to sanitize label to safe filename
 def safe_filename(label: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|#^[\]]', "", label.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")).strip()
     cleaned = re.sub(r"\.(md|mdx|qmd|markdown)$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.rstrip(". ")
     # Ensure it starts with alphanumeric or fallback
     if not re.search(r"\w", cleaned, flags=re.UNICODE):
         return "unnamed_concept"
     # Replace spaces with underscores
     cleaned = cleaned.replace(" ", "_")
+    cleaned = cleaned.rstrip(". ")
+    if cleaned.upper() in _RESERVED_NAMES or cleaned.split(".")[0].upper() in _RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
     # Limit to 100 bytes
     b = cleaned.encode("utf-8")
     if len(b) > 100:
-        cleaned = b[:90].decode("utf-8", "ignore") + "_trunc"
+        cleaned = b[:90].decode("utf-8", "ignore").rstrip(". ") + "_trunc"
     return cleaned
 
 
@@ -233,22 +243,25 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
     # Step 1: Read all nodes and register them
     for file in concept_files:
         try:
-            content = file.read_text(encoding="utf-8")
+            content = file.read_text(encoding="utf-8-sig")
             parts = content.split("---", 2)
             if len(parts) < 3:
                 continue
             
-            frontmatter = yaml.safe_load(parts[1])
+            frontmatter = yaml.safe_load(parts[1]) or {}
             body = parts[2]
 
             label = frontmatter.get("title", file.stem)
-            nid = file.stem.lower()  # unique identifier from filename
+            nid = frontmatter.get("graphify_id") or file.stem.lower()  # unique identifier
             
             # Map absolute-like relative path from bundle concepts root
-            rel_bundle_path = f"/concepts/{file.relative_to(root / 'concepts').as_posix()}"
-            path_to_node_id[rel_bundle_path] = nid
-            # Also support bare filenames or absolute links
-            path_to_node_id[f"/concepts/{file.relative_to(root / 'concepts')}".replace(".md", "")] = nid
+            rel_bundle_posix = file.relative_to(root / "concepts").as_posix()
+            path_to_node_id[f"/concepts/{rel_bundle_posix}"] = nid
+            path_to_node_id[f"/concepts/{rel_bundle_posix}".replace(".md", "")] = nid
+            path_to_node_id[f"concepts/{rel_bundle_posix}"] = nid
+            path_to_node_id[f"concepts/{rel_bundle_posix}".replace(".md", "")] = nid
+            path_to_node_id[file.name] = nid
+            path_to_node_id[file.stem] = nid
 
             node_data = {
                 "id": nid,
@@ -264,48 +277,78 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
             print(f"Error parsing concept {file}: {exc}")
 
     # Step 2: Parse body links to extract directed edges
-    link_re = re.compile(r"\[([^\]]+)\]\((/concepts/[^\)]+)\)")
+    rel_line_re = re.compile(r"(?:[-*]\s*)?--\(([^)]+)\)-->\s*\[([^\]]+)\]\((/?[^\)]+)\)")
+    link_re = re.compile(r"\[([^\]]+)\]\((/?[^\)]+)\)")
+
     for file in concept_files:
         try:
-            content = file.read_text(encoding="utf-8")
+            content = file.read_text(encoding="utf-8-sig")
             parts = content.split("---", 2)
             if len(parts) < 3:
                 continue
             body = parts[2]
             
             src_path = f"/concepts/{file.relative_to(root / 'concepts').as_posix()}"
-            src_id = path_to_node_id.get(src_path)
+            src_id = path_to_node_id.get(src_path) or path_to_node_id.get(file.name) or path_to_node_id.get(file.stem)
             if not src_id:
                 continue
 
-            matches = link_re.findall(body)
-            for text, dest_path in matches:
-                # Resolve destination node ID
-                # Strip extension or query parts if any
-                clean_dest = dest_path.split("?")[0].split("#")[0]
-                dest_id = path_to_node_id.get(clean_dest) or path_to_node_id.get(clean_dest.replace(".md", ""))
-                
-                if dest_id and src_id != dest_id:
-                    # To avoid duplicating edges, we only extract outgoing edges
-                    # We can infer relation name from the text or surrounding markdown
-                    # Let's see if the line contains a relation name like --(calls)-->
-                    # Default relation is "references"
-                    relation = "references"
-                    if "calls" in text or "calls" in content:
-                        relation = "calls"
-                    elif "contains" in text:
-                        relation = "contains"
+            # Restrict scanning strictly to the "### Outgoing Relations" section
+            if "### Outgoing Relations" not in body:
+                continue
+            out_part = body.split("### Outgoing Relations", 1)[1]
+            if "### Incoming Relations" in out_part:
+                outgoing_section = out_part.split("### Incoming Relations", 1)[0]
+            elif "### " in out_part:
+                outgoing_section = out_part.split("### ", 1)[0]
+            elif "## " in out_part:
+                outgoing_section = out_part.split("## ", 1)[0]
+            else:
+                outgoing_section = out_part
 
-                    link_data = {
-                        "source": src_id,
-                        "target": dest_id,
-                        "relation": relation,
-                        "confidence": "EXTRACTED",
-                        "weight": 1.0
-                    }
-                    # Prevent duplicate links
-                    if link_data not in links:
-                        links.append(link_data)
+            for line in outgoing_section.splitlines():
+                line = line.strip()
+                if not line or line.startswith("- *No outgoing"):
+                    continue
+                match = rel_line_re.search(line)
+                if match:
+                    rel_name, text, dest_path = match.groups()
+                    clean_dest = dest_path.split("?")[0].split("#")[0].strip()
+                    dest_id = (
+                        path_to_node_id.get(clean_dest)
+                        or path_to_node_id.get(clean_dest.replace(".md", ""))
+                        or path_to_node_id.get(Path(clean_dest).name)
+                        or path_to_node_id.get(Path(clean_dest).stem)
+                    )
+                    if dest_id and src_id != dest_id:
+                        link_data = {
+                            "source": src_id,
+                            "target": dest_id,
+                            "relation": rel_name.strip(),
+                            "confidence": "EXTRACTED",
+                            "weight": 1.0,
+                        }
+                        if link_data not in links:
+                            links.append(link_data)
+                else:
+                    for text, dest_path in link_re.findall(line):
+                        clean_dest = dest_path.split("?")[0].split("#")[0].strip()
+                        dest_id = (
+                            path_to_node_id.get(clean_dest)
+                            or path_to_node_id.get(clean_dest.replace(".md", ""))
+                            or path_to_node_id.get(Path(clean_dest).name)
+                            or path_to_node_id.get(Path(clean_dest).stem)
+                        )
+                        if dest_id and src_id != dest_id:
+                            link_data = {
+                                "source": src_id,
+                                "target": dest_id,
+                                "relation": "references",
+                                "confidence": "EXTRACTED",
+                                "weight": 1.0,
+                            }
+                            if link_data not in links:
+                                links.append(link_data)
         except Exception as exc:
             print(f"Error extracting links from {file}: {exc}")
 

@@ -30,7 +30,7 @@ def validate_okf_bundle(bundle_path: str | Path) -> tuple[bool, list[str]]:
         issues.append("Warning: 'index.md' was not found at the root of the bundle.")
     else:
         try:
-            content = index_file.read_text(encoding="utf-8")
+            content = index_file.read_text(encoding="utf-8-sig").lstrip("\ufeff")
             if content.startswith("---"):
                 issues.append("Error: 'index.md' must NOT contain any YAML frontmatter ( triple-dashes '---' found at start).")
                 conformant = False
@@ -51,7 +51,7 @@ def validate_okf_bundle(bundle_path: str | Path) -> tuple[bool, list[str]]:
 
         concept_count += 1
         try:
-            content = file.read_text(encoding="utf-8")
+            content = file.read_text(encoding="utf-8-sig").lstrip("\ufeff")
             if not content.startswith("---"):
                 issues.append(f"Error: Concept file '{rel_path}' lacks valid YAML frontmatter header (must start with '---').")
                 conformant = False
