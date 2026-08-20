@@ -1,7 +1,17 @@
 """Unit tests for src.commands — bridge command handlers."""
 from __future__ import annotations
 
-from src.commands import handle_callback, handle_text_command
+import json
+import sqlite3
+
+from src.commands import (
+    _dir_hash,
+    _get_project_conversations_from_db,
+    _get_recent_projects_from_db,
+    _normalize_workspace_uri,
+    handle_callback,
+    handle_text_command,
+)
 from src.config import AgyConfig, Config, TelegramConfig
 from src.state import ChatState
 from src.telegram import CallbackQuery
@@ -144,4 +154,66 @@ async def test_private_chat_command_scoping() -> None:
     # 3. Command targeting my_bot in DM succeeds
     reply_mybot = await handle_text_command(dm_msg_mybot, _state(), _cfg(), bot_username="@my_bot")
     assert reply_mybot is not None
+
+
+def _init_test_db(db_path: str) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                preview TEXT,
+                title TEXT,
+                workspace_uris TEXT,
+                last_modified_time TEXT
+            )
+        """)
+        conn.executemany(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+            [
+                ("cid-1", "Preview 1", "Title 1", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-20T10:00:00Z"),
+                ("cid-2", "Preview 2", "Title 2", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-20T12:00:00Z"),
+                ("cid-3", "Preview 3", "Title 3", json.dumps(["file:///E:/Projects/Telegrammables/agyTele"]), "2026-08-20T14:00:00Z"),
+                ("cid-4", "Preview 4", "Title 4", json.dumps(["file:///e%3A/Projects/OtherRepo"]), "2026-08-19T08:00:00Z"),
+            ],
+        )
+
+
+def test_normalize_workspace_uri() -> None:
+    norm = _normalize_workspace_uri("file:///e%3A/Projects/LinkedTrack")
+    assert norm.replace("\\", "/").lower() == "e:/projects/linkedtrack"
+    assert _normalize_workspace_uri("file:///home/user/project").replace("\\", "/") == "/home/user/project"
+
+
+def test_dir_hash() -> None:
+    h1 = _dir_hash("E:/Projects/LinkedTrack")
+    h2 = _dir_hash("e:/projects/linkedtrack")
+    assert len(h1) == 8
+    assert h1 == h2
+
+
+def test_get_recent_projects_from_db(tmp_path) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    projects = _get_recent_projects_from_db(str(db_file))
+    assert len(projects) == 3
+    # Top project should be agyTele (14:00), then LinkedTrack (12:00), then OtherRepo (yesterday)
+    assert "agyTele" in projects[0]["folder_name"]
+    assert "LinkedTrack" in projects[1]["folder_name"]
+    assert "OtherRepo" in projects[2]["folder_name"]
+    for p in projects:
+        assert "dir_path" in p
+        assert "folder_name" in p
+        assert "dir_hash" in p
+        assert "last_modified_time" in p
+
+
+def test_get_project_conversations_from_db(tmp_path) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    chats = _get_project_conversations_from_db("E:/Projects/LinkedTrack", str(db_file), limit=5)
+    assert len(chats) == 2
+    # Should be sorted newest first: cid-2, then cid-1
+    assert chats[0]["conversation_id"] == "cid-2"
+    assert chats[1]["conversation_id"] == "cid-1"
+    assert "Title 2" in chats[0]["snippet"]
 

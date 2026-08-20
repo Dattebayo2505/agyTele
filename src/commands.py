@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
+import sqlite3
+import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -139,8 +143,148 @@ def _render_effort_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
         keyboard=_effort_keyboard(cs.effort),
     )
 
-import sqlite3
-import os
+
+def _normalize_workspace_uri(uri: str) -> str:
+    if not uri:
+        return ""
+    unquoted = urllib.parse.unquote(uri)
+    if unquoted.startswith("file:///"):
+        path_part = unquoted[len("file:///"):]
+        if len(path_part) >= 2 and path_part[1] == ":":
+            return os.path.normpath(path_part)
+        return os.path.normpath("/" + path_part)
+    elif unquoted.startswith("file://"):
+        path_part = unquoted[len("file://"):]
+        if len(path_part) >= 2 and path_part[1] == ":":
+            return os.path.normpath(path_part)
+        return os.path.normpath(path_part)
+    return os.path.normpath(unquoted)
+
+
+def _dir_hash(path: str) -> str:
+    clean_path = _normalize_workspace_uri(path).replace("\\", "/").lower()
+    return hashlib.md5(clean_path.encode("utf-8")).hexdigest()[:8]
+
+
+def _extract_workspace_paths(workspace_uris_raw: str | None) -> list[str]:
+    if not workspace_uris_raw:
+        return []
+    paths: list[str] = []
+    try:
+        parsed = json.loads(workspace_uris_raw)
+        if isinstance(parsed, list):
+            for item in parsed:
+                norm = _normalize_workspace_uri(str(item))
+                if norm:
+                    paths.append(norm)
+        elif isinstance(parsed, str):
+            norm = _normalize_workspace_uri(parsed)
+            if norm:
+                paths.append(norm)
+    except Exception:
+        for part in workspace_uris_raw.split(","):
+            part = part.strip()
+            norm = _normalize_workspace_uri(part)
+            if norm:
+                paths.append(norm)
+    return paths
+
+
+def _get_recent_projects_from_db(db_path: str | None = None) -> list[dict]:
+    if db_path is None:
+        db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
+    if not os.path.exists(db_path):
+        return []
+
+    projects_by_key: dict[str, dict] = {}
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT conversation_id, preview, title, workspace_uris, last_modified_time FROM conversation_summaries "
+                "ORDER BY last_modified_time DESC"
+            )
+            for row in cursor.fetchall():
+                cid, preview, title, wsuris, mod_time = row
+                paths = _extract_workspace_paths(wsuris)
+                for p in paths:
+                    key = p.replace("\\", "/").lower()
+                    folder_name = os.path.basename(os.path.normpath(p)) or p
+                    if key not in projects_by_key:
+                        projects_by_key[key] = {
+                            "dir_path": p,
+                            "folder_name": folder_name,
+                            "dir_hash": _dir_hash(p),
+                            "last_modified_time": mod_time or "",
+                        }
+                    else:
+                        existing_mod = projects_by_key[key]["last_modified_time"]
+                        if (mod_time or "") > existing_mod:
+                            projects_by_key[key]["last_modified_time"] = mod_time or ""
+    except Exception:
+        pass
+
+    return sorted(
+        projects_by_key.values(),
+        key=lambda x: x["last_modified_time"],
+        reverse=True,
+    )
+
+
+def _get_project_conversations_from_db(
+    target_dir: str,
+    db_path: str | None = None,
+    limit: int = 5,
+) -> list[dict]:
+    if db_path is None:
+        db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
+    if not os.path.exists(db_path):
+        return []
+
+    target_hash = _dir_hash(target_dir)
+    conversations: list[dict] = []
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT conversation_id, preview, title, workspace_uris, last_modified_time FROM conversation_summaries "
+                "ORDER BY last_modified_time DESC"
+            )
+            for row in cursor.fetchall():
+                cid, preview, title, wsuris, mod_time = row
+                paths = _extract_workspace_paths(wsuris)
+                if not any(_dir_hash(p) == target_hash for p in paths):
+                    continue
+
+                date_str = ""
+                if mod_time and len(mod_time) >= 16:
+                    date_str = f"{mod_time[8:10]}.{mod_time[5:7]} {mod_time[11:16]}"
+
+                if title and preview and title != preview:
+                    name_core = f"{title}: {preview}"
+                elif title:
+                    name_core = title
+                elif preview:
+                    name_core = preview
+                else:
+                    name_core = cid
+
+                snippet = f"[{date_str}] {name_core}" if date_str else name_core
+                conversations.append({
+                    "conversation_id": cid,
+                    "title": title or "",
+                    "preview": preview or "",
+                    "snippet": snippet,
+                    "last_modified_time": mod_time or "",
+                    "workspace_uris": wsuris,
+                })
+                if len(conversations) >= limit:
+                    break
+    except Exception:
+        pass
+
+    return conversations
+
 
 def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
     rows: InlineKeyboard = []
