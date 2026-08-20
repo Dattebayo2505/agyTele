@@ -425,11 +425,14 @@ def test_detect_output_files_filters_nonexistent_and_oversized(tmp_path: Path, m
     orig_stat = os.stat
     def mock_stat(path, *args, **kwargs):
         st = orig_stat(path, *args, **kwargs)
-        if str(path) == str(oversized):
-            class StatResult:
-                st_size = 55 * 1024 * 1024
-                st_mode = st.st_mode
-            return StatResult()
+        try:
+            if Path(path).resolve() == oversized.resolve():
+                class StatResult:
+                    st_size = 55 * 1024 * 1024
+                    st_mode = st.st_mode
+                return StatResult()
+        except Exception:
+            pass
         return st
     monkeypatch.setattr(os, "stat", mock_stat)
 
@@ -475,3 +478,30 @@ def test_detect_output_files_with_parentheses_and_spaces(tmp_path: Path) -> None
 
     assert len(detected) == 1
     assert detected[0].resolve() == complex_file.resolve()
+
+
+def test_detect_output_files_sandboxing_blocks_traversal(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    workdir = tmp_path / "workspace"
+    workdir.mkdir()
+    inside_file = workdir / "result.txt"
+    inside_file.write_text("ok inside", encoding="utf-8")
+
+    outside_file = tmp_path / "secret.env"
+    outside_file.write_text("SECRET=123", encoding="utf-8")
+
+    text = f"Inside: {inside_file.as_posix()} | Outside: {outside_file.as_posix()} | Traversal: [leak](../secret.env)"
+    detected = detect_output_files(text, workdir=workdir)
+
+    assert len(detected) == 1
+    assert detected[0].resolve() == inside_file.resolve()
+
+
+def test_detect_output_files_requires_workdir(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    f = tmp_path / "result.txt"
+    f.write_text("data", encoding="utf-8")
+    assert detect_output_files(f.as_posix(), workdir="") == []
+

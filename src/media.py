@@ -301,28 +301,33 @@ def detect_output_files(
     max_size_bytes: int = 50 * 1024 * 1024,
 ) -> list[Path]:
     """Detect and validate local output files referenced in agent output text."""
-    if not text:
+    if not text or not workdir:
         return []
 
+    resolved_workdir = Path(workdir).resolve()
     candidates = _extract_candidates(text)
     detected: list[Path] = []
     seen_canonical: set[str] = set()
 
     for cand in candidates:
         try:
-            path = normalize_file_uri(cand, workdir=workdir)
+            path = normalize_file_uri(cand, workdir=resolved_workdir)
             if path is None:
                 continue
-            if not path.is_file():
+            resolved_path = path.resolve()
+            if not resolved_path.is_relative_to(resolved_workdir):
                 continue
-            if path.stat().st_size > max_size_bytes:
+            if not resolved_path.is_file():
                 continue
-            canonical = str(path.resolve()).lower()
+            if resolved_path.stat().st_size > max_size_bytes:
+                continue
+            canonical = str(resolved_path).lower()
             if canonical in seen_canonical:
                 continue
             seen_canonical.add(canonical)
-            detected.append(path)
+            detected.append(resolved_path)
         except Exception:
             continue
 
     return detected
+
