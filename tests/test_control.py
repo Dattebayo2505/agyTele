@@ -14,41 +14,91 @@ def _run_handle(action: str, **extra: object) -> dict:
     return handle(payload)
 
 
-def test_start_invokes_systemctl_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
+# Service control is platform-specific, so these exercise each backend
+# directly rather than through handle(). That keeps the systemd commands
+# under test on Windows and the schtasks commands under test on Linux —
+# neither backend is only verified on its own host.
 
-    def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
+
+def _fake_run(calls: list[list[str]], stdout: str = "", rc: int = 0):
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="active\n", stderr="")
+        return subprocess.CompletedProcess(cmd, rc, stdout=stdout, stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    result = _run_handle("start")
-    assert result["ok"] is True
+    return run
+
+
+def test_posix_start_invokes_systemctl_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, "active\n"))
+    ok, _out = _posix.service_start()
+    assert ok is True
     assert calls == [["systemctl", "--user", "start", "antigravity-telegram-bridge.service"]]
 
 
-def test_stop_invokes_systemctl_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_posix_stop_invokes_systemctl_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
+
     calls: list[list[str]] = []
-
-    def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    result = _run_handle("stop")
-    assert result["ok"] is True
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls))
+    ok, _out = _posix.service_stop()
+    assert ok is True
     assert calls == [["systemctl", "--user", "stop", "antigravity-telegram-bridge.service"]]
 
 
-def test_status_returns_systemctl_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(
-            cmd, 0, stdout="Active: active (running)\n", stderr=""
-        )
+def test_posix_status_returns_systemctl_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    result = _run_handle("status")
-    assert "Active: active (running)" in result["output"]
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        subprocess, "run", _fake_run(calls, "Active: active (running)\n")
+    )
+    _ok, out = _posix.service_status()
+    assert "Active: active (running)" in out
+
+
+def test_posix_status_treats_inactive_exit_3_as_a_valid_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """systemctl exits 3 for 'unit not active' — an answer, not an error."""
+    from src.platform_compat import _posix
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls, "inactive\n", rc=3))
+    ok, _out = _posix.service_status()
+    assert ok is True
+
+
+def test_windows_start_invokes_schtasks_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls))
+    ok, _out = _windows.service_start()
+    assert ok is True
+    assert calls == [["schtasks", "/Run", "/TN", "AntigravityTelegramBridge"]]
+
+
+def test_windows_stop_invokes_schtasks_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", _fake_run(calls))
+    ok, _out = _windows.service_stop()
+    assert ok is True
+    assert calls == [["schtasks", "/End", "/TN", "AntigravityTelegramBridge"]]
+
+
+def test_handle_start_delegates_to_the_active_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """handle() must not carry platform logic of its own."""
+    from src import control
+
+    monkeypatch.setattr(control.compat, "service_start", lambda: (True, "started"))
+    assert _run_handle("start") == {"ok": True, "output": "started"}
 
 
 def test_logs_tails_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,20 +112,28 @@ def test_logs_tails_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert out_lines[-1] == "line 99"
 
 
-def test_logs_fallback_to_journalctl_when_file_missing(
+def test_posix_logs_fallback_to_journalctl_when_file_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("src.control.LOG_FILE", tmp_path / "missing.log")
+    from src.platform_compat import _posix
+
     captured: list[list[str]] = []
-
-    def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
-        captured.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="from journal\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    result = _run_handle("logs", lines=10)
-    assert "from journal" in result["output"]
+    monkeypatch.setattr(subprocess, "run", _fake_run(captured, "from journal\n"))
+    ok, out = _posix.service_logs(10, tmp_path / "missing.log")
+    assert ok is True
+    assert "from journal" in out
     assert any("journalctl" in c[0] for c in captured)
+
+
+def test_windows_logs_report_missing_file_without_a_journal_fallback(
+    tmp_path: Path,
+) -> None:
+    """Windows has no journalctl — the log file is the only source."""
+    from src.platform_compat import _windows
+
+    ok, out = _windows.service_logs(10, tmp_path / "missing.log")
+    assert ok is False
+    assert "no log file" in out
 
 
 def test_unknown_action_returns_error() -> None:
@@ -122,3 +180,12 @@ def test_setup_reports_missing_agy_binary(
     finally:
         if cleanup_needed and real_cfg.exists():
             real_cfg.unlink()
+
+def test_setup_report_includes_uv_check() -> None:
+    """The extension manifest invokes the tool via `uv run`, so a missing
+    uv is a real failure mode the self-test must name."""
+    from src import control
+
+    report: list[str] = []
+    control._check_uv(report)
+    assert any("uv" in line for line in report)

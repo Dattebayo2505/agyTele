@@ -7,6 +7,8 @@ inside function bodies, never at module scope.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+from pathlib import Path
 
 # subprocess.CREATE_NEW_PROCESS_GROUP / CREATE_NO_WINDOW are Windows-only
 # attributes, so the literals are inlined rather than imported at module
@@ -127,3 +129,41 @@ def install_stop_handlers(loop: object, callback: object) -> None:
             signal.signal(sig, _handler)
         except (ValueError, OSError, RuntimeError):
             pass
+
+
+TASK_NAME = "AntigravityTelegramBridge"
+
+
+def _schtasks(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["schtasks", *args],
+        capture_output=True, text=True, check=False,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+
+
+def service_start() -> tuple[bool, str]:
+    res = _schtasks("/Run", "/TN", TASK_NAME)
+    ok = res.returncode == 0
+    return ok, (res.stdout + res.stderr).strip() or ("started" if ok else "failed")
+
+
+def service_stop() -> tuple[bool, str]:
+    # NOTE: /End terminates the process outright, so the daemon's cleanup
+    # (delete_webhook, health server close) does not run. Documented in
+    # docs/operations.md rather than silently absorbed.
+    res = _schtasks("/End", "/TN", TASK_NAME)
+    return res.returncode == 0, (res.stdout + res.stderr).strip() or "stopped"
+
+
+def service_status() -> tuple[bool, str]:
+    res = _schtasks("/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V")
+    return res.returncode == 0, (res.stdout + res.stderr).strip()
+
+
+def service_logs(lines: int, log_file: Path) -> tuple[bool, str]:
+    # No journalctl equivalent — the log file is the only source.
+    if log_file.exists():
+        text = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        return True, "\n".join(text[-lines:])
+    return False, f"no log file at {log_file}"

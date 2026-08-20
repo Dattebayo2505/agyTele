@@ -28,6 +28,10 @@ kill_process_tree = _backend.kill_process_tree
 reap_children = _backend.reap_children
 read_rss_bytes = _backend.read_rss_bytes
 install_stop_handlers = _backend.install_stop_handlers
+service_start = _backend.service_start
+service_stop = _backend.service_stop
+service_status = _backend.service_status
+service_logs = _backend.service_logs
 
 __all__ = [
     "spawn_kwargs",
@@ -35,4 +39,8 @@ __all__ = [
     "reap_children",
     "read_rss_bytes",
     "install_stop_handlers",
+    "service_start",
+    "service_stop",
+    "service_status",
+    "service_logs",
 ]

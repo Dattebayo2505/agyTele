@@ -7,44 +7,29 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SERVICE = "antigravity-telegram-bridge.service"
+from src import platform_compat as compat
+
 LOG_FILE = Path.home() / ".antigravity" / "bridge" / "logs" / "bridge.log"
 
 
-def _systemctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["systemctl", "--user", *args],
-        capture_output=True, text=True, check=False)
-
-
 def _action_start() -> dict[str, Any]:
-    res = _systemctl("start", SERVICE)
-    ok = res.returncode == 0
-    return {"ok": ok,
-            "output": (res.stdout + res.stderr).strip() or ("started" if ok else "failed")}
+    ok, output = compat.service_start()
+    return {"ok": ok, "output": output}
 
 
 def _action_stop() -> dict[str, Any]:
-    res = _systemctl("stop", SERVICE)
-    return {"ok": res.returncode == 0,
-            "output": (res.stdout + res.stderr).strip() or "stopped"}
+    ok, output = compat.service_stop()
+    return {"ok": ok, "output": output}
 
 
 def _action_status() -> dict[str, Any]:
-    res = _systemctl("status", SERVICE, "--no-pager")
-    return {"ok": res.returncode in (0, 3),
-            "output": (res.stdout + res.stderr).strip()}
+    ok, output = compat.service_status()
+    return {"ok": ok, "output": output}
 
 
 def _action_logs(lines: int = 50) -> dict[str, Any]:
-    if LOG_FILE.exists():
-        text = LOG_FILE.read_text(errors="replace").splitlines()
-        return {"ok": True, "output": "\n".join(text[-lines:])}
-    res = subprocess.run(
-        ["journalctl", "--user", "-u", SERVICE, "-n", str(lines), "--no-pager"],
-        capture_output=True, text=True, check=False)
-    return {"ok": res.returncode == 0,
-            "output": res.stdout.strip() or res.stderr.strip()}
+    ok, output = compat.service_logs(lines, LOG_FILE)
+    return {"ok": ok, "output": output}
 
 
 def _cfg_path() -> Path:
@@ -69,6 +54,21 @@ def _check_agy(report: list[str]) -> None:
             report.append(f"✗ agy --version failed: {k.stderr.strip()}")
     except FileNotFoundError:
         report.append("✗ agy CLI not on PATH")
+
+
+def _check_uv(report: list[str]) -> None:
+    # antigravity-extension.json invokes this tool via `uv run`, so uv
+    # must be on PATH in whatever environment agy launches it from.
+    try:
+        res = subprocess.run(
+            ["uv", "--version"], capture_output=True, text=True, check=False
+        )
+        if res.returncode == 0:
+            report.append(f"✓ uv: {res.stdout.strip()}")
+        else:
+            report.append(f"✗ uv --version failed: {res.stderr.strip()}")
+    except FileNotFoundError:
+        report.append("✗ uv not on PATH — the bridge plugin tool cannot launch")
 
 
 def _check_agy_auth(report: list[str]) -> None:
@@ -102,6 +102,7 @@ def _action_setup() -> dict[str, Any]:
     if cfg is None:
         return {"ok": False, "output": "\n".join(report)}
     _check_agy(report)
+    _check_uv(report)
     _check_agy_auth(report)
     _check_telegram(report, cfg.telegram.bot_token)
     ok = not any(line.startswith("✗") for line in report)

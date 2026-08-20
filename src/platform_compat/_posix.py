@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
+from pathlib import Path
 
 
 def spawn_kwargs() -> dict[str, object]:
@@ -61,3 +63,41 @@ def install_stop_handlers(loop: object, callback: object) -> None:
             loop.add_signal_handler(sig, callback)
         except (NotImplementedError, RuntimeError, ValueError, OSError):
             pass
+
+
+SERVICE = "antigravity-telegram-bridge.service"
+
+
+def _systemctl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def service_start() -> tuple[bool, str]:
+    res = _systemctl("start", SERVICE)
+    ok = res.returncode == 0
+    return ok, (res.stdout + res.stderr).strip() or ("started" if ok else "failed")
+
+
+def service_stop() -> tuple[bool, str]:
+    res = _systemctl("stop", SERVICE)
+    return res.returncode == 0, (res.stdout + res.stderr).strip() or "stopped"
+
+
+def service_status() -> tuple[bool, str]:
+    res = _systemctl("status", SERVICE, "--no-pager")
+    # 3 == "unit is not active", which is a valid answer, not an error.
+    return res.returncode in (0, 3), (res.stdout + res.stderr).strip()
+
+
+def service_logs(lines: int, log_file: Path) -> tuple[bool, str]:
+    if log_file.exists():
+        text = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        return True, "\n".join(text[-lines:])
+    res = subprocess.run(
+        ["journalctl", "--user", "-u", SERVICE, "-n", str(lines), "--no-pager"],
+        capture_output=True, text=True, check=False,
+    )
+    return res.returncode == 0, res.stdout.strip() or res.stderr.strip()

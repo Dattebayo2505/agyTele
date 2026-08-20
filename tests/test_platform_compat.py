@@ -20,6 +20,10 @@ PUBLIC_API = [
     "reap_children",
     "read_rss_bytes",
     "install_stop_handlers",
+    "service_start",
+    "service_stop",
+    "service_status",
+    "service_logs",
 ]
 
 
@@ -82,3 +86,23 @@ def test_install_stop_handlers_is_callable_on_a_running_loop() -> None:
         compat.install_stop_handlers(loop, lambda: None)
 
     asyncio.run(_go())  # must not raise NotImplementedError
+
+def test_service_logs_reads_the_log_file_when_present(tmp_path) -> None:
+    import src.platform_compat as compat
+
+    log = tmp_path / "bridge.log"
+    log.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    ok, out = compat.service_logs(2, log)
+    assert ok is True
+    assert out.splitlines() == ["line2", "line3"]
+
+
+def test_service_logs_handles_cyrillic(tmp_path) -> None:
+    """bridge.log is full of Cyrillic; a locale-default read mangles it."""
+    import src.platform_compat as compat
+
+    log = tmp_path / "bridge.log"
+    log.write_text("Остановлено пользователем\n", encoding="utf-8")
+    ok, out = compat.service_logs(1, log)
+    assert ok is True
+    assert "Остановлено" in out
