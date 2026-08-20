@@ -246,16 +246,33 @@ async def handle_text_command(
     msg: "InboundMessage",
     cs: "ChatState",
     cfg: "Config",
+    bot_username: str = "",
 ) -> BridgeReply | None:
     """Return a reply for a slash command, else None (forward to agy)."""
     stripped = msg.text.strip()
-    if not stripped:
+    if not stripped or not stripped.startswith("/"):
         return None
     parts = stripped.split(maxsplit=1)
-    cmd = parts[0].lower()
-    if "@" in cmd:
-        cmd = cmd.split("@", 1)[0]
+    cmd_token = parts[0].lower()
     args = parts[1] if len(parts) > 1 else ""
+
+    clean_bot = bot_username.lstrip("@").lower() if bot_username and bot_username != "?" else ""
+    is_group = msg.chat_id < 0
+    target_bot = None
+
+    if "@" in cmd_token:
+        cmd, _, target_bot = cmd_token.partition("@")
+        target_bot = target_bot.lstrip("@").lower()
+    else:
+        cmd = cmd_token
+
+    # 1. If targeted to another bot (@other_bot), ignore
+    if target_bot and clean_bot and target_bot != clean_bot:
+        return None
+
+    # 2. In group chats, require explicit @bot_username to prevent multi-bot collision
+    if is_group and not target_bot:
+        return None
 
     if cmd == "/start":
         return BridgeReply(t("welcome"))

@@ -110,3 +110,38 @@ async def test_callback_mode_choice() -> None:
     reply = handle_callback(cq, cs, _cfg())
     assert cs.mode == "plan"
     assert "plan" in reply.toast.lower()
+
+
+async def test_group_command_scoping() -> None:
+    group_msg_bare = _FakeMsg("/start", chat_id=-100123456)
+    group_msg_other = _FakeMsg("/start@other_bot", chat_id=-100123456)
+    group_msg_mybot = _FakeMsg("/start@my_bot", chat_id=-100123456)
+
+    # 1. Bare /start in a group is ignored
+    assert await handle_text_command(group_msg_bare, _state(), _cfg(), bot_username="@my_bot") is None
+
+    # 2. Command for another bot in a group is ignored
+    assert await handle_text_command(group_msg_other, _state(), _cfg(), bot_username="@my_bot") is None
+
+    # 3. Command targeting my_bot in a group succeeds
+    reply = await handle_text_command(group_msg_mybot, _state(), _cfg(), bot_username="@my_bot")
+    assert reply is not None
+    assert "Hi" in reply.text
+
+
+async def test_private_chat_command_scoping() -> None:
+    dm_msg_bare = _FakeMsg("/start", chat_id=42)
+    dm_msg_other = _FakeMsg("/start@other_bot", chat_id=42)
+    dm_msg_mybot = _FakeMsg("/start@my_bot", chat_id=42)
+
+    # 1. Bare /start in DM succeeds
+    reply_bare = await handle_text_command(dm_msg_bare, _state(), _cfg(), bot_username="@my_bot")
+    assert reply_bare is not None
+
+    # 2. Command targeting another bot in DM is ignored
+    assert await handle_text_command(dm_msg_other, _state(), _cfg(), bot_username="@my_bot") is None
+
+    # 3. Command targeting my_bot in DM succeeds
+    reply_mybot = await handle_text_command(dm_msg_mybot, _state(), _cfg(), bot_username="@my_bot")
+    assert reply_mybot is not None
+

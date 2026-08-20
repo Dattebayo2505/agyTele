@@ -17,6 +17,8 @@ class InboundMessage:
     message_thread_id: int | None = None
     photo: list[dict[str, Any]] | None = None
     document: dict[str, Any] | None = None
+    reply_to_message_id: int | None = None
+    reply_to_bot_username: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,16 @@ def parse_update(update: dict[str, Any]) -> InboundMessage | None:
     thread_id = msg.get("message_thread_id")
     if not isinstance(cid, int) or not isinstance(uid, int) or not isinstance(uid_n, int) or not isinstance(mid, int):
         return None
+
+    reply_to = msg.get("reply_to_message")
+    reply_to_mid = None
+    reply_to_bot = None
+    if isinstance(reply_to, dict):
+        reply_to_mid = reply_to.get("message_id")
+        reply_from = reply_to.get("from")
+        if isinstance(reply_from, dict):
+            reply_to_bot = reply_from.get("username")
+
     return InboundMessage(
         update_id=uid_n,
         chat_id=cid,
@@ -61,6 +73,8 @@ def parse_update(update: dict[str, Any]) -> InboundMessage | None:
         message_thread_id=thread_id if isinstance(thread_id, int) else None,
         photo=list(photo) if isinstance(photo, list) else None,
         document=doc if isinstance(doc, dict) else None,
+        reply_to_message_id=reply_to_mid if isinstance(reply_to_mid, int) else None,
+        reply_to_bot_username=reply_to_bot if isinstance(reply_to_bot, str) else None,
     )
 
 

@@ -53,17 +53,20 @@ class _FakeTelegram:
         pass
 
 
-def _msg(text: str, *, update_id: int, user_id: int = 42, chat_id: int = 10) -> dict:
-    return {
+def _msg(text: str, *, update_id: int, user_id: int = 42, chat_id: int = 10, reply_to: dict | None = None) -> dict:
+    d = {
         "update_id": update_id,
         "message": {
             "message_id": update_id,
             "date": 0,
-            "chat": {"id": chat_id, "type": "private"},
+            "chat": {"id": chat_id, "type": "supergroup" if chat_id < 0 else "private"},
             "from": {"id": user_id, "is_bot": False, "first_name": "T"},
             "text": text,
         },
     }
+    if reply_to:
+        d["message"]["reply_to_message"] = reply_to
+    return d
 
 
 def _cfg() -> Config:
@@ -308,3 +311,44 @@ async def test_run_returns_promptly_when_stop_event_is_set(tmp_path: Path) -> No
         timeout=5,
     )
     assert time.monotonic() - started < 5
+
+
+async def test_run_group_message_scoping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+
+    tg = _FakeTelegram(
+        updates_to_serve=[
+            # 1. Unmentioned message in group (should be dropped)
+            [_msg("random chatter", update_id=501, chat_id=-1001)],
+            # 2. Bare command in group (should be dropped)
+            [_msg("/start", update_id=502, chat_id=-1001)],
+            # 3. Command for another bot in group (should be dropped)
+            [_msg("/start@other_bot", update_id=503, chat_id=-1001)],
+            # 4. Command for this bot in group (should be answered)
+            [_msg("/start@my_bot", update_id=504, chat_id=-1001)],
+            # 5. Mentioned conversational prompt in group (should invoke agy with mention stripped)
+            [_msg("hello @my_bot please assist", update_id=505, chat_id=-1001)],
+        ],
+        sent_messages=[],
+        chat_actions=[],
+    )
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.5, stop.set)
+
+    await run(
+        cfg=_cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@my_bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+    )
+
+    # We expect 2 messages:
+    # 1 from /start@my_bot (bridge welcome message)
+    # 1 from prompt "hello @my_bot please assist" -> echo:hello please assist
+    assert len(tg.sent_messages) == 2
+    assert "Hi" in tg.sent_messages[0][1]
+    assert "hello please assist" in tg.sent_messages[1][1]
+

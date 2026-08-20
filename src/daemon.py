@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -166,14 +168,36 @@ async def _process_text(
     cs = _ensure_chat_state(state, msg.chat_id, chats_root)
     save_state(state_path, state)
 
-    reply = await handle_text_command(msg, cs, cfg)
-    if reply is not None:
-        save_state(state_path, state)
-        try:
-            await tg.send_message(msg.chat_id, reply.text, keyboard=reply.keyboard, message_thread_id=msg.message_thread_id)
-        except Exception as err:
-            LOG.error("sendMessage failed chat=%s: %s", msg.chat_id, err)
+    stripped = msg.text.strip()
+    is_group = msg.chat_id < 0
+    clean_bot = info.bot_username.lstrip("@").lower() if info.bot_username and info.bot_username != "?" else ""
+
+    if stripped.startswith("/"):
+        reply = await handle_text_command(msg, cs, cfg, bot_username=info.bot_username)
+        if reply is not None:
+            save_state(state_path, state)
+            try:
+                await tg.send_message(msg.chat_id, reply.text, keyboard=reply.keyboard, message_thread_id=msg.message_thread_id)
+            except Exception as err:
+                LOG.error("sendMessage failed chat=%s: %s", msg.chat_id, err)
         return
+
+    if is_group:
+        mention_pattern = f"@{clean_bot}" if clean_bot else None
+        is_mentioned = bool(mention_pattern and mention_pattern in msg.text.lower())
+        is_reply_to_me = bool(
+            clean_bot and msg.reply_to_bot_username and msg.reply_to_bot_username.lstrip("@").lower() == clean_bot
+        )
+
+        if not (is_mentioned or is_reply_to_me):
+            return
+
+        if is_mentioned and clean_bot:
+            cleaned_text = re.sub(rf"(?i)@{re.escape(clean_bot)}\b", "", msg.text)
+            cleaned_text = re.sub(r" +", " ", cleaned_text).strip()
+            msg = dataclasses.replace(msg, text=cleaned_text)
+            if not msg.text and not msg.photo and not msg.document:
+                return
 
     status = await _QUEUE.submit(msg)
     if status is not None:
