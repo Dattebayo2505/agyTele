@@ -9,6 +9,8 @@ from src.commands import (
     _get_project_conversations_from_db,
     _get_recent_projects_from_db,
     _normalize_workspace_uri,
+    _render_project_chats_picker,
+    _render_projects_picker,
     handle_callback,
     handle_text_command,
 )
@@ -216,4 +218,50 @@ def test_get_project_conversations_from_db(tmp_path) -> None:
     assert chats[0]["conversation_id"] == "cid-2"
     assert chats[1]["conversation_id"] == "cid-1"
     assert "Title 2" in chats[0]["snippet"]
+
+
+def test_render_projects_picker(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cs.chat_dir = "E:/Projects/LinkedTrack"
+    reply = _render_projects_picker(cs, offset=0)
+    assert reply is not None
+    assert reply.keyboard is not None
+    # 3 projects from _init_test_db + 1 navigation row
+    assert len(reply.keyboard) == 4
+    # Check that active project has ● marker
+    btn_texts = [row[0]["text"] for row in reply.keyboard[:-1]]
+    assert any("● 📁 LinkedTrack" in t for t in btn_texts)
+    assert any("○ 📁 agyTele" in t for t in btn_texts)
+    # Check callback_data format
+    btn_cbs = [row[0]["callback_data"] for row in reply.keyboard[:-1]]
+    assert all(cb.startswith("proj:") for cb in btn_cbs)
+    # Check back button
+    assert reply.keyboard[-1][0]["callback_data"] == "nav:settings"
+
+
+def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+    cs = _state()
+    cs.conversation_id = "cid-2"
+    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    reply = _render_project_chats_picker(cs, dir_hash=dir_h)
+    assert reply is not None
+    assert reply.keyboard is not None
+    # Topmost button: "➕ New chat"
+    assert reply.keyboard[0][0]["callback_data"] == f"newchat:{dir_h}"
+    # Next buttons: cid-2 (●) and cid-1 (○)
+    assert reply.keyboard[1][0]["callback_data"] == "P:cid-2"
+    assert "● " in reply.keyboard[1][0]["text"]
+    assert reply.keyboard[2][0]["callback_data"] == "P:cid-1"
+    assert "○ " in reply.keyboard[2][0]["text"]
+    # Bottom button: "← Back to projects"
+    assert reply.keyboard[-1][0]["callback_data"] == "nav:projects"
+
 

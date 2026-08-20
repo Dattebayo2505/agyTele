@@ -288,87 +288,68 @@ def _get_project_conversations_from_db(
 
 def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
     rows: InlineKeyboard = []
-    
-    db_path = os.path.expanduser("~/.gemini/antigravity-cli/conversation_summaries.db")
-    projects = []
-    seen_ids = set()
-    has_more = False
-    
-    # 1. Fetch global from SQLite
-    sqlite_projects = []
-    if os.path.exists(db_path):
-        try:
-            with sqlite3.connect(db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT conversation_id, preview, title, workspace_uris, last_modified_time FROM conversation_summaries "
-                    f"ORDER BY last_modified_time DESC LIMIT 11 OFFSET {offset}"
-                )
-                results = cursor.fetchall()
-                if len(results) > 10:
-                    has_more = True
-                    results = results[:10]
-                for row in results:
-                    cid, preview, title, wsuris, mod_time = row
-                    date_str = ""
-                    if mod_time and len(mod_time) >= 16:
-                        date_str = f"{mod_time[8:10]}.{mod_time[5:7]} {mod_time[11:16]}"
-                    
-                    if title and preview and title != preview:
-                        name_core = f"{title}: {preview}"
-                    elif title:
-                        name_core = title
-                    elif preview:
-                        name_core = preview
-                    else:
-                        name_core = cid
-                    
-                    name = f"[{date_str}] {name_core}" if date_str else name_core
-                    sqlite_projects.append({"id": cid, "snippet": name})
-        except Exception:
-            pass
+    all_projects = _get_recent_projects_from_db()
 
-    # 2. Inject local projects at the top if we are on the first page
-    if offset == 0:
-        for p in cs.projects:
-            pid = p.get("id")
-            if pid and pid not in seen_ids:
-                projects.append({
-                    "id": pid,
-                    "snippet": t("projects_current_chat", snippet=p.get("snippet")),
-                })
-                seen_ids.add(pid)
-                
-    # 3. Add SQLite projects
-    for p in sqlite_projects:
-        pid = p.get("id")
-        if pid not in seen_ids:
-            projects.append(p)
-            seen_ids.add(pid)
-            
-    # Limit to 10 items for display on this page
-    if len(projects) > 10:
-        has_more = True
-        projects = projects[:10]
+    projects = all_projects[offset : offset + 10]
+    has_more = len(all_projects) > offset + 10
 
-    if not projects:
+    if not all_projects:
         rows.append([{"text": t("projects_none"), "callback_data": "nav:settings"}])
-    for p in projects:
-        marker = "● " if p.get("id") == cs.conversation_id else "○ "
-        text = marker + p.get("snippet", "")
-        if len(text) > 40:
-            text = text[:37] + "..."
-        rows.append([{"text": text, "callback_data": f"P:{p.get('id')}"}])
-        
-    nav_row = [{"text": t("btn_back"), "callback_data": "nav:settings"}]
-    if has_more:
-        nav_row.append({"text": t("btn_more"), "callback_data": f"nav:projects:{offset + 10}"})
+    else:
+        for p in projects:
+            is_active = bool(cs.chat_dir and _dir_hash(cs.chat_dir) == p["dir_hash"])
+            marker = "● " if is_active else "○ "
+            folder_text = f"📁 {p['folder_name']}"
+            text = marker + folder_text
+            if len(text) > 40:
+                text = text[:37] + "..."
+            rows.append([{"text": text, "callback_data": f"proj:{p['dir_hash']}"}])
+
+    nav_row = [{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}]
     if offset > 0:
         prev_offset = max(0, offset - 10)
         nav_row.insert(1, {"text": t("btn_prev"), "callback_data": f"nav:projects:{prev_offset}"})
+    if has_more:
+        nav_row.append({"text": t("btn_more"), "callback_data": f"nav:projects:{offset + 10}"})
 
     rows.append(nav_row)
     return BridgeReply(text=t("projects_title"), keyboard=rows)
+
+
+def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
+    rows: InlineKeyboard = []
+    all_projects = _get_recent_projects_from_db()
+    target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
+    if target_proj:
+        target_dir = target_proj["dir_path"]
+        folder_name = target_proj["folder_name"]
+    elif cs.chat_dir and _dir_hash(cs.chat_dir) == dir_hash:
+        target_dir = cs.chat_dir
+        folder_name = os.path.basename(os.path.normpath(cs.chat_dir)) or cs.chat_dir
+    else:
+        target_dir = ""
+        folder_name = dir_hash
+
+    # Topmost button: ➕ New chat
+    rows.append([{"text": t("btn_new_chat"), "callback_data": f"newchat:{dir_hash}"}])
+
+    chats = _get_project_conversations_from_db(target_dir, limit=5) if target_dir else []
+    for c in chats:
+        marker = "● " if c["conversation_id"] == cs.conversation_id else "○ "
+        text = marker + c["snippet"]
+        if len(text) > 40:
+            text = text[:37] + "..."
+        rows.append([{"text": text, "callback_data": f"P:{c['conversation_id']}"}])
+
+    # Footer: ← Back to projects
+    rows.append([{"text": t("btn_back_to_projects"), "callback_data": "nav:projects"}])
+
+    title_text = t("project_chats_title", project=folder_name)
+    if not chats:
+        title_text = f"{title_text}\n\n_{t('project_chats_none')}_"
+
+    return BridgeReply(text=title_text, keyboard=rows)
+
 
 def _render_model_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
     cur, src = _effective_model(cs, cfg)
