@@ -27,3 +27,7 @@ logs/
 *.log
 # roborev snapshots
 /.roborev/
+
+# AI
+.claude/
+.agents/
