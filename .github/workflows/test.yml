@@ -8,9 +8,13 @@ on:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      # Never let a Windows failure hide a Linux one, or vice versa —
+      # cross-platform parity is the whole point of this matrix.
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
@@ -29,4 +33,12 @@ jobs:
           uv pip install -e ".[dev]"
 
       - name: Run tests
-        run: .venv/bin/pytest -v
+        env:
+          # Overrides .python-version so uv agrees with the matrix
+          # interpreter instead of warning about a mismatched venv.
+          UV_PYTHON: ${{ matrix.python-version }}
+          # A repo-local temp root avoids a Windows PermissionError during
+          # pytest's tmpdir cleanup, which flips the exit code even when
+          # every test passed.
+          PYTEST_DEBUG_TEMPROOT: ${{ github.workspace }}/.pytest_tmp
+        run: uv run --no-sync pytest -v
