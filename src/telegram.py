@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import html
 import logging
+import mimetypes
+from pathlib import Path
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -10,6 +12,11 @@ from typing import Any
 from src.config import TelegramConfig
 
 LOG = logging.getLogger("antigravity_telegram_bridge.telegram")
+
+MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024
+MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv", ".wmv", ".m4v"}
 
 
 @dataclass(frozen=True)
@@ -633,3 +640,200 @@ class TelegramClient:
         assert self._client is not None
         r = await self._client.get(f"{self._base}/deleteWebhook")
         return r.json()
+
+    async def send_document(
+        self,
+        chat_id: int,
+        file_path: Path | str,
+        *,
+        caption: str = "",
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> int | None:
+        assert self._client is not None
+        p = Path(file_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        mime_type, _ = mimetypes.guess_type(str(p))
+        if not mime_type:
+            mime_type = "application/octet-stream"
+
+        data: dict[str, Any] = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode:
+                data["parse_mode"] = parse_mode
+        if message_thread_id is not None:
+            data["message_thread_id"] = str(message_thread_id)
+        if reply_to_message_id is not None:
+            data["reply_to_message_id"] = str(reply_to_message_id)
+
+        file_bytes = p.read_bytes()
+        files = {"document": (p.name, file_bytes, mime_type)}
+        r = await self._client.post(f"{self._base}/sendDocument", data=data, files=files)
+        res = r.json()
+        if not res.get("ok"):
+            desc = str(res.get("description", ""))
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
+                data["caption"] = caption
+                data.pop("parse_mode", None)
+                r = await self._client.post(f"{self._base}/sendDocument", data=data, files=files)
+                res = r.json()
+            if not res.get("ok"):
+                raise RuntimeError(f"sendDocument failed: {res.get('description')}")
+        result = res.get("result") or {}
+        mid = result.get("message_id")
+        return mid if isinstance(mid, int) else None
+
+    async def send_photo(
+        self,
+        chat_id: int,
+        file_path: Path | str,
+        *,
+        caption: str = "",
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> int | None:
+        assert self._client is not None
+        p = Path(file_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        mime_type, _ = mimetypes.guess_type(str(p))
+        if not mime_type:
+            mime_type = "image/jpeg"
+
+        data: dict[str, Any] = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode:
+                data["parse_mode"] = parse_mode
+        if message_thread_id is not None:
+            data["message_thread_id"] = str(message_thread_id)
+        if reply_to_message_id is not None:
+            data["reply_to_message_id"] = str(reply_to_message_id)
+
+        file_bytes = p.read_bytes()
+        files = {"photo": (p.name, file_bytes, mime_type)}
+        r = await self._client.post(f"{self._base}/sendPhoto", data=data, files=files)
+        res = r.json()
+        if not res.get("ok"):
+            desc = str(res.get("description", ""))
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
+                data["caption"] = caption
+                data.pop("parse_mode", None)
+                r = await self._client.post(f"{self._base}/sendPhoto", data=data, files=files)
+                res = r.json()
+            if not res.get("ok"):
+                raise RuntimeError(f"sendPhoto failed: {res.get('description')}")
+        result = res.get("result") or {}
+        mid = result.get("message_id")
+        return mid if isinstance(mid, int) else None
+
+    async def send_video(
+        self,
+        chat_id: int,
+        file_path: Path | str,
+        *,
+        caption: str = "",
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> int | None:
+        assert self._client is not None
+        p = Path(file_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+        mime_type, _ = mimetypes.guess_type(str(p))
+        if not mime_type:
+            mime_type = "video/mp4"
+
+        data: dict[str, Any] = {"chat_id": str(chat_id)}
+        if caption:
+            data["caption"] = markdown_to_telegram_html(caption) if parse_mode == "HTML" else caption
+            if parse_mode:
+                data["parse_mode"] = parse_mode
+        if message_thread_id is not None:
+            data["message_thread_id"] = str(message_thread_id)
+        if reply_to_message_id is not None:
+            data["reply_to_message_id"] = str(reply_to_message_id)
+
+        file_bytes = p.read_bytes()
+        files = {"video": (p.name, file_bytes, mime_type)}
+        r = await self._client.post(f"{self._base}/sendVideo", data=data, files=files)
+        res = r.json()
+        if not res.get("ok"):
+            desc = str(res.get("description", ""))
+            if parse_mode and ("can't parse entities" in desc.lower() or "entity" in desc.lower()):
+                LOG.warning("HTML parsing failed in caption (%s), falling back to plain caption", desc)
+                data["caption"] = caption
+                data.pop("parse_mode", None)
+                r = await self._client.post(f"{self._base}/sendVideo", data=data, files=files)
+                res = r.json()
+            if not res.get("ok"):
+                raise RuntimeError(f"sendVideo failed: {res.get('description')}")
+        result = res.get("result") or {}
+        mid = result.get("message_id")
+        return mid if isinstance(mid, int) else None
+
+    async def send_file(
+        self,
+        chat_id: int,
+        file_path: Path | str,
+        *,
+        caption: str = "",
+        message_thread_id: int | None = None,
+        reply_to_message_id: int | None = None,
+        parse_mode: str | None = "HTML",
+    ) -> int | None:
+        p = Path(file_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {file_path}")
+
+        file_size = p.stat().st_size
+        if file_size > MAX_FILE_SIZE_BYTES:
+            raise ValueError(
+                f"File size ({file_size / (1024 * 1024):.1f}MB) exceeds Telegram bot API limit of 50MB: {p.name}"
+            )
+
+        suffix = p.suffix.lower()
+        if suffix in IMAGE_EXTENSIONS:
+            if file_size <= MAX_PHOTO_SIZE_BYTES:
+                return await self.send_photo(
+                    chat_id,
+                    p,
+                    caption=caption,
+                    message_thread_id=message_thread_id,
+                    reply_to_message_id=reply_to_message_id,
+                    parse_mode=parse_mode,
+                )
+            else:
+                return await self.send_document(
+                    chat_id,
+                    p,
+                    caption=caption,
+                    message_thread_id=message_thread_id,
+                    reply_to_message_id=reply_to_message_id,
+                    parse_mode=parse_mode,
+                )
+        elif suffix in VIDEO_EXTENSIONS:
+            return await self.send_video(
+                chat_id,
+                p,
+                caption=caption,
+                message_thread_id=message_thread_id,
+                reply_to_message_id=reply_to_message_id,
+                parse_mode=parse_mode,
+            )
+        else:
+            return await self.send_document(
+                chat_id,
+                p,
+                caption=caption,
+                message_thread_id=message_thread_id,
+                reply_to_message_id=reply_to_message_id,
+                parse_mode=parse_mode,
+            )

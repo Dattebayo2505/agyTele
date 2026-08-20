@@ -131,3 +131,167 @@ async def test_edit_message_text_formats_html(httpx_mock: HTTPXMock) -> None:
     assert payload["text"] == "<i>italic</i> update"
     assert payload["parse_mode"] == "HTML"
 
+
+async def test_send_document_posts_multipart(httpx_mock: HTTPXMock, tmp_path) -> None:
+    doc_path = tmp_path / "notes.txt"
+    doc_path.write_text("hello notes", encoding="utf-8")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 201}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_document(chat_id=10, file_path=doc_path, caption="Here is notes")
+    assert mid == 201
+    req = httpx_mock.get_requests()[0]
+    assert req.method == "POST"
+    assert "multipart/form-data" in req.headers["content-type"]
+    body = req.read()
+    assert b"notes.txt" in body
+    assert b"hello notes" in body
+    assert b"Here is notes" in body
+
+
+async def test_send_photo_posts_multipart(httpx_mock: HTTPXMock, tmp_path) -> None:
+    img_path = tmp_path / "photo.png"
+    img_path.write_bytes(b"\x89PNG\r\n\x1a\nfakeimagebytes")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendPhoto",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 202}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_photo(chat_id=10, file_path=img_path, caption="A photo")
+    assert mid == 202
+    req = httpx_mock.get_requests()[0]
+    assert req.method == "POST"
+    assert "multipart/form-data" in req.headers["content-type"]
+    body = req.read()
+    assert b"photo.png" in body
+    assert b"fakeimagebytes" in body
+
+
+async def test_send_video_posts_multipart(httpx_mock: HTTPXMock, tmp_path) -> None:
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"\x00\x00\x00\x20ftypisomfakevideo")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendVideo",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 203}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_video(chat_id=10, file_path=video_path, caption="A video clip")
+    assert mid == 203
+    req = httpx_mock.get_requests()[0]
+    assert req.method == "POST"
+    assert "multipart/form-data" in req.headers["content-type"]
+    body = req.read()
+    assert b"clip.mp4" in body
+    assert b"fakevideo" in body
+
+
+async def test_send_file_dispatches_photo_for_small_image(httpx_mock: HTTPXMock, tmp_path) -> None:
+    img_path = tmp_path / "image.jpg"
+    img_path.write_bytes(b"small image content")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendPhoto",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 204}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_file(chat_id=10, file_path=img_path)
+    assert mid == 204
+    req = httpx_mock.get_requests()[0]
+    assert req.url.path == "/botTOKEN/sendPhoto"
+
+
+async def test_send_file_dispatches_document_for_large_image_over_10mb(httpx_mock: HTTPXMock, tmp_path, monkeypatch) -> None:
+    img_path = tmp_path / "large.png"
+    img_path.write_bytes(b"pretend large image")
+    # Mock stat size to 11MB
+    import os
+    orig_stat = os.stat
+    def mock_stat(path, *args, **kwargs):
+        st = orig_stat(path, *args, **kwargs)
+        if str(path) == str(img_path):
+            class StatResult:
+                st_size = 11 * 1024 * 1024
+                st_mode = st.st_mode
+            return StatResult()
+        return st
+    monkeypatch.setattr(os, "stat", mock_stat)
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 205}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_file(chat_id=10, file_path=img_path)
+    assert mid == 205
+    req = httpx_mock.get_requests()[0]
+    assert req.url.path == "/botTOKEN/sendDocument"
+
+
+async def test_send_file_dispatches_video_for_video_file(httpx_mock: HTTPXMock, tmp_path) -> None:
+    video_path = tmp_path / "lecture.mkv"
+    video_path.write_bytes(b"video data")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendVideo",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 206}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_file(chat_id=10, file_path=video_path)
+    assert mid == 206
+    req = httpx_mock.get_requests()[0]
+    assert req.url.path == "/botTOKEN/sendVideo"
+
+
+async def test_send_file_dispatches_document_for_markdown_and_other_files(httpx_mock: HTTPXMock, tmp_path) -> None:
+    spec_path = tmp_path / "spec.md"
+    spec_path.write_text("# Spec", encoding="utf-8")
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 207}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_file(chat_id=10, file_path=spec_path)
+    assert mid == 207
+    req = httpx_mock.get_requests()[0]
+    assert req.url.path == "/botTOKEN/sendDocument"
+
+
+async def test_send_file_raises_value_error_if_over_50mb(tmp_path, monkeypatch) -> None:
+    big_file = tmp_path / "huge.zip"
+    big_file.write_bytes(b"huge")
+    import os
+    orig_stat = os.stat
+    def mock_stat(path, *args, **kwargs):
+        st = orig_stat(path, *args, **kwargs)
+        if str(path) == str(big_file):
+            class StatResult:
+                st_size = 51 * 1024 * 1024
+                st_mode = st.st_mode
+            return StatResult()
+        return st
+    monkeypatch.setattr(os, "stat", mock_stat)
+
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(ValueError, match="50MB"):
+            await tg.send_file(chat_id=10, file_path=big_file)
+
+
+async def test_send_file_raises_file_not_found_if_missing(tmp_path) -> None:
+    missing = tmp_path / "does_not_exist.txt"
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(FileNotFoundError):
+            await tg.send_file(chat_id=10, file_path=missing)
+
