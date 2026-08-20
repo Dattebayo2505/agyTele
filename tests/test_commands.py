@@ -371,5 +371,103 @@ async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch) ->
     assert any(btn["callback_data"] == "nav:projects" for row in newchat_reply.keyboard for btn in row)
 
 
+async def test_effort_command_validation() -> None:
+    cs = _state()
+    cfg = _cfg()
+
+    # Valid choices
+    reply = await handle_text_command(_FakeMsg("/effort low"), cs, cfg)
+    assert reply is not None
+    assert cs.effort == "low"
+    assert "low" in reply.text
+
+    reply = await handle_text_command(_FakeMsg("/effort HIGH"), cs, cfg)
+    assert reply is not None
+    assert cs.effort == "high"
+
+    reply = await handle_text_command(_FakeMsg("/effort default"), cs, cfg)
+    assert reply is not None
+    assert cs.effort == ""
+
+    # Invalid choices
+    reply = await handle_text_command(_FakeMsg("/effort maximum"), cs, cfg)
+    assert reply is not None
+    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert cs.effort == ""
+
+    reply = await handle_text_command(_FakeMsg("/effort"), cs, cfg)
+    assert reply is not None
+    assert "Usage" in reply.text or "Используйте" in reply.text
+
+
+async def test_timeout_command_validation() -> None:
+    cs = _state()
+    cfg = _cfg()
+
+    # Valid timeouts
+    for val in ["30s", "15m", "2h", "100"]:
+        reply = await handle_text_command(_FakeMsg(f"/timeout {val}"), cs, cfg)
+        assert reply is not None
+        assert cs.print_timeout == val
+
+    # Invalid timeouts
+    reply = await handle_text_command(_FakeMsg("/timeout 10x"), cs, cfg)
+    assert reply is not None
+    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert cs.print_timeout == "100"  # unchanged
+
+    reply = await handle_text_command(_FakeMsg("/timeout"), cs, cfg)
+    assert reply is not None
+    assert "Usage" in reply.text or "Используйте" in reply.text
+
+
+async def test_files_command_uses_chat_dir(tmp_path) -> None:
+    cfg_dir = tmp_path / "cfg_dir"
+    cfg_dir.mkdir()
+    chat_dir = tmp_path / "chat_dir"
+    chat_dir.mkdir()
+
+    # Place an inbox file in chat_dir/.bridge-inbox
+    chat_inbox = chat_dir / ".bridge-inbox"
+    chat_inbox.mkdir(parents=True)
+    (chat_inbox / "report.pdf").write_bytes(b"pdf data")
+
+    cfg = Config(
+        telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]),
+        agy=AgyConfig(default_workdir=str(cfg_dir)),
+    )
+    cs = ChatState(chat_dir=str(chat_dir))
+
+    reply = await handle_text_command(_FakeMsg("/files"), cs, cfg)
+    assert reply is not None
+    assert "report.pdf" in reply.text
+
+
+def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
+    import src.commands
+
+    long_model_id = "gemini-ultra-extended-preview-specialized-reasoning-benchmark-edition-v2-test"
+    assert len(f"m:{long_model_id}") > 64
+
+    monkeypatch.setattr(src.commands, "get_available_models", lambda: [(long_model_id, "Long Model")])
+
+    keyboard = src.commands._model_keyboard("")
+    btn = keyboard[0][0]
+    cb_data = btn["callback_data"]
+
+    # Must be <= 64 bytes
+    assert len(cb_data.encode("utf-8")) <= 64
+    assert cb_data.startswith("mh:")
+
+    # Click callback
+    cs = _state()
+    cfg = _cfg()
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=cb_data)
+    reply = handle_callback(cq, cs, cfg)
+    assert cs.model == long_model_id
+    assert "toast" in dir(reply)
+
+
+
 
 

@@ -1,6 +1,7 @@
 """Dynamic model discovery from agy CLI."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import subprocess
@@ -88,3 +89,13 @@ def get_available_models(agy_path: str = "agy", force_refresh: bool = False) -> 
     if _cached_models:
         return _cached_models
     return list(FALLBACK_MODELS)
+
+
+async def get_available_models_async(agy_path: str = "agy", force_refresh: bool = False) -> list[tuple[str, str]]:
+    """Fetch available models asynchronously using asyncio.to_thread to avoid blocking event loop."""
+    global _cached_models, _cached_at
+    now = time.time()
+    if not force_refresh and _cached_models is not None and (now - _cached_at) < _CACHE_TTL_S:
+        return _cached_models
+    return await asyncio.to_thread(get_available_models, agy_path, force_refresh)
+

@@ -5,13 +5,14 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from src.media import clean_inbox, list_inbox
-from src.models import FALLBACK_MODELS, get_available_models
+from src.models import FALLBACK_MODELS, get_available_models, get_available_models_async
 from src.state import is_valid_model
 from src.strings import t
 from src.telegram import InlineKeyboard
@@ -30,6 +31,7 @@ MODE_CHOICES: tuple[tuple[str, str], ...] = (
     ("plan", "Plan (no auto-execute)"),
 )
 _DEFAULT_TOKEN = "_DEFAULT"
+_TIMEOUT_RE = re.compile(r"^[0-9]+(s|m|h)?$", re.IGNORECASE)
 
 # User-facing text lives in src/strings.py — see the `language` config key.
 
@@ -92,13 +94,25 @@ def _settings_keyboard() -> InlineKeyboard:
     ]
 
 
-def _model_keyboard(current_per_chat: str) -> InlineKeyboard:
-    models = get_available_models()
+def _model_hash(model_id: str) -> str:
+    return hashlib.sha256(model_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _model_callback_data(model_id: str) -> str:
+    cb = f"m:{model_id}"
+    if len(cb.encode("utf-8")) <= 64:
+        return cb
+    return f"mh:{_model_hash(model_id)}"
+
+
+def _model_keyboard(current_per_chat: str, models: list[tuple[str, str]] | None = None) -> InlineKeyboard:
+    if models is None:
+        models = get_available_models()
     rows: InlineKeyboard = []
     for model_id, display_name in models:
         marker = "● " if model_id == current_per_chat else "○ "
         label = f"{marker}{display_name}" if display_name and display_name != model_id else f"{marker}{model_id}"
-        rows.append([{"text": label, "callback_data": f"m:{model_id}"}])
+        rows.append([{"text": label, "callback_data": _model_callback_data(model_id)}])
     default_marker = "● " if not current_per_chat else "○ "
     rows.append([
         {"text": default_marker + t("btn_default_from_config"), "callback_data": f"m:{_DEFAULT_TOKEN}"}
@@ -351,11 +365,11 @@ def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
     return BridgeReply(text=title_text, keyboard=rows)
 
 
-def _render_model_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
+def _render_model_picker(cs: "ChatState", cfg: "Config", models: list[tuple[str, str]] | None = None) -> BridgeReply:
     cur, src = _effective_model(cs, cfg)
     return BridgeReply(
         text=t("model_picker", current=cur, src=src),
-        keyboard=_model_keyboard(cs.model),
+        keyboard=_model_keyboard(cs.model, models=models),
     )
 
 
@@ -409,13 +423,20 @@ async def handle_text_command(
         return _render_settings(cs, cfg)
     if cmd == "/effort":
         if args:
-            cs.effort = args
-            return BridgeReply(t("effort_set", value=args))
+            val = args.strip().lower()
+            if val in EFFORT_CHOICES:
+                cs.effort = val
+                return BridgeReply(t("effort_set", value=val))
+            elif val == "default":
+                cs.effort = ""
+                return BridgeReply(t("effort_set", value="default"))
         return BridgeReply(t("effort_usage"))
     if cmd == "/timeout":
         if args:
-            cs.print_timeout = args
-            return BridgeReply(t("timeout_set", value=args))
+            val = args.strip().lower()
+            if _TIMEOUT_RE.match(val):
+                cs.print_timeout = val
+                return BridgeReply(t("timeout_set", value=val))
         return BridgeReply(t("timeout_usage"))
     if cmd == "/model":
         if args:
@@ -423,7 +444,8 @@ async def handle_text_command(
                 cs.model = args
                 return BridgeReply(t("model_changed", value=args))
             return BridgeReply(t("model_unsupported", value=args))
-        return _render_model_picker(cs, cfg)
+        models = await get_available_models_async()
+        return _render_model_picker(cs, cfg, models=models)
     if cmd == "/mode":
         if args:
             if args in {"code", "plan"}:
@@ -459,7 +481,7 @@ async def handle_text_command(
             return BridgeReply(t("image_off"))
         return BridgeReply(t("image_toggle_unavailable"))
     if cmd == "/files":
-        wd = cfg.agy.default_workdir if hasattr(cfg.agy, "default_workdir") else ""
+        wd = cs.chat_dir or (cfg.agy.default_workdir if hasattr(cfg.agy, "default_workdir") else "")
         files = list_inbox(wd)
         if not files:
             return BridgeReply(t("files_empty"))
@@ -545,16 +567,25 @@ def handle_callback(
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=t("toast_dialog_selected"))
 
-    if data.startswith("m:"):
-        choice = data[2:]
-        if choice == _DEFAULT_TOKEN:
-            cs.model = ""
-            toast = t("toast_defaults")
-        elif is_valid_model(choice):
-            cs.model = choice
-            toast = t("toast_model", value=choice)
+    if data.startswith("m:") or data.startswith("mh:"):
+        if data.startswith("m:"):
+            choice = data[2:]
+            if choice == _DEFAULT_TOKEN:
+                cs.model = ""
+                toast = t("toast_defaults")
+            elif is_valid_model(choice):
+                cs.model = choice
+                toast = t("toast_model", value=choice)
+            else:
+                toast = t("toast_unknown_choice")
         else:
-            toast = t("toast_unknown_choice")
+            target_hash = data[3:]
+            matched_model = next((m[0] for m in get_available_models() if _model_hash(m[0]) == target_hash), None)
+            if matched_model and is_valid_model(matched_model):
+                cs.model = matched_model
+                toast = t("toast_model", value=matched_model)
+            else:
+                toast = t("toast_unknown_choice")
         rep = _render_settings(cs, cfg)
         return BridgeReply(text=rep.text, keyboard=rep.keyboard, toast=toast)
 

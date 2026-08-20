@@ -10,6 +10,7 @@ import pytest
 from src.models import (
     FALLBACK_MODELS,
     get_available_models,
+    get_available_models_async,
     parse_models_output,
 )
 
@@ -56,3 +57,25 @@ def test_get_available_models_fallback_on_error(monkeypatch: pytest.MonkeyPatch)
 
     models = get_available_models(force_refresh=True)
     assert models == FALLBACK_MODELS
+
+
+@pytest.mark.asyncio
+async def test_get_available_models_async_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_run = MagicMock()
+    mock_run.return_value = subprocess.CompletedProcess(
+        args=["agy", "models"],
+        returncode=0,
+        stdout="async-model-1     Async Model 1\n",
+        stderr="",
+    )
+    monkeypatch.setattr(subprocess, "run", mock_run)
+
+    models = await get_available_models_async(force_refresh=True)
+    assert models == [("async-model-1", "Async Model 1")]
+
+    # Second call should use cache without subprocess
+    mock_run.reset_mock()
+    cached = await get_available_models_async(force_refresh=False)
+    assert cached == [("async-model-1", "Async Model 1")]
+    mock_run.assert_not_called()
+
