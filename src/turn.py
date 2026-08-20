@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.agy_runner import run_agy
@@ -17,6 +21,128 @@ if TYPE_CHECKING:
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 AGY_TIMEOUT_S = 900.0
+
+
+def _format_tokens(n: int) -> str:
+    """Format token count into a human-readable string (e.g. 129.9k, 1M, 500)."""
+    if not n:
+        return "0"
+    if n >= 1_000_000:
+        val = round(n / 1_000_000, 1)
+        return f"{int(val)}M" if val.is_integer() else f"{val:.1f}M"
+    if n >= 1_000:
+        val = round(n / 1_000, 1)
+        return f"{int(val)}k" if val.is_integer() else f"{val:.1f}k"
+    return str(n)
+
+
+def _format_reset_countdown(reset_time_str: str, fallback_refreshes_in: str = "") -> str:
+    """Compute remaining time until quota reset (e.g. '4h33m', '50m', '1d2h')."""
+    if reset_time_str:
+        try:
+            dt = datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
+            diff_s = int((dt - datetime.now(timezone.utc)).total_seconds())
+            if diff_s <= 0:
+                return ""
+            minutes = (diff_s + 59) // 60
+            if minutes < 60:
+                return f"{minutes}m"
+            hours = minutes // 60
+            mins = minutes % 60
+            if hours >= 24:
+                days = hours // 24
+                rem_hours = hours % 24
+                return f"{days}d{rem_hours}h" if rem_hours else f"{days}d"
+            return f"{hours}h{mins}m" if mins else f"{hours}h"
+        except Exception:
+            pass
+    if fallback_refreshes_in:
+        return fallback_refreshes_in.replace(" ", "")
+    return ""
+
+
+def _normalize_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def get_context_window_size(model_name: str) -> int:
+    norm = _normalize_key(model_name)
+    if "claude" in norm:
+        return 200_000
+    if "gpt" in norm:
+        return 128_000
+    # Gemini defaults to 1M (1,048,576)
+    return 1_048_576
+
+
+def format_usage_footer(
+    usage: dict[str, int] | None,
+    model_name: str = "",
+    *,
+    quota_cache_path: Path | None = None,
+) -> str:
+    """Format token context and live quota usage footer for Telegram messages.
+
+    Example output:
+      📊 `Tokens: 129.9k/1M` • `14% used (Reset in 4h33m)`
+    """
+    if not usage:
+        return ""
+
+    input_tokens = usage.get("input_tokens") or usage.get("total_tokens") or 0
+    context_max = get_context_window_size(model_name)
+    token_str = f"Tokens: {_format_tokens(input_tokens)}/{_format_tokens(context_max)}"
+
+    quota_str = ""
+    try:
+        cache_path = quota_cache_path or (Path.home() / ".gemini" / "tmp" / "real_quota_cache.json")
+        if cache_path.exists():
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            models = data.get("models", {})
+            if isinstance(models, dict) and models:
+                norm_model = _normalize_key(model_name)
+                # 1. Exact match
+                quota_info = models.get(norm_model)
+                # 2. Substring match
+                if not quota_info:
+                    for k, v in models.items():
+                        if norm_model and (norm_model in k or k in norm_model):
+                            quota_info = v
+                            break
+                # 3. Family match
+                if not quota_info:
+                    for family in ("claude", "gemini", "gpt"):
+                        if family in norm_model:
+                            family_matches = [v for k, v in models.items() if family in k]
+                            if family_matches:
+                                quota_info = min(
+                                    family_matches,
+                                    key=lambda m: m.get("remaining_percentage", 100),
+                                )
+                            break
+                # 4. Fallback to lowest remaining model in cache
+                if not quota_info:
+                    quota_info = min(
+                        models.values(),
+                        key=lambda m: m.get("remaining_percentage", 100),
+                    )
+
+                if quota_info:
+                    rem_pct = quota_info.get("remaining_percentage", 100)
+                    used_pct = max(0, min(100, round(100 - rem_pct)))
+                    reset_time_str = quota_info.get("reset_time", "")
+                    fallback_refreshes = quota_info.get("refreshes_in", "")
+                    countdown = _format_reset_countdown(reset_time_str, fallback_refreshes)
+                    if countdown:
+                        quota_str = f"{used_pct}% used (Reset in {countdown})"
+                    else:
+                        quota_str = f"{used_pct}% used"
+    except Exception as e:
+        LOG.debug("Failed reading quota cache for footer: %s", e)
+
+    if quota_str:
+        return f"📊 `{token_str}` • `{quota_str}`"
+    return f"📊 `{token_str}`"
 
 
 ACTIVE_STOPS: dict[int, asyncio.Event] = {}
@@ -184,10 +310,17 @@ async def execute_agy(
         except (asyncio.CancelledError, Exception):
             pass
     
+    reply_text = result.text or ""
+    if result.exit_code == 0 and reply_text and result.usage:
+        model_name = cs.model or cfg.agy.model or ""
+        footer = format_usage_footer(result.usage, model_name)
+        if footer:
+            reply_text = f"{reply_text.rstrip()}\n\n{footer}"
+
     elapsed = int((time.perf_counter() - turn_start) * 1000)
     LOG.info("turn chat=%d cwd=%s exit=%d ms=%d reply_len=%d",
-             chat_id, cs.chat_dir, result.exit_code, elapsed, len(result.text or ""))
-    return result.text or "", result.exit_code
+             chat_id, cs.chat_dir, result.exit_code, elapsed, len(reply_text))
+    return reply_text, result.exit_code
 
 
 

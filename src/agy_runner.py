@@ -27,6 +27,7 @@ class AgyResult:
     text: str
     exit_code: int
     stderr: str
+    usage: dict[str, int] | None = None
 
 
 def _build_args(
@@ -114,9 +115,10 @@ async def run_agy(
     stderr_chunks = []
     final_text = ""
     final_error = ""  # API-level error from stream-json result event
+    final_usage: dict[str, int] | None = None
 
     async def read_stdout():
-        nonlocal final_text
+        nonlocal final_text, final_error, final_usage
         while True:
             line = await process.stdout.readline()
             if not line:
@@ -129,6 +131,9 @@ async def run_agy(
                         result_obj = data.get("result", {})
                         final_text = result_obj.get("response", "")
                         final_error = result_obj.get("error", "")
+                        usage_obj = result_obj.get("usage")
+                        if isinstance(usage_obj, dict):
+                            final_usage = usage_obj
                 except Exception:
                     pass
             else:
@@ -209,4 +214,5 @@ async def run_agy(
         text=text,
         exit_code=process.returncode,
         stderr=stderr_out,
+        usage=final_usage,
     )
