@@ -12,24 +12,13 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
-import signal
-import subprocess
 from dataclasses import dataclass
+
+from src import platform_compat as compat
 
 # Safety cap on stdout capture — prevents unbounded memory growth from
 # runaway agy output. 1MB is generous (typical replies are 1–5KB).
 _STDOUT_CAP_BYTES = 524_288  # 512 KiB
-
-# Reap any defunct child processes left by prior subprocess invocations
-# (bwrap sandbox can leave orphaned grand-children).
-def _reap_zombies() -> None:
-    try:
-        while True:
-            pid, _status = os.waitpid(-1, os.WNOHANG)
-            if pid == 0:
-                break
-    except (ChildProcessError, OSError):
-        pass
 
 
 @dataclass(frozen=True)
@@ -90,7 +79,7 @@ async def run_agy(
     stop_event: asyncio.Event | None = None,
 ) -> AgyResult:
     """Run agy in print mode. Optionally stream JSON events."""
-    _reap_zombies()
+    compat.reap_children()
     args = _build_args(
         agy_path=agy_path,
         prompt=prompt,
@@ -113,7 +102,9 @@ async def run_agy(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=2 * 1024 * 1024,  # 2MB
-            start_new_session=True, # Ensure agy runs in its own process group
+            # Ensure agy runs in its own process group / job so the whole
+            # tree can be killed on timeout or user stop.
+            **compat.spawn_kwargs(),
         )
     except Exception as e:
         return AgyResult(text="", exit_code=-1, stderr=str(e))
@@ -161,10 +152,7 @@ async def run_agy(
                 timeout=timeout
             )
             if stop_task in done:
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                except OSError:
-                    pass
+                await compat.kill_process_tree(process)
                 main_task.cancel()
                 await process.wait()
                 if on_event is None:
@@ -175,10 +163,7 @@ async def run_agy(
                 stderr_out = b"".join(stderr_chunks).decode("utf-8", errors="replace") + "\n[stopped by user]"
                 return AgyResult(text=text, exit_code=130, stderr=stderr_out)
             elif not done: # Timeout
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                except OSError:
-                    pass
+                await compat.kill_process_tree(process)
                 main_task.cancel()
                 stop_task.cancel()
                 await process.wait()
@@ -193,10 +178,7 @@ async def run_agy(
                 timeout=timeout
             )
     except asyncio.TimeoutError:
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-        except OSError:
-            pass
+        await compat.kill_process_tree(process)
         await process.wait()
         msg = f"agy timed out after {timeout}s"
         return AgyResult(text=final_text, exit_code=124, stderr=msg)

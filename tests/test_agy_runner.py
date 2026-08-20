@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import stat
-import textwrap
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,21 +10,38 @@ import pytest
 from src.agy_runner import AgyResult, run_agy
 
 
+def make_stub(tmp_path: Path, name: str, body: str) -> Path:
+    """Create an executable `agy` stand-in that runs `body` as Python.
+
+    run_agy takes a single argv[0] string, so the Python script is wrapped
+    in a launcher the OS can execute directly: a .cmd on Windows, a chmod
+    +x shell script elsewhere.
+    """
+    script = tmp_path / f"{name}_impl.py"
+    script.write_text(body, encoding="utf-8")
+
+    if sys.platform == "win32":
+        launcher = tmp_path / f"{name}.cmd"
+        launcher.write_text(
+            f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        launcher = tmp_path / name
+        launcher.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n',
+            encoding="utf-8",
+        )
+        launcher.chmod(
+            launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        )
+    return launcher
+
+
 @pytest.fixture
 def fake_agy(tmp_path: Path) -> Path:
-    """Create an executable shell stub that echoes a plain-text reply."""
-    script = tmp_path / "agy"
-    script.write_text(
-        textwrap.dedent(
-            """\
-            #!/bin/sh
-            cat > /dev/null
-            echo 'fake reply'
-            """
-        )
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return script
+    """An agy stand-in that echoes a plain-text reply."""
+    return make_stub(tmp_path, "agy", "print('fake reply')\n")
 
 
 async def test_run_agy_returns_stdout_text(fake_agy: Path, tmp_path: Path) -> None:
@@ -42,9 +59,11 @@ async def test_run_agy_returns_stdout_text(fake_agy: Path, tmp_path: Path) -> No
 
 
 async def test_run_agy_surfaces_nonzero_exit(tmp_path: Path) -> None:
-    script = tmp_path / "agy-fail"
-    script.write_text("#!/bin/sh\necho boom 1>&2\nexit 1\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    script = make_stub(
+        tmp_path,
+        "agy-fail",
+        "import sys\nprint('boom', file=sys.stderr)\nsys.exit(1)\n",
+    )
     result = await run_agy(
         prompt="x",
         chat_dir=str(tmp_path),
@@ -60,18 +79,14 @@ async def test_run_agy_surfaces_nonzero_exit(tmp_path: Path) -> None:
 
 async def test_run_agy_builds_argv(tmp_path: Path) -> None:
     captured = tmp_path / "argv.txt"
-    script = tmp_path / "agy-record"
-    script.write_text(
-        textwrap.dedent(
-            f"""\
-            #!/bin/sh
-            cat > /dev/null
-            printf '%s\\n' "$@" > "{captured}"
-            echo ok
-            """
-        )
+    script = make_stub(
+        tmp_path,
+        "agy-record",
+        "import sys\n"
+        "with open(r'" + str(captured) + "', 'w', encoding='utf-8') as f:\n"
+        "    f.write('\\n'.join(sys.argv[1:]))\n"
+        "print('ok')\n",
     )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -98,18 +113,14 @@ async def test_run_agy_builds_argv(tmp_path: Path) -> None:
 
 async def test_run_agy_uses_new_project_for_fresh_session(tmp_path: Path) -> None:
     captured = tmp_path / "argv.txt"
-    script = tmp_path / "agy-record"
-    script.write_text(
-        textwrap.dedent(
-            f"""\
-            #!/bin/sh
-            cat > /dev/null
-            printf '%s\\n' "$@" > "{captured}"
-            echo ok
-            """
-        )
+    script = make_stub(
+        tmp_path,
+        "agy-record",
+        "import sys\n"
+        "with open(r'" + str(captured) + "', 'w', encoding='utf-8') as f:\n"
+        "    f.write('\\n'.join(sys.argv[1:]))\n"
+        "print('ok')\n",
     )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     workdir = tmp_path / "work"
     workdir.mkdir()
@@ -127,9 +138,7 @@ async def test_run_agy_uses_new_project_for_fresh_session(tmp_path: Path) -> Non
 
 
 async def test_run_agy_returns_timeout_result(tmp_path: Path) -> None:
-    script = tmp_path / "agy-hang"
-    script.write_text("#!/bin/sh\ncat > /dev/null\nsleep 5\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    script = make_stub(tmp_path, "agy-hang", "import time\ntime.sleep(5)\n")
 
     result = await run_agy(
         prompt="x",
