@@ -1,0 +1,34 @@
+"""Platform abstraction seam.
+
+All OS-specific behavior lives in exactly one of two sibling backends:
+
+    _posix.py    Linux/macOS
+    _windows.py  Windows
+
+Neither backend imports the other, and nothing outside this package
+branches on the platform. `grep -rn "sys.platform" src/` should return
+hits only inside this package.
+
+Both backends must import cleanly on both platforms — the contract test
+in tests/test_platform_compat.py loads both regardless of host OS, and
+that is what keeps them from drifting apart while each is maintained
+separately.
+"""
+from __future__ import annotations
+
+import sys
+
+if sys.platform == "win32":
+    from . import _windows as _backend
+else:
+    from . import _posix as _backend
+
+spawn_kwargs = _backend.spawn_kwargs
+kill_process_tree = _backend.kill_process_tree
+reap_children = _backend.reap_children
+
+__all__ = [
+    "spawn_kwargs",
+    "kill_process_tree",
+    "reap_children",
+]

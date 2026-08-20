@@ -1,0 +1,62 @@
+"""Contract tests for src.platform_compat.
+
+The two backends must stay in lockstep. A function added to _posix.py
+turns this file red until _windows.py matches, which is what stops
+concurrent Linux work from silently regressing Windows.
+
+Both backends must import on BOTH platforms, so neither may touch
+platform-only APIs at module scope.
+"""
+from __future__ import annotations
+
+import importlib
+import inspect
+
+import pytest
+
+PUBLIC_API = [
+    "spawn_kwargs",
+    "kill_process_tree",
+    "reap_children",
+]
+
+
+def _backend(name: str):
+    return importlib.import_module(f"src.platform_compat.{name}")
+
+
+def test_both_backends_import_on_this_platform() -> None:
+    """Neither backend may use platform-only APIs at module scope."""
+    assert _backend("_posix") is not None
+    assert _backend("_windows") is not None
+
+
+@pytest.mark.parametrize("fname", PUBLIC_API)
+def test_backends_expose_identical_signatures(fname: str) -> None:
+    posix_fn = getattr(_backend("_posix"), fname)
+    win_fn = getattr(_backend("_windows"), fname)
+    assert inspect.signature(posix_fn) == inspect.signature(win_fn), (
+        f"{fname} signature drifted between backends"
+    )
+    assert inspect.iscoroutinefunction(posix_fn) == inspect.iscoroutinefunction(win_fn), (
+        f"{fname} async-ness drifted between backends"
+    )
+
+
+@pytest.mark.parametrize("fname", PUBLIC_API)
+def test_facade_reexports_public_api(fname: str) -> None:
+    import src.platform_compat as compat
+
+    assert hasattr(compat, fname), f"facade does not re-export {fname}"
+
+
+def test_spawn_kwargs_is_a_dict() -> None:
+    import src.platform_compat as compat
+
+    assert isinstance(compat.spawn_kwargs(), dict)
+
+
+def test_reap_children_is_safe_to_call() -> None:
+    import src.platform_compat as compat
+
+    compat.reap_children()  # must never raise
