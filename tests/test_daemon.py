@@ -361,7 +361,9 @@ async def test_run_group_message_scoping(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def test_do_turn_sends_output_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    chart_path = tmp_path / "chart.png"
+    chat_dir = tmp_path / "chats" / "10"
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    chart_path = chat_dir / "chart.png"
     chart_path.write_bytes(b"png data")
 
     async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
@@ -395,9 +397,11 @@ async def test_do_turn_sends_output_file(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    f1 = tmp_path / "first.png"
+    chat_dir = tmp_path / "chats" / "10"
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    f1 = chat_dir / "first.png"
     f1.write_bytes(b"1")
-    f2 = tmp_path / "second.png"
+    f2 = chat_dir / "second.png"
     f2.write_bytes(b"2")
 
     async def multi_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
@@ -428,8 +432,11 @@ async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytes
 
 
 async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    chart_path = tmp_path / "chart.png"
+    chat_dir = tmp_path / "chats" / "10"
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    chart_path = chat_dir / "chart.png"
     chart_path.write_bytes(b"png data")
+
 
     async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
@@ -458,4 +465,82 @@ async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, mo
     # File sending failed, but text message should still be delivered
     assert len(tg.sent_messages) == 1
     assert "chart" in tg.sent_messages[0][1].lower()
+
+
+async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _QUEUE, _process_text, InboundMessage
+    from src.state import State
+
+    _QUEUE.active = False
+    _QUEUE.pending.clear()
+    _QUEUE.owner_chat_id = 999999  # Ensure user 42 is treated as normal user subject to queue
+
+    calls = []
+
+    async def fail_turn(*args: Any, **kwargs: Any) -> None:
+        calls.append("called")
+        raise RuntimeError("simulated crash inside _do_turn")
+
+    monkeypatch.setattr("src.daemon._do_turn", fail_turn)
+
+    tg = _FakeTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
+    state = State()
+    state_path = tmp_path / "state.json"
+    chats_root = tmp_path / "chats"
+    cfg = _cfg()
+    info = DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0")
+
+    msg1 = InboundMessage(update_id=1, chat_id=10, user_id=42, message_id=1, text="msg1")
+    
+    # Process msg1 which will fail in _do_turn
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        await _process_text(msg1, tg, state, state_path, chats_root, cfg, "/bin/true", info)
+
+    # Queue must not be left active / locked
+    assert _QUEUE.active is False
+    assert len(_QUEUE.pending) == 0
+
+    # Next message must be able to submit and execute normally
+    async def succeed_turn(*args: Any, **kwargs: Any) -> None:
+        calls.append("succeeded")
+
+    monkeypatch.setattr("src.daemon._do_turn", succeed_turn)
+    msg2 = InboundMessage(update_id=2, chat_id=10, user_id=42, message_id=2, text="msg2")
+    await _process_text(msg2, tg, state, state_path, chats_root, cfg, "/bin/true", info)
+
+    assert _QUEUE.active is False
+    assert "succeeded" in calls
+
+
+async def test_background_task_tracked_and_cancelled_on_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _background_tasks
+
+    async def long_turn(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        await asyncio.sleep(5)
+        return "done", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", long_turn)
+
+    tg = _FakeTelegram(
+        updates_to_serve=[[_msg("long task", update_id=701)]],
+        sent_messages=[],
+        chat_actions=[],
+    )
+    stop = asyncio.Event()
+    # Trigger stop shortly after task starts
+    asyncio.get_running_loop().call_later(0.05, stop.set)
+
+    await run(
+        cfg=_cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+    )
+
+    # All background tasks should have been cancelled and cleaned up
+    assert len(_background_tasks) == 0
+
 

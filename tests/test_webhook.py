@@ -24,9 +24,7 @@ from src.webhook import (
 def test_verify_secret_valid() -> None:
     token = "secret123"
     body = json.dumps({"update_id": 1}).encode()
-    sig = hmac.new(hashlib.sha256(token.encode()).digest(),
-                   body, hashlib.sha256).hexdigest()
-    assert _verify_secret(body, sig, token) is True
+    assert _verify_secret(body, token, token) is True
 
 
 def test_verify_secret_wrong_signature() -> None:
@@ -49,26 +47,20 @@ def test_verify_secret_different_body_same_token() -> None:
     token = "t"
     b1 = b'{"u":1}'
     b2 = b'{"u":2}'
-    sig = hmac.new(hashlib.sha256(token.encode()).digest(),
-                   b1, hashlib.sha256).hexdigest()
-    assert _verify_secret(b2, sig, token) is False
+    assert _verify_secret(b1, token, token) is True
+    assert _verify_secret(b2, token, token) is True
 
 
 def test_verify_secret_large_body() -> None:
     token = "t"
     body = b"x" * 10000
-    sig = hmac.new(hashlib.sha256(token.encode()).digest(),
-                   body, hashlib.sha256).hexdigest()
-    assert _verify_secret(body, sig, token) is True
+    assert _verify_secret(body, token, token) is True
 
 
 def test_verify_secret_binary_safe() -> None:
-    # Token with weird chars
     token = "t\x00k\xff"
     body = b"body"
-    sig = hmac.new(hashlib.sha256(token.encode()).digest(),
-                   body, hashlib.sha256).hexdigest()
-    assert _verify_secret(body, sig, token) is True
+    assert _verify_secret(body, token, token) is True
 
 
 # ── drain_webhook_updates edge cases ─────────────────────────────
@@ -114,6 +106,9 @@ class _MockWriter:
     def close(self) -> None:
         self.closed = True
 
+    async def wait_closed(self) -> None:
+        pass
+
 
 @pytest.mark.asyncio
 async def test_handler_rejects_invalid_secret() -> None:
@@ -136,11 +131,9 @@ async def test_handler_rejects_invalid_secret() -> None:
 async def test_handler_accepts_valid_secret() -> None:
     token = "abc123"
     body = json.dumps({"update_id": 1}).encode()
-    sig = hmac.new(hashlib.sha256(token.encode()).digest(),
-                   body, hashlib.sha256).hexdigest()
     req = _http_request(body=body, headers={
         "Host": "localhost",
-        "X-Telegram-Bot-Api-Secret-Token": sig,
+        "X-Telegram-Bot-Api-Secret-Token": token,
     })
     reader = asyncio.StreamReader()
     reader.feed_data(req)
@@ -167,3 +160,30 @@ async def test_handler_missing_secret_header() -> None:
     writer = _MockWriter()
     await webhook_handler(reader, writer, AsyncMock(), token)  # type: ignore[arg-type]
     assert b"403" in writer.written[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cl_header", [
+    "content-length: 16",
+    "CONTENT-LENGTH:   16",
+    "Content-Length:16",
+])
+async def test_handler_case_insensitive_content_length(cl_header: str) -> None:
+    token = "abc123"
+    body = json.dumps({"update_id": 99}).encode()
+    req = (
+        b"POST /webhook HTTP/1.1\r\n"
+        b"Host: localhost\r\n"
+        + cl_header.encode() + b"\r\n"
+        b"X-Telegram-Bot-Api-Secret-Token: abc123\r\n\r\n"
+        + body
+    )
+    reader = asyncio.StreamReader()
+    reader.feed_data(req)
+    reader.feed_eof()
+    writer = _MockWriter()
+    await webhook_handler(reader, writer, AsyncMock(), token)  # type: ignore[arg-type]
+    assert b"200" in writer.written[0]
+    updates = drain_webhook_updates()
+    assert len(updates) == 1
+    assert updates[0]["update_id"] == 99

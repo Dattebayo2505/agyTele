@@ -35,6 +35,7 @@ DEFAULT_AGY_BIN = "agy"
 LONG_POLL_TIMEOUT = 30
 AGY_TIMEOUT_S = 900.0
 _QUEUE = TurnQueue()
+_background_tasks: set[asyncio.Task[Any]] = set()
 
 
 class _TelegramLike(Protocol):
@@ -135,7 +136,7 @@ def _format_timeout_reply() -> str:
 
 async def _do_turn(
     msg: InboundMessage, tg: _TelegramLike, cs: ChatState,
-    cfg: Config, agy_path: str,
+    cfg: Config, agy_path: str, state: State | None = None,
 ) -> None:
     prompt = await build_media_prompt(msg, tg, cs, cfg)
     if prompt is None:
@@ -166,7 +167,7 @@ async def _do_turn(
         reply = text or t("empty_reply")
     # Post-turn maintenance: update OKF memory layer, clean inbox
     try:
-        attach_memory(cs.chat_dir, None, bridge_version="0.2.0")
+        attach_memory(cs.chat_dir, state, bridge_version="0.2.0")
         clean_inbox(cs.chat_dir)
     except Exception:
         pass
@@ -244,8 +245,10 @@ async def _process_text(
         await tg.send_message(msg.chat_id, status, message_thread_id=msg.message_thread_id)
         return
 
-    await _do_turn(msg, tg, cs, cfg, agy_path)
-    _QUEUE.complete()
+    try:
+        await _do_turn(msg, tg, cs, cfg, agy_path, state=state)
+    finally:
+        _QUEUE.complete()
 
     while True:
         next_item = _QUEUE.next()
@@ -253,9 +256,16 @@ async def _process_text(
             break
         nxt_msg, nxt_fut = next_item
         nxt_cs = _ensure_chat_state(state, nxt_msg.chat_id, chats_root)
-        await _do_turn(nxt_msg, tg, nxt_cs, cfg, agy_path)
-        _QUEUE.complete()
-        nxt_fut.set_result(None)
+        try:
+            await _do_turn(nxt_msg, tg, nxt_cs, cfg, agy_path, state=state)
+            if not nxt_fut.done():
+                nxt_fut.set_result(None)
+        except Exception as err:
+            LOG.error("Failed turn for queued message chat=%s: %s", nxt_msg.chat_id, err)
+            if not nxt_fut.done():
+                nxt_fut.set_exception(err)
+        finally:
+            _QUEUE.complete()
 
     save_state(state_path, state)
 
@@ -338,7 +348,7 @@ async def run(
     chats_root.mkdir(parents=True, exist_ok=True)
     state = load_state(state_path, chats_root)
     tick = 0
-    async with tg:
+    try:
         while not stop_event.is_set():
             tick += 1
             # Health gate: check memory every ~30 loop iterations (~30s at idle,
@@ -385,10 +395,12 @@ async def run(
                             except Exception:
                                 pass
                     
-                    asyncio.create_task(safe_process_text(
+                    task = asyncio.create_task(safe_process_text(
                         msg, tg, state, state_path, chats_root,
                         cfg, agy_path, info,
                     ))
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
                     continue
 
                 cq = parse_callback_for_daemon(upd)
@@ -404,14 +416,21 @@ async def run(
                             except Exception:
                                 pass
                     
-                    asyncio.create_task(safe_process_callback(
+                    task = asyncio.create_task(safe_process_callback(
                         cq, tg, state, state_path, chats_root, cfg, info,
                     ))
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
                     continue
 
             if not updates:
                 await asyncio.sleep(0)
             save_state(state_path, state)
+    finally:
+        if _background_tasks:
+            for t_bg in list(_background_tasks):
+                t_bg.cancel()
+            await asyncio.gather(*_background_tasks, return_exceptions=True)
 
 
 # Aliases to avoid name collisions in the loop above
@@ -488,42 +507,45 @@ def main() -> None:
 
         tg = TelegramClient(cfg.telegram.bot_token)
         try:
-            bot_username = await _detect_bot_username(cfg)
-            info = DaemonInfo(
-                bot_username=bot_username,
-                started_at=time.time(),
-                agy_version=_detect_agy_version(agy_path),
-            )
-            LOG.info(
-                "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s",
-                info.bot_username, info.agy_version, chats_root,
-                cfg.agy.mode, cfg.agy.model or "(default)",
-            )
+            async with tg:
+                bot_username = await _detect_bot_username(cfg)
+                info = DaemonInfo(
+                    bot_username=bot_username,
+                    started_at=time.time(),
+                    agy_version=_detect_agy_version(agy_path),
+                )
+                LOG.info(
+                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s",
+                    info.bot_username, info.agy_version, chats_root,
+                    cfg.agy.mode, cfg.agy.model or "(default)",
+                )
 
-            if wh_url:
-                # Random per-process secret, independent of the bot token.
-                # Re-registered with Telegram via setWebhook on every
-                # start, so no persistence is needed.
-                wh_secret = secrets.token_hex(32)
-                wh_res = await tg.set_webhook(wh_url, wh_secret)
-                LOG.info("webhook setup: %s", wh_res.get("description") if wh_res.get("ok") else wh_res)
-                wh_task = asyncio.create_task(start_webhook_server(wh_port, tg, wh_secret))
+                if wh_url:
+                    # Random per-process secret, independent of the bot token.
+                    # Re-registered with Telegram via setWebhook on every
+                    # start, so no persistence is needed.
+                    wh_secret = secrets.token_hex(32)
+                    wh_res = await tg.set_webhook(wh_url, wh_secret)
+                    LOG.info("webhook setup: %s", wh_res.get("description") if wh_res.get("ok") else wh_res)
+                    wh_task = asyncio.create_task(start_webhook_server(wh_port, tg, wh_secret))
 
-            await run(
-                cfg=cfg, state_path=state_path, chats_root=chats_root,
-                tg=tg, agy_path=agy_path, info=info, stop_event=stop,
-            )
-        finally:
-            if wh_task is not None:
-                wh_task.cancel()
                 try:
-                    await wh_task
-                except Exception:
-                    pass
-            try:
-                await tg.delete_webhook()
-            except Exception:
-                pass
+                    await run(
+                        cfg=cfg, state_path=state_path, chats_root=chats_root,
+                        tg=tg, agy_path=agy_path, info=info, stop_event=stop,
+                    )
+                finally:
+                    if wh_task is not None:
+                        wh_task.cancel()
+                        try:
+                            await wh_task
+                        except Exception:
+                            pass
+                    try:
+                        await tg.delete_webhook()
+                    except Exception:
+                        pass
+        finally:
             health_srv.close()
             await health_srv.wait_closed()
 

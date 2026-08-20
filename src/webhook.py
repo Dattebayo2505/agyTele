@@ -19,10 +19,7 @@ WEBHOOK_PATH = "/webhook"
 def _verify_secret(body: bytes, header: str, token: str) -> bool:
     if not header or not token:
         return False
-    expected = hmac.new(
-        hashlib.sha256(token.encode()).digest(),
-        body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header)
+    return hmac.compare_digest(header.encode("utf-8"), token.encode("utf-8"))
 
 
 async def webhook_handler(
@@ -40,28 +37,37 @@ async def webhook_handler(
             if b"\r\n\r\n" in raw:
                 headers_end = raw.index(b"\r\n\r\n") + 4
                 body_start = headers_end
-                if b"Content-Length:" in raw:
-                    cl_pos = raw.index(b"Content-Length:") + 16
-                    cl_end = raw.index(b"\r\n", cl_pos)
-                    content_length = int(raw[cl_pos:cl_end])
-                    while len(raw) - body_start < content_length:
-                        more = await asyncio.wait_for(reader.read(4096), timeout=5)
-                        if not more:
-                            break
-                        raw += more
+                headers_text = raw[:raw.index(b"\r\n\r\n")].decode(errors="replace")
+                content_length = 0
+                for line in headers_text.split("\r\n"):
+                    if line.lower().startswith("content-length:"):
+                        try:
+                            content_length = int(line.split(":", 1)[1].strip())
+                        except ValueError:
+                            content_length = 0
+                        break
+                while len(raw) - body_start < content_length:
+                    more = await asyncio.wait_for(reader.read(4096), timeout=5)
+                    if not more:
+                        break
+                    raw += more
                 break
 
-        body = raw[raw.index(b"\r\n\r\n") + 4:]
+        if b"\r\n\r\n" not in raw:
+            writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
+        headers_part, body = raw.split(b"\r\n\r\n", 1)
 
         secret_header = ""
-        for line in raw[:raw.index(b"\r\n\r\n")].decode(errors="replace").split("\r\n"):
+        for line in headers_part.decode(errors="replace").split("\r\n"):
             if line.lower().startswith("x-telegram-bot-api-secret-token:"):
                 secret_header = line.split(":", 1)[1].strip()
 
         if not _verify_secret(body, secret_header, token):
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         update = json.loads(body)
@@ -69,13 +75,18 @@ async def webhook_handler(
 
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
         await writer.drain()
-        writer.close()
     except Exception as e:
         LOG.debug("webhook handler error: %s", e)
         try:
             writer.write(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
+        except Exception:
+            pass
+    finally:
+        try:
             writer.close()
+            if hasattr(writer, "wait_closed"):
+                await writer.wait_closed()
         except Exception:
             pass
 
