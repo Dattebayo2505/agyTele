@@ -1,6 +1,8 @@
 """Tests for src.state — atomic JSON state file."""
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 from src.state import ChatState, State, load_state, save_state
@@ -62,11 +64,15 @@ def test_load_state_drops_malformed_chat_dirs(tmp_path: Path) -> None:
     """A tampered state.json with chat_dir outside chats_root should be dropped."""
     p = tmp_path / "state.json"
     p.write_text(
-        '{"last_update_id": 5, "chats": {'
-        '"123": {"chat_dir": "/tmp/evil", "has_session": false},'
-        '"456": {"chat_dir": "not-absolute", "has_session": false},'
-        '"789": {"chat_dir": "' + str(tmp_path / "chats" / "789") + '", "has_session": true}'
-        '}}'
+        json.dumps({
+            "last_update_id": 5,
+            "chats": {
+                "123": {"chat_dir": str(Path("/tmp/evil")), "has_session": False},
+                "456": {"chat_dir": "not-absolute", "has_session": False},
+                "789": {"chat_dir": str(tmp_path / "chats" / "789"), "has_session": True},
+            },
+        }),
+        encoding="utf-8",
     )
     state = load_state(p, tmp_path / "chats")
     assert state.last_update_id == 5
@@ -74,13 +80,17 @@ def test_load_state_drops_malformed_chat_dirs(tmp_path: Path) -> None:
 
 
 def test_load_state_drops_invalid_model_or_mode(tmp_path: Path) -> None:
-    chat_dir = str(tmp_path / "chats" / "123")
-    (tmp_path / "chats" / "123").mkdir(parents=True)
+    chat_dir = tmp_path / "chats" / "123"
+    chat_dir.mkdir(parents=True)
     p = tmp_path / "state.json"
     p.write_text(
-        '{"last_update_id": 1, "chats": {'
-        '"123": {"chat_dir": "' + chat_dir + '", "model": "--evil", "mode": "bad"}'
-        '}}'
+        json.dumps({
+            "last_update_id": 1,
+            "chats": {
+                "123": {"chat_dir": str(chat_dir), "model": "--evil", "mode": "bad"},
+            },
+        }),
+        encoding="utf-8",
     )
     state = load_state(p, tmp_path / "chats")
     assert state.chats[123].model == ""
@@ -88,13 +98,64 @@ def test_load_state_drops_invalid_model_or_mode(tmp_path: Path) -> None:
 
 
 def test_load_state_keeps_photo_enabled(tmp_path: Path) -> None:
-    chat_dir = str(tmp_path / "chats" / "123")
-    (tmp_path / "chats" / "123").mkdir(parents=True)
+    chat_dir = tmp_path / "chats" / "123"
+    chat_dir.mkdir(parents=True)
     p = tmp_path / "state.json"
     p.write_text(
-        '{"last_update_id": 1, "chats": {'
-        '"123": {"chat_dir": "' + chat_dir + '", "photo_enabled": false}'
-        '}}'
+        json.dumps({
+            "last_update_id": 1,
+            "chats": {
+                "123": {"chat_dir": str(chat_dir), "photo_enabled": False},
+            },
+        }),
+        encoding="utf-8",
     )
     state = load_state(p, tmp_path / "chats")
     assert state.chats[123].photo_enabled is False
+
+
+def test_load_state_accepts_case_and_separator_variants(tmp_path: Path) -> None:
+    """A chats_root spelled with different case must not drop valid chats.
+
+    On Windows the same directory can be written C:\\Users\\... or
+    c:\\users\\..., and a naive relative_to comparison rejects the second.
+    """
+    chats_root = tmp_path / "chats"
+    (chats_root / "123").mkdir(parents=True)
+    variant = (
+        str(chats_root / "123").upper()
+        if os.name == "nt"
+        else str(chats_root / "123")
+    )
+    p = tmp_path / "state.json"
+    p.write_text(
+        json.dumps({
+            "last_update_id": 1,
+            "chats": {"123": {"chat_dir": variant, "has_session": True}},
+        }),
+        encoding="utf-8",
+    )
+    state = load_state(p, chats_root)
+    assert state.chats.keys() == {123}
+
+
+def test_save_state_retries_when_replace_is_blocked(tmp_path: Path, monkeypatch) -> None:
+    """Windows AV/indexer can hold state.json briefly; one lock must not
+    lose the write. Reproduced ~50% of runs in test_daemon.py before the
+    retry existed, so this is a production bug, not a test artifact."""
+    p = tmp_path / "state.json"
+    save_state(p, State(last_update_id=1, chats={}))
+
+    calls = {"n": 0}
+    real_replace = os.replace
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError("locked")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    save_state(p, State(last_update_id=7, chats={}))
+    assert calls["n"] >= 2
+    assert load_state(p, tmp_path / "chats").last_update_id == 7

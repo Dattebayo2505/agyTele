@@ -42,7 +42,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"config not found at {path}")
 
     try:
-        raw: dict[str, Any] = json.loads(path.read_text())
+        raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"invalid JSON in {path}: {exc}") from exc
 
@@ -53,7 +53,7 @@ def load_config(path: Path) -> Config:
     if cred_dir:
         token_file = Path(cred_dir) / "tg_bot_token"
         if token_file.exists():
-            bot_token = token_file.read_text().strip()
+            bot_token = token_file.read_text(encoding="utf-8").strip()
             
     if not bot_token:
         bot_token = os.environ.get("AGY_TELEGRAM_BOT_TOKEN") or ""

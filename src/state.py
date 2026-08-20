@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -78,7 +79,13 @@ def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
         return None
     p = Path(chat_dir)
     try:
-        p.resolve().relative_to(chats_root.resolve())
+        # normcase folds case and separators so the same directory spelled
+        # two ways (C:\Users vs c:\users on Windows) still compares equal.
+        # resolve() canonicalizes case only for paths that exist on disk,
+        # so this matters for entries whose directory has been removed.
+        resolved = os.path.normcase(str(p.resolve()))
+        root = os.path.normcase(str(chats_root.resolve()))
+        Path(resolved).relative_to(Path(root))
     except (ValueError, OSError):
         return None
     if not _CHAT_DIR_RE.match(p.name):
@@ -111,7 +118,7 @@ def load_state(path: Path, chats_root: Path) -> State:
     if not path.exists():
         return State()
     try:
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return State()
     chats_raw = raw.get("chats") or {}
@@ -139,5 +146,17 @@ def save_state(path: Path, state: State) -> None:
         "last_update_id": state.last_update_id,
         "chats": {str(k): asdict(v) for k, v in state.chats.items()},
     }
-    tmp.write_text(json.dumps(payload, indent=2))
-    os.replace(tmp, path)
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    # os.replace is atomic, but on Windows an AV scanner or the search
+    # indexer can hold the destination open for a few milliseconds, which
+    # surfaces as PermissionError/WinError 5. This runs on every turn, so
+    # a transient lock must not lose the write.
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as err:
+            last_err = err
+            time.sleep(0.05 * (attempt + 1))
+    raise last_err

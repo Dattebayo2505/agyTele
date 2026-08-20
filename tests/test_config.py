@@ -111,3 +111,15 @@ def test_load_config_systemd_credential_override(tmp_path: Path, sample_config_d
     p.write_text(json.dumps(sample_config_dict))
     cfg = load_config(p)
     assert cfg.telegram.bot_token == "systemd-cred-token"
+
+def test_load_config_reads_non_ascii_as_utf8(tmp_path, sample_config_dict) -> None:
+    """A locale-default read (cp1252 on Windows) mangles or rejects this."""
+    import json
+
+    from src.config import load_config
+
+    sample_config_dict["agy"]["default_workdir"] = "C:/Проекты/мост"
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict, ensure_ascii=False), encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.agy.default_workdir == "C:/Проекты/мост"
