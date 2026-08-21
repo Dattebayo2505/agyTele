@@ -53,6 +53,7 @@ if (-not (Test-Path $AuthDir)) {
 Write-Host "==> Registering scheduled task -> $TaskName"
 $xml = (Get-Content $TaskXml -Raw) `
     -replace '__USER__', "$env:USERDOMAIN\$env:USERNAME" `
+    -replace '__DATE__', (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss') `
     -replace '__WORKDIR__', [System.Security.SecurityElement]::Escape($PluginDir) `
     -replace '__VENV_PYTHON__', [System.Security.SecurityElement]::Escape($VenvPython)
 
