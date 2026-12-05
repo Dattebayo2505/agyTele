@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 from src.commands import (
     _dir_hash,
     _get_project_conversations_from_db,
@@ -95,14 +97,14 @@ async def test_unknown_returns_none() -> None:
 
 async def test_callback_nav_settings() -> None:
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="nav:settings")
-    reply = handle_callback(cq, _state(), _cfg())
+    reply = await handle_callback(cq, _state(), _cfg())
     assert reply.keyboard is not None
 
 
 async def test_callback_model_choice() -> None:
     cs = _state()
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="m:gemini-3.6-flash-high")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert cs.model == "gemini-3.6-flash-high"
     assert "gemini-3.6-flash-high" in reply.toast
 
@@ -111,7 +113,7 @@ async def test_callback_reset() -> None:
     cs = _state()
     cs.has_session = True
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="R")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert cs.has_session is False
     assert "reset" in reply.toast.lower()
 
@@ -119,7 +121,7 @@ async def test_callback_reset() -> None:
 async def test_callback_mode_choice() -> None:
     cs = _state()
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="M:plan")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert cs.mode == "plan"
     assert "plan" in reply.toast.lower()
 
@@ -156,6 +158,13 @@ async def test_private_chat_command_scoping() -> None:
     # 3. Command targeting my_bot in DM succeeds
     reply_mybot = await handle_text_command(dm_msg_mybot, _state(), _cfg(), bot_username="@my_bot")
     assert reply_mybot is not None
+
+
+@pytest.fixture
+def dirs_exist(monkeypatch):
+    """Fixture DB paths are Windows-style (E:/Projects/...); pretend they exist on any OS."""
+    import src.commands
+    monkeypatch.setattr(src.commands, "_is_existing_dir", lambda p: bool(p))
 
 
 def _init_test_db(db_path: str) -> None:
@@ -265,19 +274,19 @@ def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
     assert reply.keyboard[-1][0]["callback_data"] == "nav:projects"
 
 
-def test_handle_callback_nav_projects(tmp_path, monkeypatch) -> None:
+async def test_handle_callback_nav_projects(tmp_path, monkeypatch) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
 
     cs = _state()
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="nav:projects")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert reply.keyboard is not None
     assert any("📁 LinkedTrack" in row[0]["text"] for row in reply.keyboard[:-1])
 
 
-def test_handle_callback_proj_picker(tmp_path, monkeypatch) -> None:
+async def test_handle_callback_proj_picker(tmp_path, monkeypatch) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
@@ -285,12 +294,12 @@ def test_handle_callback_proj_picker(tmp_path, monkeypatch) -> None:
     cs = _state()
     dir_h = _dir_hash("E:/Projects/LinkedTrack")
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"proj:{dir_h}")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert reply.keyboard is not None
     assert reply.keyboard[0][0]["callback_data"] == f"newchat:{dir_h}"
 
 
-def test_handle_callback_new_chat(tmp_path, monkeypatch) -> None:
+async def test_handle_callback_new_chat(tmp_path, monkeypatch, dirs_exist) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
@@ -300,14 +309,14 @@ def test_handle_callback_new_chat(tmp_path, monkeypatch) -> None:
     cs.has_session = True
     dir_h = _dir_hash("E:/Projects/LinkedTrack")
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"newchat:{dir_h}")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert cs.conversation_id == ""
     assert cs.has_session is False
     assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
     assert "LinkedTrack" in reply.toast
 
 
-def test_handle_callback_select_conversation(tmp_path, monkeypatch) -> None:
+async def test_handle_callback_select_conversation(tmp_path, monkeypatch, dirs_exist) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
@@ -316,14 +325,14 @@ def test_handle_callback_select_conversation(tmp_path, monkeypatch) -> None:
     cs.conversation_id = ""
     cs.has_session = False
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="P:cid-1")
-    reply = handle_callback(cq, cs, _cfg())
+    reply = await handle_callback(cq, cs, _cfg())
     assert cs.conversation_id == "cid-1"
     assert cs.has_session is True
     assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
     assert "selected" in reply.toast.lower() or "выбран" in reply.toast.lower()
 
 
-async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch) -> None:
+async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch, dirs_exist) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
@@ -347,14 +356,14 @@ async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch) ->
 
     # 2. Click Projects button (nav:projects)
     cq_proj = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=projects_btn["callback_data"])
-    picker_reply = handle_callback(cq_proj, cs, cfg)
+    picker_reply = await handle_callback(cq_proj, cs, cfg)
     assert picker_reply.keyboard is not None
     linked_track_btn = next(btn for row in picker_reply.keyboard for btn in row if "LinkedTrack" in btn["text"])
     assert linked_track_btn["callback_data"].startswith("proj:")
 
     # 3. Click LinkedTrack project button (proj:<hash>)
     cq_lt = CallbackQuery(update_id=2, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=linked_track_btn["callback_data"])
-    chats_reply = handle_callback(cq_lt, cs, cfg)
+    chats_reply = await handle_callback(cq_lt, cs, cfg)
     assert chats_reply.keyboard is not None
     assert chats_reply.keyboard[0][0]["text"] == "➕ New chat"
     assert chats_reply.keyboard[0][0]["callback_data"].startswith("newchat:")
@@ -362,7 +371,7 @@ async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch) ->
 
     # 4. Click New Chat button (newchat:<hash>)
     cq_newchat = CallbackQuery(update_id=3, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=chats_reply.keyboard[0][0]["callback_data"])
-    newchat_reply = handle_callback(cq_newchat, cs, cfg)
+    newchat_reply = await handle_callback(cq_newchat, cs, cfg)
     assert cs.conversation_id == ""
     assert cs.has_session is False
     assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
@@ -443,7 +452,7 @@ async def test_files_command_uses_chat_dir(tmp_path) -> None:
     assert "report.pdf" in reply.text
 
 
-def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
+async def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
     import src.commands
 
     long_model_id = "gemini-ultra-extended-preview-specialized-reasoning-benchmark-edition-v2-test"
@@ -463,7 +472,7 @@ def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
     cs = _state()
     cfg = _cfg()
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=cb_data)
-    reply = handle_callback(cq, cs, cfg)
+    reply = await handle_callback(cq, cs, cfg)
     assert cs.model == long_model_id
     assert "toast" in dir(reply)
 
@@ -471,3 +480,484 @@ def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
 
 
 
+
+
+# ── agy 1.5.25 schema, validation & new commands (BUG-CMD-01/02, RUN-01, TURN-02) ──
+
+def _cq(data: str, chat_id: int = 42) -> CallbackQuery:
+    return CallbackQuery(update_id=1, callback_query_id="q", chat_id=chat_id, user_id=42, message_id=1, data=data)
+
+
+def _use_db(monkeypatch, db_file) -> None:
+    monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
+
+
+def _init_live_schema_db(db_path: str, ws: str) -> None:
+    """The agy 1.5.25 21-column table, with subagent and killed rows mixed in."""
+    cols = (
+        "conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER, "
+        "last_modified_time datetime, workspace_uris TEXT, status TEXT, source TEXT, project_id TEXT, "
+        "agent_name TEXT, parent_conversation_id TEXT, nesting_depth INTEGER, battle_id TEXT, "
+        "winning_conversation_id TEXT, not_fully_idle numeric, killed numeric, "
+        "last_user_input_time datetime, last_user_input_step_index INTEGER, app_data_dir TEXT, "
+        "raw_summary BLOB, group_id TEXT"
+    )
+    uris = json.dumps([ws])
+    rows = [
+        # (cid, title, preview, mod, parent, depth, killed)
+        ("top-1", "Top 1", "p1", "2026-12-05 10:00:00+00:00", "", 0, 0),
+        ("child-1", "Child", "c", "2026-12-05 12:00:00+00:00", "top-1", 1, 0),
+        ("child-2", "Child2", "c", "2026-12-05 12:30:00+00:00", None, 2, 0),
+        ("killed-1", "Killed", "k", "2026-12-05 13:00:00+00:00", "", 0, 1),
+        ("top-2", "Top 2", "p2", "2026-12-05 11:00:00+00:00", None, None, None),
+    ]
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(f"CREATE TABLE conversation_summaries ({cols})")
+        for cid, title, preview, mod, parent, depth, killed in rows:
+            conn.execute(
+                "INSERT INTO conversation_summaries (conversation_id, title, preview, last_modified_time, "
+                "workspace_uris, parent_conversation_id, nesting_depth, killed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, title, preview, mod, uris, parent, depth, killed),
+            )
+    conn.close()
+
+
+def test_live_schema_filters_subagents_and_killed(tmp_path) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    ws_dir = tmp_path / "proj"
+    ws_dir.mkdir()
+    _init_live_schema_db(str(db_file), ws_dir.as_uri())
+    chats = _get_project_conversations_from_db(str(ws_dir), str(db_file), limit=5)
+    assert [c["conversation_id"] for c in chats] == ["top-2", "top-1"]
+    projects = _get_recent_projects_from_db(str(db_file))
+    assert len(projects) == 1
+    # Newest *top-level* row wins, not the newer killed/child rows.
+    assert projects[0]["last_modified_time"].startswith("2026-12-05 11:00")
+
+
+def test_numeric_last_modified_time_does_not_abort(tmp_path) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, preview TEXT, title TEXT, "
+                     "workspace_uris TEXT, last_modified_time)")
+        conn.executemany("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", [
+            ("n-1", "a", "A", json.dumps(["file:///E:/Proj"]), 1733390000),
+            ("n-2", "b", "B", json.dumps(["file:///E:/Proj"]), "2026-12-05T10:00:00Z"),
+            ("n-3", "c", "C", json.dumps(["file:///E:/Proj"]), None),
+        ])
+    conn.close()
+    assert len(_get_project_conversations_from_db("E:/Proj", str(db_file))) == 3
+    assert len(_get_recent_projects_from_db(str(db_file))) == 1
+
+
+def test_unsafe_conversation_ids_not_offered(tmp_path) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                     ("--settings=evil", "x", "x", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-21T10:00:00Z"))
+    conn.close()
+    ids = [c["conversation_id"] for c in _get_project_conversations_from_db("E:/Projects/LinkedTrack", str(db_file))]
+    assert "--settings=evil" not in ids and ids == ["cid-2", "cid-1"]
+
+
+@pytest.mark.parametrize("data", ["nav:projects:", "nav:projects:bad", "nav:projects:-5", "nav:projects:1:2"])
+async def test_nav_projects_bad_offset(tmp_path, monkeypatch, data) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    _use_db(monkeypatch, db_file)
+    reply = await handle_callback(_cq(data), _state(), _cfg())
+    assert reply.keyboard is not None
+    assert any("LinkedTrack" in row[0]["text"] for row in reply.keyboard[:-1])
+
+
+async def test_newchat_missing_dir_keeps_session(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    gone = tmp_path / "gone"
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, preview TEXT, title TEXT, "
+                     "workspace_uris TEXT, last_modified_time TEXT)")
+        conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                     ("g-1", "p", "t", json.dumps([gone.as_uri()]), "2026-12-01T00:00:00Z"))
+    conn.close()
+    _use_db(monkeypatch, db_file)
+    cs = _state()
+    cs.conversation_id, cs.has_session = "keep-me", True
+    reply = await handle_callback(_cq(f"newchat:{_dir_hash(str(gone))}"), cs, _cfg())
+    assert (cs.chat_dir, cs.conversation_id, cs.has_session) == ("/tmp/chat", "keep-me", True)
+    assert reply.toast
+
+
+async def test_newchat_unknown_hash_keeps_session(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    _use_db(monkeypatch, db_file)
+    cs = _state()
+    cs.conversation_id, cs.has_session = "keep-me", True
+    reply = await handle_callback(_cq("newchat:deadbeef"), cs, _cfg())
+    assert (cs.conversation_id, cs.has_session) == ("keep-me", True)
+    assert "unknown" in reply.toast.lower()
+
+
+async def test_select_conversation_missing_dir_rejected(tmp_path, monkeypatch) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    gone = tmp_path / "gone"
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, preview TEXT, title TEXT, "
+                     "workspace_uris TEXT, last_modified_time TEXT)")
+        conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                     ("g-1", "p", "t", json.dumps([gone.as_uri()]), "2026-12-01T00:00:00Z"))
+    conn.close()
+    _use_db(monkeypatch, db_file)
+    cs = _state()
+    await handle_callback(_cq("P:g-1"), cs, _cfg())
+    assert (cs.chat_dir, cs.conversation_id, cs.has_session) == ("/tmp/chat", "", False)
+
+
+@pytest.mark.parametrize("data", ["P:-flag", "P:--conversation=x", "P:", "P:unknown-cid", "Ph:0000000000000000"])
+async def test_select_conversation_invalid_rejected(tmp_path, monkeypatch, dirs_exist, data) -> None:
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    _use_db(monkeypatch, db_file)
+    cs = _state()
+    reply = await handle_callback(_cq(data), cs, _cfg())
+    assert cs.conversation_id == "" and cs.has_session is False
+    assert "unknown" in reply.toast.lower()
+
+
+async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, dirs_exist) -> None:
+    import src.commands
+
+    long_cid = "c" * 90
+    db_file = tmp_path / "conversation_summaries.db"
+    _init_test_db(str(db_file))
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                     (long_cid, "L", "Long", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-21T10:00:00Z"))
+    conn.close()
+    _use_db(monkeypatch, db_file)
+    reply = _render_project_chats_picker(_state(), _dir_hash("E:/Projects/LinkedTrack"))
+    cbs = [row[0]["callback_data"] for row in reply.keyboard]
+    assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
+    hashed = next(cb for cb in cbs if cb.startswith("Ph:"))
+    # Survives a restart: the in-memory map is gone, the DB lookup re-derives it.
+    src.commands._CONV_HASHES.clear()
+    cs = _state()
+    await handle_callback(_cq(hashed), cs, _cfg())
+    assert cs.conversation_id == long_cid and cs.has_session is True
+
+
+async def test_start_for_other_bot_ignored_when_username_unknown() -> None:
+    assert await handle_text_command(_FakeMsg("/start@other_bot"), _state(), _cfg(), bot_username="?") is None
+    assert await handle_text_command(_FakeMsg("/start@other_bot"), _state(), _cfg(), bot_username="") is None
+    assert await handle_text_command(_FakeMsg("/start"), _state(), _cfg(), bot_username="?") is not None
+
+
+@pytest.mark.parametrize("arg,expected", [
+    ("Plan", "plan"), ("  PLAN ", "plan"), ("code", "auto"), ("auto", "auto"),
+    ("accept-edits", "accept-edits"), ("default", ""),
+])
+async def test_mode_command_normalizes(arg, expected) -> None:
+    cs = _state()
+    cs.mode = "plan" if expected == "" else ""
+    reply = await handle_text_command(_FakeMsg(f"/mode {arg}"), cs, _cfg())
+    assert reply is not None
+    assert cs.mode == expected
+
+
+async def test_mode_command_rejects_unknown() -> None:
+    cs = _state()
+    reply = await handle_text_command(_FakeMsg("/mode yolo"), cs, _cfg())
+    assert cs.mode == "" and "yolo" in reply.text
+
+
+async def test_mode_callback_accept_edits_and_choices() -> None:
+    from src.commands import MODE_CHOICES
+
+    assert [v for v, _ in MODE_CHOICES] == ["auto", "accept-edits", "plan"]
+    cs = _state()
+    reply = await handle_callback(_cq("M:accept-edits"), cs, _cfg())
+    assert cs.mode == "accept-edits" and "accept-edits" in reply.toast
+    await handle_callback(_cq("M:code"), cs, _cfg())
+    assert cs.mode == "accept-edits"  # legacy alias is not a button value
+
+
+async def test_status_shows_canonical_config_mode() -> None:
+    reply = await handle_text_command(_FakeMsg("/status"), _state(), _cfg(mode="code"))
+    assert "auto" in reply.text
+
+
+def test_normalize_workspace_uri_variants() -> None:
+    norm = lambda u: _normalize_workspace_uri(u).replace("\\", "/")
+    assert norm("file://localhost/E:/foo").lower() == "e:/foo"
+    assert norm("file://LOCALHOST/home/user/p") == "/home/user/p"
+    assert norm("file://E:/foo").lower() == "e:/foo"
+    assert norm("file://server/share/path") == "//server/share/path"
+    assert _normalize_workspace_uri("C:foo") == ""
+    assert _normalize_workspace_uri("file:///C:foo") == ""
+    assert _normalize_workspace_uri("") == ""
+
+
+async def test_files_clean(tmp_path) -> None:
+    inbox = tmp_path / ".bridge-inbox"
+    inbox.mkdir()
+    (inbox / "a.txt").write_text("a")
+    (inbox / "b.txt").write_text("b")
+    import os, time
+    old = time.time() - 5
+    for f in inbox.iterdir():
+        os.utime(f, (old, old))
+    cs = ChatState(chat_dir=str(tmp_path))
+    reply = await handle_text_command(_FakeMsg("/files clean"), cs, _cfg())
+    assert "2" in reply.text
+    assert list(inbox.iterdir()) == []
+
+
+async def test_files_names_wrapped_in_code(tmp_path) -> None:
+    inbox = tmp_path / ".bridge-inbox"
+    inbox.mkdir()
+    (inbox / "__foo_.py").write_text("x")
+    reply = await handle_text_command(_FakeMsg("/files"), ChatState(chat_dir=str(tmp_path)), _cfg())
+    assert "`__foo_.py" in reply.text
+
+
+async def test_files_without_workdir() -> None:
+    cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig(default_workdir=""))
+    reply = await handle_text_command(_FakeMsg("/files"), ChatState(chat_dir=""), cfg)
+    assert reply is not None and "folder" in reply.text.lower()
+
+
+async def test_queue_command_uses_daemon_queue(monkeypatch) -> None:
+    import src.daemon
+
+    class _Q:
+        def status(self) -> list[str]:
+            return ["Active: yes", "Queue: empty"]
+
+    monkeypatch.setattr(src.daemon, "_QUEUE", _Q())
+    reply = await handle_text_command(_FakeMsg("/queue"), _state(), _cfg())
+    assert "Active: yes" in reply.text and "Queue: empty" in reply.text
+
+
+async def test_reset_clears_conversation_id() -> None:
+    cs = _state()
+    cs.has_session, cs.conversation_id = True, "cid-9"
+    await handle_text_command(_FakeMsg("/reset"), cs, _cfg())
+    assert cs.conversation_id == "" and cs.has_session is False
+
+
+async def test_stop_uses_stop_chat(monkeypatch) -> None:
+    import src.turn
+
+    calls: list[int] = []
+    monkeypatch.setattr(src.turn, "stop_chat", lambda cid: calls.append(cid) or True)
+    reply = await handle_text_command(_FakeMsg("/stop", chat_id=7), _state(), _cfg())
+    assert calls == [7] and "Stopping" in reply.text
+
+    reply = await handle_callback(_cq("stop_turn", chat_id=8), _state(), _cfg())
+    assert calls == [7, 8]
+    assert reply.edit_message is False and reply.toast
+
+    monkeypatch.setattr(src.turn, "stop_chat", lambda cid: False)
+    reply = await handle_callback(_cq("stop_turn"), _state(), _cfg())
+    assert reply.edit_message is False
+
+
+async def test_usage_command_renders_buckets(monkeypatch) -> None:
+    import src.agy_usage
+    from src.agy_usage import UsageBucket
+
+    seen: list[str] = []
+
+    async def fake_fetch(agy_path: str = "agy", **kw):
+        seen.append(agy_path)
+        return [
+            UsageBucket("Gemini Models", "", "gemini-weekly", "Weekly Limit Remaining", "weekly", 0.551, "2999-01-01T00:00:00Z"),
+            UsageBucket("Gemini Models", "", "gemini-5h", "Five Hour Limit Remaining", "5h", 0.0, "bad-time"),
+            UsageBucket("Other", "", "x", "", "", None, ""),
+        ]
+
+    monkeypatch.setattr(src.agy_usage, "fetch_usage", fake_fetch)
+    reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg(), agy_path="/opt/agy")
+    assert seen == ["/opt/agy"]
+    assert "Gemini Models" in reply.text and "Other" in reply.text
+    assert "Weekly Limit Remaining: 55% remaining (resets in" in reply.text
+    assert "Five Hour Limit Remaining: 0% remaining\n" in reply.text
+    assert "x: ? remaining" in reply.text
+
+
+async def test_usage_command_unavailable(monkeypatch) -> None:
+    import src.agy_usage
+
+    async def fake_fetch(agy_path: str = "agy", **kw):
+        return None
+
+    monkeypatch.setattr(src.agy_usage, "fetch_usage", fake_fetch)
+    reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg())
+    assert "unavailable" in reply.text.lower()
+
+
+def test_format_countdown() -> None:
+    from datetime import datetime, timezone
+    from src.commands import _format_countdown
+
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+    assert _format_countdown("2026-12-08T12:55:30Z", now) == "3d 0h"
+    assert _format_countdown("2026-12-05T15:52:13Z", now) == "3h 52m"
+    assert _format_countdown("2026-12-05T12:07:00Z", now) == "7m"
+    assert _format_countdown("2026-12-01T00:00:00Z", now) == "0m"
+    assert _format_countdown("garbage", now) == ""
+
+
+class _FakeProc:
+    def __init__(self, returncode: int = 0, hang: bool = False) -> None:
+        self.returncode = returncode
+        self.hang = hang
+        self.killed = False
+
+    async def communicate(self):
+        if self.hang:
+            import asyncio
+            await asyncio.sleep(3600)
+        return b"", b"some stderr"
+
+    def kill(self) -> None:
+        self.killed = True
+
+    async def wait(self) -> int:
+        return -9
+
+
+async def test_compact_runs_agy_with_valid_conversation(monkeypatch) -> None:
+    import asyncio
+    import src.commands
+
+    seen: dict = {}
+
+    async def fake_exec(*args, **kwargs):
+        seen["args"], seen["kwargs"] = args, kwargs
+        return _FakeProc(0)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(src.commands.shutil, "which", lambda p: None)
+    cs = _state()
+    cs.conversation_id = "0b7e2c3a-1111-4c2d-9e8f-123456789abc"
+    reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg(), agy_path="/opt/agy")
+    assert seen["args"] == ("/opt/agy", "conversations", "compact", "--yes", cs.conversation_id)
+    assert seen["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
+    assert "compacted" in reply.text.lower()
+
+
+async def test_compact_failure_and_timeout(monkeypatch) -> None:
+    import asyncio
+    import src.commands
+
+    cs = _state()
+    cs.conversation_id = "cid-1"
+    procs: list[_FakeProc] = []
+
+    async def fail_exec(*args, **kwargs):
+        procs.append(_FakeProc(4))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_exec)
+    reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
+    assert "4" in reply.text
+
+    async def hang_exec(*args, **kwargs):
+        procs.append(_FakeProc(hang=True))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hang_exec)
+    monkeypatch.setattr(src.commands, "_COMPACT_TIMEOUT_S", 0.05)
+    reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
+    assert procs[-1].killed is True
+    assert "timed out" in reply.text.lower()
+
+
+async def test_compact_without_conversation_does_not_spawn(monkeypatch) -> None:
+    import asyncio
+
+    async def boom(*a, **k):
+        raise AssertionError("must not spawn agy")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", boom)
+    for cid in ("", "-rf"):
+        cs = _state()
+        cs.conversation_id = cid
+        reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
+        assert "no active conversation" in reply.text.lower()
+
+
+async def test_effort_new_levels() -> None:
+    from src.agy_options import EFFORT_LEVELS
+    from src.commands import EFFORT_CHOICES
+
+    assert EFFORT_CHOICES == EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")
+    cs = _state()
+    for level in ("xhigh", "MAX"):
+        await handle_text_command(_FakeMsg(f"/effort {level}"), cs, _cfg())
+        assert cs.effort == level.lower()
+    await handle_callback(_cq("e:xhigh"), cs, _cfg())
+    assert cs.effort == "xhigh"
+
+
+async def test_timeout_accepts_unlimited_and_hours_rejects_flags() -> None:
+    cs = _state()
+    for val in ("1h", "0", "1h30m"):
+        await handle_text_command(_FakeMsg(f"/timeout {val}"), cs, _cfg())
+        assert cs.print_timeout == val
+    for bad in ("-5", "--print-timeout", "1d", "9" * 40):
+        await handle_text_command(_FakeMsg(f"/timeout {bad}"), cs, _cfg())
+        assert cs.print_timeout == "1h30m"
+
+
+async def test_model_picker_uses_agy_path(monkeypatch) -> None:
+    import src.commands
+
+    seen: list[str] = []
+
+    async def fake_models(agy_path: str = "agy", force_refresh: bool = False):
+        seen.append(agy_path)
+        return [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)")]
+
+    monkeypatch.setattr(src.commands, "get_available_models_async", fake_models)
+    reply = await handle_callback(_cq("nav:model"), _state(), _cfg(), agy_path="/opt/agy")
+    assert "Gemini 4 Hydrogen" in reply.keyboard[0][0]["text"]
+    await handle_text_command(_FakeMsg("/model"), _state(), _cfg(), agy_path="/opt/agy2")
+    assert seen == ["/opt/agy", "/opt/agy2"]
+
+
+async def test_mh_callback_survives_restart(monkeypatch) -> None:
+    import src.commands
+
+    long_id = "gemini-4-hydrogen-extended-preview-specialized-reasoning-benchmark-xhigh"
+
+    async def fake_models(agy_path: str = "agy", force_refresh: bool = False):
+        return [(long_id, "Long")]
+
+    monkeypatch.setattr(src.commands, "get_available_models_async", fake_models)
+    src.commands._MODEL_HASHES.clear()
+    cs = _state()
+    await handle_callback(_cq(f"mh:{src.commands._model_hash(long_id)}"), cs, _cfg())
+    assert cs.model == long_id
+
+
+def test_default_model_is_gemini_4_hydrogen() -> None:
+    from src.commands import DEFAULT_MODEL
+
+    assert DEFAULT_MODEL == "gemini-4-hydrogen"
+
+
+def test_display_path_home_collapsing(monkeypatch) -> None:
+    import os
+    from pathlib import Path
+    from src.commands import _display_path
+
+    home = Path.home()
+    monkeypatch.setattr(os.path, "expanduser", lambda p: str(home) if p == "~" else p)
+    assert _display_path(str(home / "proj")).replace("\\", "/") == "~/proj"
+    sibling = str(home) + "2" + os.sep + "proj"
+    assert _display_path(sibling) == sibling
+    if os.name == "nt":
+        assert _display_path(str(home / "proj").upper()).replace("\\", "/").lower() == "~/proj"

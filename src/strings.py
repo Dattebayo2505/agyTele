@@ -32,7 +32,9 @@ STRINGS: dict[str, dict[str, str]] = {
             "👋 Hi! I'm your Telegram bot for Antigravity.\n\n"
             "Send me any message and I'll pass it to the agy agent. "
             "Each chat or topic gets its own separate session.\n\n"
-            "Commands: /start · /help · /status · /settings · /model · /mode · /reset"
+            "Commands: /start · /help · /status · /info · /settings · /model · /effort · "
+            "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
+            "/files · /thinking"
         ),
         "help": (
             "📖 Antigravity bridge help\n\n"
@@ -41,13 +43,18 @@ STRINGS: dict[str, dict[str, str]] = {
             "/status   — system and current chat summary\n"
             "/settings — control panel with buttons\n"
             "/model    — choose a model (overrides the chat's settings)\n"
-            "/effort   — choose an effort level (low/medium/high)\n"
-            "/timeout  — agent run timeout (e.g. 30m, 1h)\n"
-            "/mode     — choose a mode (Code or Plan)\n"
+            "/effort   — choose an effort level (low/medium/high/xhigh/max)\n"
+            "/timeout  — agent run timeout (e.g. 30m, 1h, 0 = unlimited)\n"
+            "/mode     — choose a mode (auto, accept-edits or plan)\n"
             "/reset    — start a clean agy session for this chat\n"
+            "/stop     — stop the running agent task\n"
+            "/queue    — show the message queue\n"
+            "/usage    — show remaining agy quota\n"
+            "/compact  — compact the current conversation's context\n"
             "/info     — same as /status\n"
             "/image on|off — turn photo processing on or off\n"
-            "/files    — list recent files\n"
+            "/files    — list recent files (/files clean empties the inbox)\n"
+            "/thinking — thinking-process display info\n"
             "/start, /help — show these messages\n\n"
             "Per-chat settings take priority over config.json."
         ),
@@ -65,7 +72,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "This chat:\n"
             "  Session:  {session}\n"
             "  Turns:    {turns}\n"
-            "  Folder:   {workdir}"
+            "  Folder:   `{workdir}`"
         ),
 
         # ── Keyboards ──────────────────────────────────────────────────
@@ -96,10 +103,11 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # ── Command responses ──────────────────────────────────────────
         "effort_set": "⚙️ Effort set to {value}",
-        "effort_usage": "⚙️ Usage: /effort low | medium | high",
+        "effort_usage": "⚙️ Usage: /effort low | medium | high | xhigh | max | default",
         "timeout_set": "⏱️ Timeout set to {value}",
         "timeout_usage": "⏱️ Usage: /timeout <duration> (for example: 30m, 1h, 5m)",
         "model_changed": "🤖 Model changed to {value}",
+        "model_unavailable_reset": "ℹ️ Model {value} is no longer available; switched this chat back to the default model.",
         "model_unsupported": "⚠️ Unsupported model: {value}",
         "mode_changed": "🛡 Mode changed to {value}",
         "mode_unsupported": "⚠️ Unsupported mode: {value}",
@@ -110,6 +118,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "thinking_already_hidden": "💭 The thinking process is already hidden.",
         "thinking_unsupported": "💭 The thinking process isn't supported.",
         "compact_unavailable": "🗜️ Context compaction isn't available.",
+        "compact_no_conversation": "🗜️ There's no active conversation to compact. Send a message first.",
+        "compact_done": "🗜️ Conversation context compacted.",
+        "compact_failed": "⚠️ Context compaction failed (code {code}).",
+        "compact_timed_out": "⚠️ Context compaction timed out.",
+        "usage_title": "📊 agy quota",
+        "usage_bucket": "• {name}: {percent} remaining{reset}",
+        "usage_reset_in": " (resets in {countdown})",
+        "usage_unavailable": "📊 Quota information is unavailable right now (agy usage failed).",
+        "usage_empty": "📊 agy reported no quota buckets.",
+        "files_cleaned": "🧹 Removed {count} file(s) from the inbox.",
+        "files_no_workdir": "📂 No working folder is set for this chat.",
+        "queue_status_unavailable": "📋 The queue isn't running.",
         "image_on": "📸 Photo processing: ON",
         "image_off": "📸 Photo processing: OFF",
         "image_toggle_unavailable": "📸 Photo processing can't be toggled.",
@@ -130,6 +150,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_effort": "Effort: {value}",
         "toast_mode": "Mode: {value}",
         "toast_unknown_choice": "Unknown choice",
+        "toast_project_missing": "Project folder not found",
 
         # ── Turn lifecycle ─────────────────────────────────────────────
         "initializing": "Initializing...",
@@ -177,7 +198,9 @@ STRINGS: dict[str, dict[str, str]] = {
             "👋 Привет! Я твой Telegram-бот для Antigravity.\n\n"
             "Отправь мне любое сообщение, и я передам его агенту agy. "
             "Для каждого чата или темы создается своя отдельная сессия.\n\n"
-            "Команды: /start · /help · /status · /settings · /model · /mode · /reset"
+            "Команды: /start · /help · /status · /info · /settings · /model · /effort · "
+            "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
+            "/files · /thinking"
         ),
         "help": (
             "📖 Справка по мосту Antigravity\n\n"
@@ -186,13 +209,18 @@ STRINGS: dict[str, dict[str, str]] = {
             "/status   — сводка по системе и текущему чату\n"
             "/settings — панель управления с кнопками\n"
             "/model    — выбрать модель (переопределяет настройки для чата)\n"
-            "/effort   — выбрать уровень effort (low/medium/high)\n"
-            "/timeout  — таймаут работы агента (напр. 30m, 1h)\n"
-            "/mode     — выбрать режим (Code или Plan)\n"
+            "/effort   — выбрать уровень effort (low/medium/high/xhigh/max)\n"
+            "/timeout  — таймаут работы агента (напр. 30m, 1h, 0 = без лимита)\n"
+            "/mode     — выбрать режим (auto, accept-edits или plan)\n"
             "/reset    — начать чистую сессию agy для этого чата\n"
+            "/stop     — остановить текущую задачу агента\n"
+            "/queue    — показать очередь сообщений\n"
+            "/usage    — показать оставшуюся квоту agy\n"
+            "/compact  — сжать контекст текущего диалога\n"
             "/info     — то же, что и /status\n"
             "/image on|off — вкл/выкл обработку фото\n"
-            "/files    — список недавних файлов\n"
+            "/files    — список недавних файлов (/files clean очищает папку входящих)\n"
+            "/thinking — информация об отображении мышления\n"
             "/start, /help — показать эти сообщения\n\n"
             "Настройки для конкретного чата имеют приоритет над config.json."
         ),
@@ -209,7 +237,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Этот чат:\n"
             "  Сессия:   {session}\n"
             "  Ходов:    {turns}\n"
-            "  Папка:    {workdir}"
+            "  Папка:    `{workdir}`"
         ),
 
         "btn_change_model": "🤖 Сменить модель",
@@ -237,10 +265,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "projects_current_chat": "[Текущий чат] {snippet}",
 
         "effort_set": "⚙️ Effort установлен на {value}",
-        "effort_usage": "⚙️ Используйте: /effort low | medium | high",
+        "effort_usage": "⚙️ Используйте: /effort low | medium | high | xhigh | max | default",
         "timeout_set": "⏱️ Таймаут установлен на {value}",
         "timeout_usage": "⏱️ Используйте: /timeout <время> (например: 30m, 1h, 5m)",
         "model_changed": "🤖 Модель изменена на {value}",
+        "model_unavailable_reset": "ℹ️ Модель {value} больше недоступна; для этого чата снова используется модель по умолчанию.",
         "model_unsupported": "⚠️ Неподдерживаемая модель: {value}",
         "mode_changed": "🛡 Режим изменен на {value}",
         "mode_unsupported": "⚠️ Неподдерживаемый режим: {value}",
@@ -251,6 +280,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "thinking_already_hidden": "💭 Процесс мышления уже скрыт.",
         "thinking_unsupported": "💭 Процесс мышления не поддерживается.",
         "compact_unavailable": "🗜️ Сжатие контекста недоступно.",
+        "compact_no_conversation": "🗜️ Нет активного диалога для сжатия. Сначала отправьте сообщение.",
+        "compact_done": "🗜️ Контекст диалога сжат.",
+        "compact_failed": "⚠️ Не удалось сжать контекст (код {code}).",
+        "compact_timed_out": "⚠️ Время сжатия контекста истекло.",
+        "usage_title": "📊 Квота agy",
+        "usage_bucket": "• {name}: осталось {percent}{reset}",
+        "usage_reset_in": " (сброс через {countdown})",
+        "usage_unavailable": "📊 Информация о квоте сейчас недоступна (ошибка agy usage).",
+        "usage_empty": "📊 agy не сообщил ни одной квоты.",
+        "files_cleaned": "🧹 Удалено файлов из папки входящих: {count}.",
+        "files_no_workdir": "📂 Для этого чата не задана рабочая папка.",
+        "queue_status_unavailable": "📋 Очередь не запущена.",
         "image_on": "📸 Обработка фото: ВКЛ",
         "image_off": "📸 Обработка фото: ВЫКЛ",
         "image_toggle_unavailable": "📸 Переключение обработки фото недоступно.",
@@ -268,8 +309,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_defaults": "Настройки по умолчанию",
         "toast_model": "Модель: {value}",
         "toast_effort": "Effort: {value}",
-        "toast_mode": "Mode: {value}",
+        "toast_mode": "Режим: {value}",
         "toast_unknown_choice": "Неизвестный выбор",
+        "toast_project_missing": "Папка проекта не найдена",
 
         "initializing": "Инициализация...",
         "thinking": "🔄 Думаю...",
@@ -333,5 +375,5 @@ def t(key: str, /, **params: object) -> str:
         return text
     try:
         return text.format(**params)
-    except (KeyError, IndexError):
+    except (KeyError, IndexError, ValueError):
         return text

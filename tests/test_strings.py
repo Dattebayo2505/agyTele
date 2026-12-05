@@ -122,3 +122,46 @@ def test_projects_strings_defined_in_all_languages() -> None:
         assert "project_chats_none" in STRINGS[lang]
         assert "toast_new_chat_started" in STRINGS[lang]
 
+
+
+def test_ru_toast_mode_is_translated() -> None:
+    assert STRINGS["ru"]["toast_mode"] == "Режим: {value}"
+    set_language("ru")
+    assert t("toast_mode", value="plan") == "Режим: plan"
+
+
+def test_t_survives_malformed_format_string(monkeypatch) -> None:
+    """A stray brace in a translation must not raise ValueError mid-turn."""
+    monkeypatch.setitem(STRINGS["en"], "broken_fmt", "bad {!bad} and { here")
+    assert t("broken_fmt", value="x") == "bad {!bad} and { here"
+
+
+_ACTIVE_COMMANDS = (
+    "/start", "/help", "/status", "/info", "/settings", "/model", "/effort", "/timeout",
+    "/mode", "/reset", "/stop", "/queue", "/usage", "/compact", "/image", "/files", "/thinking",
+)
+
+
+@pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)
+@pytest.mark.parametrize("key", ["help", "welcome"])
+def test_help_and_welcome_list_every_active_command(lang: str, key: str) -> None:
+    text = STRINGS[lang][key]
+    missing = [c for c in _ACTIVE_COMMANDS if not re.search(re.escape(c) + r"(?![a-z])", text)]
+    assert not missing, f"{lang}/{key} missing {missing}"
+
+
+@pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)
+def test_effort_texts_list_new_levels(lang: str) -> None:
+    for key in ("help", "effort_usage"):
+        assert "xhigh" in STRINGS[lang][key] and "max" in STRINGS[lang][key]
+
+
+def test_help_commands_are_handled() -> None:
+    """Every command advertised in /help must be handled by commands.py."""
+    import inspect
+
+    import src.commands
+
+    source = inspect.getsource(src.commands.handle_text_command)
+    for cmd in _ACTIVE_COMMANDS:
+        assert f'"{cmd}"' in source, cmd

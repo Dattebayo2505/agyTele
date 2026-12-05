@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.agy_options import ACCEPTED_MODES, normalize_mode
 from src.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
 
 
@@ -15,7 +17,6 @@ class ConfigError(Exception):
 
 
 _MODEL_RE = re.compile(r"^[a-zA-Z0-9._][a-zA-Z0-9._\-]*$")
-_VALID_MODES = frozenset({"code", "plan"})
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class AgyConfig:
     chats_root: str = ""
     default_workdir: str = ""
     model: str = ""
-    mode: str = "code"  # "code" (auto) | "plan" (agent instructed not to auto-execute; no OS-level sandbox)
+    mode: str = "auto"  # "auto" | "accept-edits" | "plan" (agy --mode); legacy "code" loads as "auto"
 
 
 @dataclass(frozen=True)
@@ -40,34 +41,64 @@ class Config:
     language: str = DEFAULT_LANGUAGE  # UI language; see src/strings.py
 
 
+def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    """A config sub-object; absent/null means empty, any other non-dict is an error."""
+    val = raw.get(name)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ConfigError(f"{name} must be a JSON object")
+    return val
+
+
+def _opt_str(section: dict[str, Any], key: str, prefix: str) -> str:
+    """An optional string field; numbers/bools are rejected instead of coerced."""
+    val = section.get(key)
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise ConfigError(f"{prefix}.{key} must be a string")
+    return val
+
+
 def load_config(path: Path) -> Config:
     if not path.exists():
         raise ConfigError(f"config not found at {path}")
 
     try:
-        raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        raw: Any = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"invalid JSON in {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} is not valid UTF-8") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError("config root must be a JSON object")
 
-    tg_raw = raw.get("telegram") or {}
-    import os
+    tg_raw = _section(raw, "telegram")
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     bot_token = ""
     if cred_dir:
         token_file = Path(cred_dir) / "tg_bot_token"
         if token_file.exists():
-            bot_token = token_file.read_text(encoding="utf-8").strip()
+            try:
+                bot_token = token_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ConfigError(f"cannot read systemd credential tg_bot_token: {type(exc).__name__}") from None
             
     if not bot_token:
         bot_token = os.environ.get("AGY_TELEGRAM_BOT_TOKEN") or ""
         
     if not bot_token:
-        bot_token = tg_raw.get("bot_token") or ""
+        bot_token = tg_raw.get("bot_token", "")
+        if bot_token is None:
+            bot_token = ""
         
     if not isinstance(bot_token, str) or not bot_token:
         raise ConfigError("telegram.bot_token must be a non-empty string")
 
-    allowed_user_ids = tg_raw.get("allowed_user_ids") or []
+    allowed_user_ids = tg_raw.get("allowed_user_ids", [])
     if not isinstance(allowed_user_ids, list) or not allowed_user_ids:
         raise ConfigError(
             "telegram.allowed_user_ids must be a non-empty list (default-deny)"
@@ -75,28 +106,33 @@ def load_config(path: Path) -> Config:
     if not all(isinstance(x, int) and not isinstance(x, bool) for x in allowed_user_ids):
         raise ConfigError("telegram.allowed_user_ids entries must be integers")
 
-    allowed_chat_ids = tg_raw.get("allowed_chat_ids") or []
+    allowed_chat_ids = tg_raw.get("allowed_chat_ids", [])
+    if allowed_chat_ids is None:
+        allowed_chat_ids = []
     if not isinstance(allowed_chat_ids, list) or not all(
         isinstance(x, int) and not isinstance(x, bool) for x in allowed_chat_ids
     ):
         raise ConfigError("telegram.allowed_chat_ids must be a list of integers")
 
-    a_raw = raw.get("agy") or {}
+    a_raw = _section(raw, "agy")
 
-    model = str(a_raw.get("model") or "")
+    model = _opt_str(a_raw, "model", "agy")
     if model and not _MODEL_RE.match(model):
         raise ConfigError(
             "agy.model must match ^[a-zA-Z0-9._][a-zA-Z0-9._-]*$ "
             "(no leading dash, no spaces) to be argv-safe"
         )
 
-    mode = a_raw.get("mode")
+    raw_mode = a_raw.get("mode")
+    if raw_mode is None:
+        raw_mode = "auto"
+    mode = normalize_mode(raw_mode)
     if mode is None:
-        mode = "code"
-    if not isinstance(mode, str) or mode not in _VALID_MODES:
         raise ConfigError(
-            f"agy.mode must be one of {sorted(_VALID_MODES)}, got {mode!r}"
+            f"agy.mode must be one of {sorted(ACCEPTED_MODES)}, got {raw_mode!r}"
         )
+    # "" means "agy default", which the bridge pins to auto for deterministic argv.
+    mode = mode or "auto"
 
     language = raw.get("language")
     if language is None:
@@ -114,8 +150,8 @@ def load_config(path: Path) -> Config:
             allowed_chat_ids=list(allowed_chat_ids),
         ),
         agy=AgyConfig(
-            chats_root=str(a_raw.get("chats_root") or ""),
-            default_workdir=str(a_raw.get("default_workdir") or ""),
+            chats_root=_opt_str(a_raw, "chats_root", "agy"),
+            default_workdir=_opt_str(a_raw, "default_workdir", "agy"),
             model=model,
             mode=mode,
         ),

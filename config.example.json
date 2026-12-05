@@ -9,6 +9,6 @@
     "chats_root": "",
     "default_workdir": "",
     "model": "",
-    "mode": "code"
+    "mode": "auto"
   }
 }
