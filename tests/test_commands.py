@@ -16,6 +16,8 @@ from src.core.options import _normalize_workspace_uri, dir_hash
 from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.state import ChatState
 from src.core.telegram import CallbackQuery
+from src.agents import registry
+from src.agents.agy.agent import AgyAgent
 
 
 def _cfg(model: str = "", mode: str = "code") -> Config:
@@ -206,7 +208,7 @@ def test_render_projects_picker(tmp_path, monkeypatch) -> None:
 
     cs = _state()
     cs.chat_dir = "E:/Projects/LinkedTrack"
-    reply = _render_projects_picker(cs, offset=0)
+    reply = _render_projects_picker(cs, offset=0, agent=registry.get("agy"))
     assert reply is not None
     assert reply.keyboard is not None
     # 3 projects from _init_test_db + 1 navigation row
@@ -230,7 +232,7 @@ def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
     cs = _state()
     cs.conversation_id = "cid-2"
     dir_h = dir_hash("E:/Projects/LinkedTrack")
-    reply = _render_project_chats_picker(cs, dir_hash=dir_h)
+    reply = _render_project_chats_picker(cs, dir_hash=dir_h, agent=registry.get("agy"))
     assert reply is not None
     assert reply.keyboard is not None
     # Topmost button: "➕ New chat"
@@ -428,9 +430,7 @@ async def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
     long_model_id = "gemini-ultra-extended-preview-specialized-reasoning-benchmark-edition-v2-test"
     assert len(f"m:{long_model_id}") > 64
 
-    monkeypatch.setattr(src.core.commands, "get_available_models", lambda: [(long_model_id, "Long Model")])
-
-    keyboard = src.core.commands._model_keyboard("")
+    keyboard = src.core.commands._model_keyboard("", models=[(long_model_id, "Long Model")])
     btn = keyboard[0][0]
     cb_data = btn["callback_data"]
 
@@ -537,7 +537,7 @@ async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, di
                      (long_cid, "L", "Long", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-21T10:00:00Z"))
     conn.close()
     _use_db(monkeypatch, db_file)
-    reply = _render_project_chats_picker(_state(), dir_hash("E:/Projects/LinkedTrack"))
+    reply = _render_project_chats_picker(_state(), dir_hash("E:/Projects/LinkedTrack"), agent=registry.get("agy"))
     cbs = [row[0]["callback_data"] for row in reply.keyboard]
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
     hashed = next(cb for cb in cbs if cb.startswith("Ph:"))
@@ -679,7 +679,8 @@ async def test_usage_command_renders_buckets(monkeypatch) -> None:
         ]
 
     monkeypatch.setattr(src.agents.agy.usage, "fetch_usage", fake_fetch)
-    reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg(), agy_path="/opt/agy")
+    registry.install({"agy": AgyAgent("/opt/agy")})
+    reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg())
     assert seen == ["/opt/agy"]
     assert "Gemini Models" in reply.text and "Other" in reply.text
     assert "Weekly Limit Remaining: 55% remaining (resets in" in reply.text
@@ -740,10 +741,11 @@ async def test_compact_runs_agy_with_valid_conversation(monkeypatch) -> None:
         return _FakeProc(0)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(src.core.commands.shutil, "which", lambda p: None)
+    monkeypatch.setattr(src.agents.agy.agent.shutil, "which", lambda p: None)
     cs = _state()
     cs.conversation_id = "0b7e2c3a-1111-4c2d-9e8f-123456789abc"
-    reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg(), agy_path="/opt/agy")
+    registry.install({"agy": AgyAgent("/opt/agy")})
+    reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
     assert seen["args"] == ("/opt/agy", "conversations", "compact", "--yes", cs.conversation_id)
     assert seen["kwargs"]["stdin"] == asyncio.subprocess.DEVNULL
     assert "compacted" in reply.text.lower()
@@ -770,7 +772,7 @@ async def test_compact_failure_and_timeout(monkeypatch) -> None:
         return procs[-1]
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", hang_exec)
-    monkeypatch.setattr(src.core.commands, "_COMPACT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(src.agents.agy.agent, "_COMPACT_TIMEOUT_S", 0.05)
     reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
     assert procs[-1].killed is True
     assert "timed out" in reply.text.lower()
@@ -822,10 +824,12 @@ async def test_model_picker_uses_agy_path(monkeypatch) -> None:
         seen.append(agy_path)
         return [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)")]
 
-    monkeypatch.setattr(src.core.commands, "get_available_models_async", fake_models)
-    reply = await handle_callback(_cq("nav:model"), _state(), _cfg(), agy_path="/opt/agy")
+    monkeypatch.setattr(src.agents.agy.agent, "get_available_models_async", fake_models)
+    registry.install({"agy": AgyAgent("/opt/agy")})
+    reply = await handle_callback(_cq("nav:model"), _state(), _cfg())
     assert "Gemini 4 Hydrogen" in reply.keyboard[0][0]["text"]
-    await handle_text_command(_FakeMsg("/model"), _state(), _cfg(), agy_path="/opt/agy2")
+    registry.install({"agy": AgyAgent("/opt/agy2")})
+    await handle_text_command(_FakeMsg("/model"), _state(), _cfg())
     assert seen == ["/opt/agy", "/opt/agy2"]
 
 
@@ -837,7 +841,7 @@ async def test_mh_callback_survives_restart(monkeypatch) -> None:
     async def fake_models(agy_path: str = "agy", force_refresh: bool = False):
         return [(long_id, "Long")]
 
-    monkeypatch.setattr(src.core.commands, "get_available_models_async", fake_models)
+    monkeypatch.setattr(src.agents.agy.agent, "get_available_models_async", fake_models)
     src.core.commands._MODEL_HASHES.clear()
     cs = _state()
     await handle_callback(_cq(f"mh:{src.core.commands._model_hash(long_id)}"), cs, _cfg())
@@ -845,9 +849,7 @@ async def test_mh_callback_survives_restart(monkeypatch) -> None:
 
 
 def test_default_model_is_gemini_4_hydrogen() -> None:
-    from src.core.commands import DEFAULT_MODEL
-
-    assert DEFAULT_MODEL == "gemini-4-hydrogen"
+    assert registry.get("agy").default_model == "gemini-4-hydrogen"
 
 
 def test_display_path_home_collapsing(monkeypatch) -> None:

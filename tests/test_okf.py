@@ -189,7 +189,7 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
     async def fake_execute_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return "reply", 0
 
-    monkeypatch.setattr("src.core.daemon.execute_agy", fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_turn", fake_execute_agy)
 
     class _FakeTG:
         async def send_chat_action(self, *args: Any, **kwargs: Any) -> None:
@@ -204,7 +204,7 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
     msg = InboundMessage(update_id=1, chat_id=42, user_id=42, message_id=1, text="hello")
     cfg = Config(telegram=TelegramConfig(bot_token="tok", allowed_user_ids=[42]), agy=AgyConfig())
 
-    await _do_turn(msg, _FakeTG(), cs, cfg, "/bin/true", state=state)
+    await _do_turn(msg, _FakeTG(), cs, cfg, state=state)
 
     assert len(attached_states) == 1
     assert attached_states[0] is state

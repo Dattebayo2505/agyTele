@@ -8,8 +8,6 @@ import logging
 import os
 import re
 import secrets
-import shutil
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -18,7 +16,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from src.core import platform_compat as compat
 from src.agents.base import TurnResult
-from src.acp import client as acp_client
+import src.agents.registry as registry
 from src.core.commands import BridgeReply, handle_callback, handle_text_command
 from src.core.config import Config, load_config
 from src.core.health import memory_healthy, record_error, record_latency, record_turn, start_server
@@ -28,7 +26,7 @@ from src.core.queue import TurnQueue
 from src.core.state import ChatState, State, async_save_state, load_state
 from src.core.strings import set_language, t
 from src.core.telegram import CallbackQuery, InboundMessage, TelegramClient, is_authorized
-from src.core.turn import execute_agy
+from src.core.turn import execute_turn
 from src.core.webhook import drain_webhook_updates, start_webhook_server, webhook_wakeup
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
@@ -97,7 +95,6 @@ class DaemonInfo:
     bot_username: str
     started_at: float
     agy_version: str
-    agy_path: str = "agy"
 
 
 def _resolve_agy_path() -> str:
@@ -108,49 +105,6 @@ def _resolve_chats_root(cfg: Config) -> Path:
     if cfg.agy.chats_root:
         return Path(cfg.agy.chats_root).expanduser()
     return DEFAULT_CHATS_ROOT
-
-
-def _detect_agy_version(agy_path: str) -> str:
-    """Blocking `agy --version`; call through asyncio.to_thread."""
-    try:
-        out = subprocess.run(
-            # which() resolves .cmd/.bat shims that CreateProcess can't launch by bare name.
-            [shutil.which(agy_path) or agy_path, "--version"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            check=False, timeout=10, **compat.no_window_kwargs(),
-        )
-        if out.returncode == 0:
-            return out.stdout.strip()
-    except Exception as err:
-        LOG.warning("agy --version failed: %s", err)
-    return "unknown"
-
-
-async def _start_acp_backend(cfg: Config, agy_path: str, chats_root: Path) -> acp_client.AcpClient | None:
-    """Start the shared `agy acp` process when configured; None means print mode.
-
-    A failed start is logged and the bridge keeps working in print mode.
-    """
-    if cfg.agy.backend != "acp":
-        return None
-    client = acp_client.AcpClient(agy_path, cwd=str(chats_root))
-    try:
-        await client.start()
-    except acp_client.AcpStartError as err:
-        LOG.error("agy acp failed to start (%s); falling back to print mode", err)
-        await client.close()
-        return None
-    acp_client.set_active_client(client)
-    return client
-
-
-async def _stop_acp_backend(client: acp_client.AcpClient | None) -> None:
-    acp_client.set_active_client(None)
-    if client is not None:
-        try:
-            await client.close()
-        except Exception as err:  # noqa: BLE001 - shutdown must continue
-            LOG.warning("agy acp shutdown failed: %s", err)
 
 
 def _peek_chat_state(state: State, chat_id: int, chats_root: Path) -> tuple[ChatState, bool]:
@@ -230,7 +184,7 @@ def _has_media(msg: InboundMessage) -> bool:
 
 async def _do_turn(
     msg: InboundMessage, tg: _TelegramLike, cs: ChatState,
-    cfg: Config, agy_path: str, state: State | None = None,
+    cfg: Config, state: State | None = None,
 ) -> None:
     prompt = await build_media_prompt(msg, tg, cs, cfg)
     if prompt is None:
@@ -240,7 +194,7 @@ async def _do_turn(
     except Exception:
         pass
     started = time.monotonic()
-    text, code = await execute_agy(tg, msg.chat_id, prompt, msg, cs, cfg, agy_path)
+    text, code = await execute_turn(tg, msg.chat_id, prompt, msg, cs, cfg)
     record_latency((time.monotonic() - started) * 1000.0)
     if code in _TIMEOUT_EXIT_CODES:
         record_error()
@@ -250,7 +204,7 @@ async def _do_turn(
         reply = text or t("turn_stopped")
     elif code != 0:
         record_error()
-        # On failure execute_agy returns the sanitized agy/API error (or a
+        # On failure execute_turn returns the sanitized agy/API error (or a
         # partial response) as text; prefer it over the generic code message.
         reply = text or t("agy_failed", code=code)
     else:
@@ -297,14 +251,14 @@ async def _do_turn(
 
 async def _run_turn_locked(
     msg: InboundMessage, tg: _TelegramLike, cfg: Config,
-    agy_path: str, state: State, state_path: Path, chats_root: Path,
+    state: State, state_path: Path, chats_root: Path,
 ) -> None:
     # The lock must be the first suspension point: asyncio.Lock queues waiters
     # FIFO, so taking it before any await keeps same-chat turns in arrival order.
     async with _chat_lock(msg.chat_id):
         cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root)
         try:
-            await _do_turn(msg, tg, cs, cfg, agy_path, state=state)
+            await _do_turn(msg, tg, cs, cfg, state=state)
         finally:
             await _save_state_quietly(state_path, state)
 
@@ -318,7 +272,7 @@ async def _notify_internal_error(tg: _TelegramLike, msg: InboundMessage) -> None
 
 async def _drain_queue(
     queue: TurnQueue, tg: _TelegramLike, state: State, state_path: Path,
-    chats_root: Path, cfg: Config, agy_path: str,
+    chats_root: Path, cfg: Config,
 ) -> None:
     """Run queued non-owner turns one by one; one failure never strands the rest."""
     while True:
@@ -327,7 +281,7 @@ async def _drain_queue(
             return
         nxt_msg, nxt_fut = item
         try:
-            await _run_turn_locked(nxt_msg, tg, cfg, agy_path, state, state_path, chats_root)
+            await _run_turn_locked(nxt_msg, tg, cfg, state, state_path, chats_root)
         except Exception:
             LOG.error("queued turn failed", exc_info=True)
             await _notify_internal_error(tg, nxt_msg)
@@ -340,7 +294,7 @@ async def _drain_queue(
 async def _process_text(
     msg: InboundMessage, tg: _TelegramLike, state: State,
     state_path: Path, chats_root: Path, cfg: Config,
-    agy_path: str, info: DaemonInfo,
+    info: DaemonInfo,
 ) -> None:
     if not is_authorized(msg, cfg.telegram):
         LOG.info("drop unauthorized message update=%s", msg.update_id)
@@ -353,7 +307,7 @@ async def _process_text(
     if stripped.startswith("/"):
         # Don't create a chat dir or write state for commands aimed elsewhere.
         cs, is_new = _peek_chat_state(state, msg.chat_id, chats_root)
-        reply = await handle_text_command(msg, cs, cfg, bot_username=info.bot_username, agy_path=info.agy_path)
+        reply = await handle_text_command(msg, cs, cfg, bot_username=info.bot_username)
         if reply is not None:
             if is_new:
                 await _register_chat_state(state, msg.chat_id, cs)
@@ -397,13 +351,13 @@ async def _process_text(
         return
 
     try:
-        await _run_turn_locked(msg, tg, cfg, agy_path, state, state_path, chats_root)
+        await _run_turn_locked(msg, tg, cfg, state, state_path, chats_root)
     finally:
         # Only the holder of the global slot releases it and drains, so an
         # owner turn can never clear a running non-owner turn's slot.
         if holds_slot:
             queue.complete()
-            await _drain_queue(queue, tg, state, state_path, chats_root, cfg, agy_path)
+            await _drain_queue(queue, tg, state, state_path, chats_root, cfg)
 
 
 async def _process_callback(
@@ -423,7 +377,7 @@ async def _process_callback(
         return
 
     cs, is_new = _peek_chat_state(state, cq.chat_id, chats_root)
-    reply = await handle_callback(cq, cs, cfg, agy_path=info.agy_path)
+    reply = await handle_callback(cq, cs, cfg)
     if is_new:
         await _register_chat_state(state, cq.chat_id, cs)
     await _save_state_quietly(state_path, state)
@@ -449,10 +403,10 @@ async def _process_callback(
 
 async def _safe_process_text(
     msg: InboundMessage, tg: _TelegramLike, state: State, state_path: Path,
-    chats_root: Path, cfg: Config, agy_path: str, info: DaemonInfo,
+    chats_root: Path, cfg: Config, info: DaemonInfo,
 ) -> None:
     try:
-        await _process_text(msg, tg, state, state_path, chats_root, cfg, agy_path, info)
+        await _process_text(msg, tg, state, state_path, chats_root, cfg, info)
     except Exception:
         LOG.error("Error in _process_text", exc_info=True)
         await _notify_internal_error(tg, msg)
@@ -612,7 +566,7 @@ async def _detect_bot_username(tg: Any) -> str:
 
 async def run(
     *, cfg: Config, state_path: Path, chats_root: Path,
-    tg: _TelegramLike, agy_path: str, info: DaemonInfo,
+    tg: _TelegramLike, info: DaemonInfo,
     stop_event: asyncio.Event, webhook_mode: bool = False,
 ) -> None:
     global _QUEUE
@@ -720,7 +674,7 @@ async def run(
                             LOG.warning("rate-limit notice failed: %s", type(err).__name__)
                         continue
                     dispatch(uid, _safe_process_text, msg, tg, state, state_path,
-                             chats_root, cfg, agy_path, info)
+                             chats_root, cfg, info)
                     continue
 
                 if cq is not None:
@@ -806,7 +760,8 @@ def main() -> None:
     # Select the message catalogue before anything user-facing is emitted.
     set_language(cfg.language)
     chats_root = _resolve_chats_root(cfg)
-    agy_path = _resolve_agy_path()
+    registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root))
+    agent = registry.get("agy")
     stop = asyncio.Event()
 
     async def _go() -> None:
@@ -828,12 +783,11 @@ def main() -> None:
         try:
             async with tg:
                 bot_username = await _detect_bot_username(tg)
-                agy_version = await asyncio.to_thread(_detect_agy_version, agy_path)
+                agy_version = await asyncio.to_thread(agent.version)
                 info = DaemonInfo(
                     bot_username=bot_username,
                     started_at=time.time(),
                     agy_version=agy_version,
-                    agy_path=agy_path,
                 )
                 LOG.info(
                     "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s",
@@ -870,16 +824,16 @@ def main() -> None:
                             pass
 
                 await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
-                acp = await _start_acp_backend(cfg, agy_path, chats_root)
+                await agent.start(cfg)
                 try:
                     await run(
                         cfg=cfg, state_path=state_path, chats_root=chats_root,
-                        tg=tg, agy_path=agy_path, info=info, stop_event=stop,
+                        tg=tg, info=info, stop_event=stop,
                         webhook_mode=webhook_mode,
                     )
                 finally:
                     # run() has already cancelled in-flight turns, so no prompt is left mid-flight.
-                    await _stop_acp_backend(acp)
+                    await agent.close()
                     if wh_task is not None:
                         await _cancel_and_wait(wh_task)
                     if wh_url and webhook_mode:

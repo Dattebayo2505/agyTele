@@ -2,20 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import logging
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.acp import permissions as acp_permissions
-from src.agents.agy import sessions as agy_sessions, usage as agy_usage
-from src.core import platform_compat as compat
+import src.agents.registry as registry
 from src.core.options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
@@ -25,19 +22,18 @@ from src.core.options import (
     normalize_mode,
 )
 from src.core.media import clean_inbox, list_inbox
-from src.agents.agy.models import DEFAULT_MODEL, FALLBACK_MODELS, get_available_models, get_available_models_async
 from src.core.state import is_valid_model
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard
 
 if TYPE_CHECKING:
-    from src.agents.base import QuotaWindow
+    from src.agents.base import Agent, QuotaWindow
     from src.core.config import Config
     from src.core.daemon import _TelegramLike
     from src.core.state import ChatState
     from src.core.telegram import CallbackQuery, InboundMessage
 
-__all__ = ["DEFAULT_MODEL", "EFFORT_CHOICES", "MODE_CHOICES", "BridgeReply",
+__all__ = ["EFFORT_CHOICES", "MODE_CHOICES", "BridgeReply",
            "handle_text_command", "handle_callback", "render_status"]
 
 EFFORT_CHOICES: tuple[str, ...] = EFFORT_LEVELS
@@ -49,7 +45,6 @@ MODE_CHOICES: tuple[tuple[str, str], ...] = (
 )
 _DEFAULT_TOKEN = "_DEFAULT"
 _MAX_TIMEOUT_LEN = 16
-_COMPACT_TIMEOUT_S = 120.0
 _CALLBACK_MAX_BYTES = 64
 _DIR_HASH_RE = re.compile(r"^[0-9a-f]{8}$")
 _MAX_PROJECT_OFFSET = 10_000
@@ -80,7 +75,7 @@ def _effective_model(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
         return cs.model, "chat"
     if cfg.agy.model:
         return cfg.agy.model, "config"
-    return DEFAULT_MODEL, "default"
+    return registry.agent_for(cs, cfg).default_model, "default"
 
 
 def _effective_mode(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
@@ -169,9 +164,7 @@ def _conversation_callback_data(cid: str) -> str:
     return f"Ph:{h}"
 
 
-def _model_keyboard(current_per_chat: str, models: list[tuple[str, str]] | None = None) -> InlineKeyboard:
-    if models is None:
-        models = get_available_models()
+def _model_keyboard(current_per_chat: str, models: list[tuple[str, str]]) -> InlineKeyboard:
     rows: InlineKeyboard = []
     for model_id, display_name in models:
         marker = "● " if model_id == current_per_chat else "○ "
@@ -230,9 +223,9 @@ def _is_existing_dir(path: str) -> bool:
         return False
 
 
-def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
+def _render_projects_picker(cs: "ChatState", offset: int = 0, *, agent: "Agent") -> BridgeReply:
     rows: InlineKeyboard = []
-    all_projects = agy_sessions.recent_projects()
+    all_projects = agent.list_projects()
     offset = max(0, offset)
 
     projects = all_projects[offset : offset + 10]
@@ -261,9 +254,9 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
     return BridgeReply(text=t("projects_title"), keyboard=rows)
 
 
-def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
+def _render_project_chats_picker(cs: "ChatState", dir_hash: str, *, agent: "Agent") -> BridgeReply:
     rows: InlineKeyboard = []
-    all_projects = agy_sessions.recent_projects()
+    all_projects = agent.list_projects()
     target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
     if target_proj:
         target_dir = target_proj["dir_path"]
@@ -278,7 +271,7 @@ def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
     # Topmost button: ➕ New chat
     rows.append([{"text": t("btn_new_chat"), "callback_data": f"newchat:{dir_hash}"}])
 
-    chats = agy_sessions.project_conversations(target_dir, limit=5) if target_dir else []
+    chats = agent.list_sessions(target_dir, limit=5) if target_dir else []
     for c in chats:
         marker = "● " if c["conversation_id"] == cs.conversation_id else "○ "
         text = marker + c["snippet"]
@@ -296,7 +289,7 @@ def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
     return BridgeReply(text=title_text, keyboard=rows)
 
 
-def _render_model_picker(cs: "ChatState", cfg: "Config", models: list[tuple[str, str]] | None = None) -> BridgeReply:
+def _render_model_picker(cs: "ChatState", cfg: "Config", models: list[tuple[str, str]]) -> BridgeReply:
     cur, src = _effective_model(cs, cfg)
     return BridgeReply(
         text=t("model_picker", current=cur, src=src),
@@ -354,41 +347,11 @@ def _render_usage(windows: list["QuotaWindow"] | None, now: datetime | None = No
     return "\n".join(lines)
 
 
-async def _run_compact(agy_path: str, conversation_id: str, cwd: str | None) -> tuple[str, int | None]:
-    """Run `agy conversations compact --yes <id>`; returns (outcome, exit code)."""
-    exe = shutil.which(agy_path) or agy_path
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            exe, "conversations", "compact", "--yes", conversation_id,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            **compat.no_window_kwargs(),
-        )
-    except (OSError, ValueError):
-        return "spawn_failed", None
-    try:
-        _out, err = await asyncio.wait_for(proc.communicate(), timeout=_COMPACT_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
-        return "timeout", None
-    if proc.returncode != 0:
-        # Only the size is logged: agy's stderr can echo conversation content.
-        stderr_text = (err or b"").decode("utf-8", errors="replace")
-        LOG.warning("agy conversations compact exited %s (%d bytes stderr)", proc.returncode, len(stderr_text))
-        return "failed", proc.returncode
-    return "ok", 0
-
-
-async def _handle_compact(cs: "ChatState", agy_path: str) -> BridgeReply:
+async def _handle_compact(cs: "ChatState", agent: "Agent") -> BridgeReply:
     if not is_valid_conversation_id(cs.conversation_id):
         return BridgeReply(t("compact_no_conversation"))
     cwd = cs.chat_dir if _is_existing_dir(cs.chat_dir) else None
-    outcome, code = await _run_compact(agy_path, cs.conversation_id, cwd)
+    outcome, code = await agent.compact(cs.conversation_id, cwd)
     if outcome == "ok":
         return BridgeReply(t("compact_done"))
     if outcome == "timeout":
@@ -439,7 +402,6 @@ async def handle_text_command(
     cs: "ChatState",
     cfg: "Config",
     bot_username: str = "",
-    agy_path: str = "agy",
 ) -> BridgeReply | None:
     """Return a reply for a slash command, else None (forward to agy)."""
     stripped = msg.text.strip()
@@ -466,6 +428,8 @@ async def handle_text_command(
     # 2. In group chats, require explicit @bot_username to prevent multi-bot collision
     if is_group and not target_bot:
         return None
+
+    agent = registry.agent_for(cs, cfg)
 
     if cmd == "/start":
         return BridgeReply(t("welcome"))
@@ -499,7 +463,7 @@ async def handle_text_command(
                 cs.model = args
                 return BridgeReply(t("model_changed", value=args))
             return BridgeReply(t("model_unsupported", value=args))
-        models = await get_available_models_async(agy_path)
+        models = await agent.list_models()
         return _render_model_picker(cs, cfg, models=models)
     if cmd == "/mode":
         if args:
@@ -529,10 +493,9 @@ async def handle_text_command(
             return BridgeReply(t("thinking_already_hidden"))
         return BridgeReply(t("thinking_unsupported"))
     if cmd == "/compact":
-        return await _handle_compact(cs, agy_path)
+        return await _handle_compact(cs, agent)
     if cmd == "/usage":
-        buckets = await agy_usage.fetch_usage(agy_path)
-        return BridgeReply(_render_usage(None if buckets is None else agy_usage.to_windows(buckets)))
+        return BridgeReply(_render_usage(await agent.usage_report()))
     if cmd == "/image":
         mode = args.lower()
         if mode in ("on", "true", "1"):
@@ -555,20 +518,20 @@ def _parse_offset(raw: str) -> int:
     return min(int(raw), _MAX_PROJECT_OFFSET)
 
 
-async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", agy_path: str) -> str | None:
+async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", agent: "Agent") -> str | None:
     known = _MODEL_HASHES.get(target_hash)
     if known:
         return known
     # After a restart the map is empty: re-derive from agy's list and known defaults.
-    candidates = [m[0] for m in await get_available_models_async(agy_path)]
-    candidates += [m[0] for m in FALLBACK_MODELS] + [cs.model, cfg.agy.model]
+    candidates = [m[0] for m in await agent.list_models()]
+    candidates += [m[0] for m in agent.fallback_models] + [cs.model, cfg.agy.model]
     return next((m for m in candidates if m and _model_hash(m) == target_hash), None)
 
 
-async def _select_conversation(cs: "ChatState", cfg: "Config", cid: str) -> BridgeReply:
+async def _select_conversation(cs: "ChatState", cfg: "Config", cid: str, agent: "Agent") -> BridgeReply:
     if not is_valid_conversation_id(cid):
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
-    found, paths = await asyncio.to_thread(agy_sessions.conversation_workspace, cid)
+    found, paths = await asyncio.to_thread(agent.session_workspace, cid)
     if not found:
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
     if paths:
@@ -584,17 +547,17 @@ async def handle_callback(
     cq: "CallbackQuery",
     cs: "ChatState",
     cfg: "Config",
-    agy_path: str = "agy",
 ) -> BridgeReply:
     """Handle inline-keyboard button taps. Always returns a reply to render."""
     data = cq.data
+    agent = registry.agent_for(cs, cfg)
 
     if data == "nav:status":
         return BridgeReply(render_status(cs, cfg))
     if data == "nav:settings":
         return _render_settings(cs, cfg)
     if data == "nav:model":
-        models = await get_available_models_async(agy_path)
+        models = await agent.list_models()
         return _render_model_picker(cs, cfg, models=models)
     if data == "nav:mode":
         return _render_mode_picker(cs, cfg)
@@ -602,15 +565,15 @@ async def handle_callback(
         return _render_effort_picker(cs, cfg)
     if data == "nav:projects" or data.startswith("nav:projects:"):
         offset = _parse_offset(data[len("nav:projects:"):]) if data.startswith("nav:projects:") else 0
-        return await asyncio.to_thread(_render_projects_picker, cs, offset)
+        return await asyncio.to_thread(_render_projects_picker, cs, offset, agent=agent)
     if data.startswith("proj:"):
         dir_hash = data[5:]
         if not _DIR_HASH_RE.match(dir_hash):
             return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
-        return await asyncio.to_thread(_render_project_chats_picker, cs, dir_hash)
+        return await asyncio.to_thread(_render_project_chats_picker, cs, dir_hash, agent=agent)
     if data.startswith("newchat:"):
         dir_hash = data[8:]
-        all_projects = await asyncio.to_thread(agy_sessions.recent_projects)
+        all_projects = await asyncio.to_thread(agent.list_projects)
         target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
         if target_proj:
             if not _is_existing_dir(target_proj["dir_path"]):
@@ -641,10 +604,10 @@ async def handle_callback(
 
     if data.startswith("Ph:"):
         target_hash = data[3:]
-        cid = _CONV_HASHES.get(target_hash) or await asyncio.to_thread(agy_sessions.find_conversation_by_hash, target_hash)
-        return await _select_conversation(cs, cfg, cid or "")
+        cid = _CONV_HASHES.get(target_hash) or await asyncio.to_thread(agent.find_session_by_hash, target_hash)
+        return await _select_conversation(cs, cfg, cid or "", agent)
     if data.startswith("P:"):
-        return await _select_conversation(cs, cfg, data[2:])
+        return await _select_conversation(cs, cfg, data[2:], agent)
 
     if data.startswith("m:") or data.startswith("mh:"):
         if data.startswith("m:"):
@@ -658,7 +621,7 @@ async def handle_callback(
             else:
                 toast = t("toast_unknown_choice")
         else:
-            matched_model = await _resolve_model_hash(data[3:], cs, cfg, agy_path)
+            matched_model = await _resolve_model_hash(data[3:], cs, cfg, agent)
             if matched_model and is_valid_model(matched_model):
                 cs.model = matched_model
                 toast = t("toast_model", value=matched_model)

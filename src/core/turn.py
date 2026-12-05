@@ -1,4 +1,4 @@
-"""Turn execution — one agy turn over the ACP or print backend, with inline status."""
+"""Turn execution — one agent turn (via the agent registry) with inline status."""
 from __future__ import annotations
 
 import asyncio
@@ -6,27 +6,21 @@ import logging
 import posixpath
 import re
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src.acp import client as acp_client, permissions as acp_permissions
-from src.agents.agy import errors as agy_errors, usage as agy_usage
-from src.acp.client import AcpStartError
-from src.agents.agy.acp import run_agy_acp
+from src.acp import permissions as acp_permissions
+import src.agents.registry as registry
+from src.agents.base import TurnHooks, TurnRequest, TurnResult
 from src.core.options import (
     DEFAULT_PERMISSION_TIMEOUT,
-    DEFAULT_PRINT_TIMEOUT,
     is_valid_conversation_id,
     parse_duration_seconds,
 )
-from src.agents.agy.options import normalize_duration_flag, outer_timeout_seconds
-from src.agents.agy.print_runner import run_agy
-from src.agents.base import TurnResult
 from src.core.skills_gate import gate_prompt
 from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.agents.agy.usage import UsageBucket
+    from src.agents.base import Agent
     from src.core.config import Config
     from src.core.daemon import _TelegramLike
     from src.core.state import ChatState
@@ -34,11 +28,8 @@ if TYPE_CHECKING:
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 # Legacy fixed cap, kept for importers; turns now derive their hard timeout
-# from the chat's --print-timeout (see _run_agy_with_retry).
+# from the chat's --print-timeout (see AgyAgent.run_turn).
 AGY_TIMEOUT_S = 900.0
-# A slow `agy usage` must never delay the reply; the fetch keeps running to warm the cache.
-_USAGE_FETCH_TIMEOUT_S = 2.0
-_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 def _format_tokens(n: int) -> str:
@@ -121,34 +112,6 @@ def format_usage_footer(
     if quota_text:
         return f"📊 `{token_str}` • `{quota_text}`"
     return f"📊 `{token_str}`"
-
-
-async def _fetch_usage_buckets(agy_path: str) -> list[UsageBucket] | None:
-    """`agy usage --json` buckets, or None if unavailable within a short budget."""
-    task = asyncio.ensure_future(agy_usage.fetch_usage(agy_path))
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=_USAGE_FETCH_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
-        task.add_done_callback(lambda tk: tk.cancelled() or tk.exception())
-        return None
-    except Exception as exc:  # noqa: BLE001 - quota is decoration, never fail a turn
-        LOG.debug("agy usage fetch failed: %s", exc)
-        return None
-
-
-async def _footer_quota(agy_path: str, model_name: str) -> str:
-    """Quota text for the footer: `agy usage` buckets, else the legacy cache file."""
-    buckets = await _fetch_usage_buckets(agy_path)
-    try:
-        if buckets is not None:
-            return agy_usage.quota_from_buckets(buckets, model_name)
-        cache_path = Path.home() / ".gemini" / "tmp" / "real_quota_cache.json"
-        return agy_usage.quota_from_cache_file(cache_path, model_name)
-    except Exception as e:
-        LOG.debug("Failed reading quota for footer: %s", e)
-        return ""
 
 
 class _StopSet(set[asyncio.Event]):
@@ -402,11 +365,12 @@ def _record_conversation(cs: "ChatState", cid: str, prompt: str) -> None:
     cs.projects = projects[:10]
 
 
-async def execute_agy(
+async def execute_turn(
     tg: "_TelegramLike", chat_id: int, prompt: str, msg: "InboundMessage",
-    cs: "ChatState", cfg: "Config", agy_path: str,
+    cs: "ChatState", cfg: "Config",
 ) -> tuple[str, int]:
-    """Run one agy turn with inline status."""
+    """Run one agent turn with inline status."""
+    agent = registry.agent_for(cs, cfg)
     # The skills directive goes to agy only; project snippets keep the user's prompt.
     raw_prompt = prompt
     gated_prompt = gate_prompt(prompt, getattr(msg, "text", "") or "")
@@ -515,11 +479,11 @@ async def execute_agy(
     turn_start = time.perf_counter()
     model_before = cs.model
     try:
-        result = await _run_agy_with_retry(
+        result = await _run_with_retry(
             prompt=gated_prompt,
             cs=cs,
             cfg=cfg,
-            agy_path=agy_path,
+            agent=agent,
             stop_event=stop_event,
             on_event=handle_event,
             updater=updater,
@@ -564,7 +528,7 @@ async def execute_agy(
 
     if result.exit_code == 0 and reply_text and result.usage:
         model_name = cs.model or cfg.agy.model or ""
-        quota = await _footer_quota(agy_path, model_name)
+        quota = await agent.footer_quota(model_name)
         footer = format_usage_footer(result.usage, llm_calls=tool_calls + 1, quota_text=quota)
         if footer:
             reply_text = f"{reply_text.rstrip()}\n\n{footer}"
@@ -585,10 +549,6 @@ _INSTANT_RETRIES = 3
 _DELAYED_RETRIES = 7
 _MAX_RETRIES = _INSTANT_RETRIES + _DELAYED_RETRIES
 _RETRY_DELAY_S = 5.0
-
-def _backend(cfg: "Config") -> str:
-    return getattr(cfg.agy, "backend", "print")
-
 
 def _permission_timeout_seconds(cfg: "Config") -> float | None:
     """Auto-deny delay for approval buttons; None (``0``) waits for the turn timeout."""
@@ -614,18 +574,18 @@ def _as_stopped(result: "TurnResult") -> "TurnResult":
     )
 
 
-async def _run_agy_with_retry(
+async def _run_with_retry(
     prompt: str,
     *,
     cs: "ChatState",
     cfg: "Config",
-    agy_path: str,
+    agent: "Agent",
     stop_event: asyncio.Event,
     on_event: object,
     updater: object,
     on_permission: object = None,
 ) -> "TurnResult":
-    """Run agy, retrying on transient errors and server busy.
+    """Run the agent, retrying on transient errors and server busy.
 
     Retry schedule:
     - 3 attempts immediately (0s delay)
@@ -635,54 +595,25 @@ async def _run_agy_with_retry(
     - An unknown model (e.g. a retired slug persisted in state) falls back
       once per level: chat override (cleared) -> config model -> agy default.
     """
-    try:
-        print_timeout = normalize_duration_flag(cs.print_timeout or DEFAULT_PRINT_TIMEOUT)
-    except ValueError:
-        print_timeout = DEFAULT_PRINT_TIMEOUT
-    # agy exits 3 on its own timeout first; the asyncio timeout is only a hard backstop.
-    outer_timeout = outer_timeout_seconds(print_timeout)
     attempt = 0
     model = cs.model or cfg.agy.model
+    hooks = TurnHooks(stop_event=stop_event, on_event=on_event, on_permission=on_permission)
 
     while True:
-        result = None
-        client = acp_client.get_active_client() if _backend(cfg) == "acp" else None
-        if client is not None:
-            try:
-                result = await run_agy_acp(
-                    client,
-                    prompt,
-                    chat_dir=cs.chat_dir,
-                    has_session=cs.has_session,
-                    model=model,
-                    mode=cs.mode or cfg.agy.mode,
-                    effort=cs.effort,
-                    conversation_id=cs.conversation_id if cs.has_session else "",
-                    # The chat's /timeout is the turn limit itself; ACP cancels cleanly on expiry.
-                    timeout=parse_duration_seconds(print_timeout),
-                    on_event=on_event,
-                    stop_event=stop_event,
-                    on_permission=on_permission,
-                )
-            except AcpStartError as exc:
-                LOG.error("agy acp unavailable (%s); using print mode for this turn", exc)
-        if result is None:
-            result = await run_agy(
-                prompt=prompt,
-                chat_dir=cs.chat_dir,
-                has_session=cs.has_session,
-                model=model,
-                mode=cs.mode or cfg.agy.mode,
-                agy_path=agy_path,
-                timeout=outer_timeout,
-                effort=cs.effort,
-                print_timeout=print_timeout,
-                conversation_id=cs.conversation_id if cs.has_session else "",
-                on_event=on_event,
-                stop_event=stop_event,
-            )
+        req = TurnRequest(
+            prompt=prompt,
+            chat_dir=cs.chat_dir,
+            has_session=cs.has_session,
+            session_id=cs.conversation_id if cs.has_session else "",
+            model=model,
+            mode=cs.mode or cfg.agy.mode,
+            effort=cs.effort,
+            timeout=cs.print_timeout,
+            cfg=cfg,
+        )
+        result = await agent.run_turn(req, hooks)
 
-        kind = agy_errors.classify(result)
+        kind = agent.classify(result)
         if kind == "session_not_found" and cs.has_session:
             # Forget the stale ID so the next message starts a fresh session.
             LOG.warning("agy conversation not found; clearing session for chat_dir=%s", cs.chat_dir)

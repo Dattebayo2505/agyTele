@@ -29,6 +29,7 @@ from src.core.commands import handle_callback
 from src.core.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
 from src.core.state import ChatState
 from src.core.telegram import CallbackQuery
+from src.agents.agy.agent import AgyAgent
 from src.agents.agy.errors import (
     _is_conversation_not_found,
     _is_invalid_model,
@@ -36,8 +37,8 @@ from src.agents.agy.errors import (
 )
 from src.core.turn import (
     StatusUpdater,
-    _run_agy_with_retry,
-    execute_agy,
+    _run_with_retry,
+    execute_turn,
 )
 
 FAKE_AGENT = str(Path(__file__).with_name("fake_acp_agent.py"))
@@ -765,7 +766,7 @@ class _Msg:
 async def test_execute_agy_over_acp_end_to_end(client: AcpClient, tmp_path: Path) -> None:
     acp_client.set_active_client(client)
     cs = ChatState(chat_dir=str(tmp_path))
-    text, code = await execute_agy(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"), "agy")
+    text, code = await execute_turn(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"))
     assert code == 0
     assert text.startswith("Hello world")
     assert "In: 100" in text  # usage footer from mapped ACP usage
@@ -780,9 +781,9 @@ async def test_print_backend_ignores_active_client(client: AcpClient, tmp_path: 
         calls.append(prompt)
         return TurnResult(text="print reply", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir=str(tmp_path))
-    result = await _run_agy_with_retry("hi", cs=cs, cfg=_cfg(backend="print"), agy_path="agy",
+    result = await _run_with_retry("hi", cs=cs, cfg=_cfg(backend="print"), agent=AgyAgent("agy"),
                                        stop_event=asyncio.Event(), on_event=None, updater=None)
     assert result.text == "print reply" and calls == ["hi"]
 
@@ -795,11 +796,11 @@ async def test_acp_start_failure_falls_back_to_print(tmp_path: Path, monkeypatch
         return TurnResult(text="print reply", exit_code=0, stderr="")
 
     acp_client.set_active_client(AcpClient("agy"))
-    monkeypatch.setattr("src.core.turn.run_agy_acp", broken)
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy_acp", broken)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     try:
-        result = await _run_agy_with_retry("hi", cs=ChatState(chat_dir=str(tmp_path)), cfg=_cfg(),
-                                           agy_path="agy", stop_event=asyncio.Event(),
+        result = await _run_with_retry("hi", cs=ChatState(chat_dir=str(tmp_path)), cfg=_cfg(),
+                                           agent=AgyAgent("agy"), stop_event=asyncio.Event(),
                                            on_event=None, updater=None)
     finally:
         acp_client.set_active_client(None)
@@ -809,7 +810,7 @@ async def test_acp_start_failure_falls_back_to_print(tmp_path: Path, monkeypatch
 async def test_stale_model_heals_over_acp(client: AcpClient, tmp_path: Path) -> None:
     acp_client.set_active_client(client)
     cs = ChatState(chat_dir=str(tmp_path), model="retired-model")
-    result = await _run_agy_with_retry("settings", cs=cs, cfg=_cfg(), agy_path="agy",
+    result = await _run_with_retry("settings", cs=cs, cfg=_cfg(), agent=AgyAgent("agy"),
                                        stop_event=asyncio.Event(), on_event=None, updater=None)
     assert result.exit_code == 0
     assert result.text.startswith("model=fake-model-high")
@@ -817,11 +818,14 @@ async def test_stale_model_heals_over_acp(client: AcpClient, tmp_path: Path) -> 
 
 
 async def test_daemon_start_helper_falls_back(tmp_path: Path) -> None:
-    from src.core.daemon import _start_acp_backend, _stop_acp_backend
-    assert await _start_acp_backend(_cfg(backend="print"), "agy", tmp_path) is None
-    assert await _start_acp_backend(_cfg(backend="acp"), str(tmp_path / "missing-agy"), tmp_path) is None
+    printing = AgyAgent("agy", chats_root=tmp_path)
+    await printing.start(_cfg(backend="print"))
+    assert printing._acp is None
+    broken = AgyAgent(str(tmp_path / "missing-agy"), chats_root=tmp_path)
+    await broken.start(_cfg(backend="acp"))
+    assert broken._acp is None
     assert acp_client.get_active_client() is None
-    await _stop_acp_backend(None)
+    await broken.close()
 
 
 async def test_client_uses_injected_command_and_label(tmp_path: Path) -> None:

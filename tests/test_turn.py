@@ -15,7 +15,7 @@ from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.state import ChatState
 from src.core.turn import (
     _format_tokens,
-    execute_agy,
+    execute_turn,
     format_usage_footer,
     get_context_window_size,
 )
@@ -23,7 +23,7 @@ from src.core.turn import (
 
 @pytest.fixture(autouse=True)
 def _no_real_agy_usage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """execute_agy fetches `agy usage --json` for the footer; never spawn real agy."""
+    """execute_turn fetches `agy usage --json` for the footer; never spawn real agy."""
     async def fake_fetch_usage(*_: Any, **__: Any) -> None:
         return None
 
@@ -62,12 +62,12 @@ async def test_execute_agy_returns_reply_and_records_metrics(monkeypatch: pytest
         await asyncio.sleep(0.01)
         return TurnResult(text="reply text", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg)
 
     assert code == 0
     assert text == "reply text"
@@ -81,12 +81,12 @@ async def test_execute_agy_returns_timeout_reply(monkeypatch: pytest.MonkeyPatch
     async def fake_run_agy(**_: Any) -> TurnResult:
         return TurnResult(text="", exit_code=124, stderr="timeout")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "", _FakeMsg(), cs, cfg)
     assert code == 124
     assert text == ""
 
@@ -101,12 +101,12 @@ async def test_execute_agy_retries_on_servers_busy(monkeypatch: pytest.MonkeyPat
             return TurnResult(text="", exit_code=1, stderr="The model API is currently overloaded and servers are busy")
         return TurnResult(text="recovered reply", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "test", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "test", _FakeMsg(), cs, cfg)
     assert code == 0
     assert text == "recovered reply"
     assert attempts == 4
@@ -120,12 +120,12 @@ async def test_execute_agy_does_not_retry_on_quota_error(monkeypatch: pytest.Mon
         attempts += 1
         return TurnResult(text="", exit_code=1, stderr="Resource has been exhausted: quota exceeded")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "test", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "test", _FakeMsg(), cs, cfg)
     assert code == 1
     assert attempts == 1  # No retries on quota exceeded
 
@@ -138,13 +138,13 @@ async def test_execute_agy_gives_up_after_max_retries(monkeypatch: pytest.Monkey
         attempts += 1
         return TurnResult(text="", exit_code=1, stderr="server is busy")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 0.001)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "test", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "test", _FakeMsg(), cs, cfg)
     assert code == 1
     assert attempts == 11  # 1 initial + 10 retries = 11 total attempts
 
@@ -213,14 +213,14 @@ async def test_execute_agy_footer_uses_fetched_usage(monkeypatch: pytest.MonkeyP
     import src.agents.agy.usage as agy_usage
 
     monkeypatch.undo()  # drop the autouse fetch_usage stub; stub the subprocess layer instead
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr(agy_usage, "_run_usage", fake_run_usage)
     agy_usage.clear_cache()
     try:
         tg = _FakeTG()
         cs = ChatState(chat_dir=str(tmp_path))
         cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-        text, code = await execute_agy(tg, 42, "hello", _FakeMsg(), cs, cfg, "agy")
+        text, code = await execute_turn(tg, 42, "hello", _FakeMsg(), cs, cfg)
     finally:
         agy_usage.clear_cache()
     assert code == 0
@@ -237,13 +237,13 @@ async def test_execute_agy_slow_usage_fetch_never_blocks_reply(monkeypatch: pyte
         await release.wait()
         return None
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr("src.agents.agy.usage.fetch_usage", slow_fetch)
-    monkeypatch.setattr("src.core.turn._USAGE_FETCH_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("src.agents.agy.agent._USAGE_FETCH_TIMEOUT_S", 0.05)
     cs = ChatState(chat_dir=str(tmp_path))
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
     text, code = await asyncio.wait_for(
-        execute_agy(_FakeTG(), 42, "hello", _FakeMsg(), cs, cfg, "agy"), timeout=5.0
+        execute_turn(_FakeTG(), 42, "hello", _FakeMsg(), cs, cfg), timeout=5.0
     )
     release.set()
     await asyncio.sleep(0)
@@ -268,14 +268,14 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
             usage={"input_tokens": 129900, "output_tokens": 100, "total_tokens": 130000},
         )
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir=str(tmp_path), model="gemini-3.7-flash-high")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg)
 
     assert code == 0
     assert text == "Here is your answer.\n\n📊 `In: 129.9k • Out: 100` • `14% used (Reset in 4h33m)`"
@@ -345,12 +345,12 @@ async def test_execute_agy_does_not_retry_on_empty_text_exit_zero(monkeypatch: p
         attempts += 1
         return TurnResult(text="", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
-    text, code = await execute_agy(tg, 42, "silent command", _FakeMsg(), cs, cfg, "/usr/bin/agy")
+    text, code = await execute_turn(tg, 42, "silent command", _FakeMsg(), cs, cfg)
     assert code == 0
     assert text == ""
     assert attempts == 1  # Exactly 1 attempt, no 10 prompt retries!
@@ -370,15 +370,15 @@ async def test_concurrent_turns_active_stops(monkeypatch: pytest.MonkeyPatch) ->
             return TurnResult(text="stopped", exit_code=130, stderr="[stopped by user]")
         return TurnResult(text="done", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir="/tmp/chat")
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
 
     chat_id = 999
-    task0 = asyncio.create_task(execute_agy(tg, chat_id, "0", _FakeMsg(), cs, cfg, "/usr/bin/agy"))
-    task1 = asyncio.create_task(execute_agy(tg, chat_id, "1", _FakeMsg(), cs, cfg, "/usr/bin/agy"))
+    task0 = asyncio.create_task(execute_turn(tg, chat_id, "0", _FakeMsg(), cs, cfg))
+    task1 = asyncio.create_task(execute_turn(tg, chat_id, "1", _FakeMsg(), cs, cfg))
 
     # Bounded waits so a regression fails fast instead of hanging the suite.
     await asyncio.wait_for(
@@ -418,9 +418,9 @@ async def test_execute_agy_projects_snippet_excludes_skills_directive(monkeypatc
         await on_event({"event": "init", "conversation_id": _CID})
         return TurnResult(text="done", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
-    await execute_agy(_FakeTG(), 42, "hello there", _FakeMsg(text="hello there"), cs, _cfg(), "agy")
+    await execute_turn(_FakeTG(), 42, "hello there", _FakeMsg(text="hello there"), cs, _cfg())
     assert cs.conversation_id == _CID
     assert cs.projects == [{"id": _CID, "snippet": "hello there"}]
 
@@ -430,9 +430,9 @@ async def test_execute_agy_failed_first_turn_does_not_persist_conversation(monke
         await on_event({"event": "init", "conversation_id": _CID})
         return TurnResult(text="", exit_code=1, stderr="", error="quota exceeded")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
-    await execute_agy(_FakeTG(), 42, "hello", _FakeMsg(), cs, _cfg(), "agy")
+    await execute_turn(_FakeTG(), 42, "hello", _FakeMsg(), cs, _cfg())
     assert cs.conversation_id == ""
     assert cs.projects == []
 
@@ -442,9 +442,9 @@ async def test_execute_agy_ignores_flag_like_conversation_id(monkeypatch: pytest
         await on_event({"event": "init", "conversation_id": "--evil"})
         return TurnResult(text="done", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
-    await execute_agy(_FakeTG(), 42, "hello", _FakeMsg(), cs, _cfg(), "agy")
+    await execute_turn(_FakeTG(), 42, "hello", _FakeMsg(), cs, _cfg())
     assert cs.conversation_id == ""
 
 
@@ -457,8 +457,8 @@ async def test_execute_agy_surfaces_sanitized_error(monkeypatch: pytest.MonkeyPa
             error=f"\x1b[31mHTTP 400 INVALID_ARGUMENT\x1b[0m: bad request {token}",
         )
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
-    text, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
+    text, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     assert code == 1
     assert "HTTP 400 INVALID_ARGUMENT: bad request [redacted]" in text
     assert "\x1b" not in text and token not in text
@@ -468,9 +468,9 @@ async def test_execute_agy_surfaces_stderr_error_line(monkeypatch: pytest.Monkey
     async def fake_run_agy(**_: Any) -> TurnResult:
         return TurnResult(text="", exit_code=1, stderr="Fetching...\nError: model not available\nbye")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 0.001)
-    text, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    text, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     assert code == 1
     assert text.endswith("Error: model not available")
 
@@ -485,8 +485,8 @@ async def test_execute_agy_print_timeout_exit_3_reports_timeout(monkeypatch: pyt
         attempts += 1
         return TurnResult(text="", exit_code=3, stderr="[agy] print timeout", finished_reason="print_timeout")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
-    text, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
+    text, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     assert attempts == 1
     assert code == 3
     assert text == t("turn_timed_out")
@@ -508,9 +508,9 @@ async def test_run_agy_receives_normalized_timeouts(
         seen.update(kwargs)
         return TurnResult(text="ok", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/c", print_timeout=stored)
-    await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), cs, _cfg(), "agy")
+    await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), cs, _cfg())
     assert seen["print_timeout"] == flag
     assert seen["timeout"] == outer
 
@@ -543,9 +543,9 @@ async def test_conversation_not_found_clears_session_without_retry(monkeypatch: 
         assert kwargs["conversation_id"] == _CID
         return TurnResult(text="", exit_code=1, stderr=f"Error: conversation {_CID} not found")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/c", has_session=True, conversation_id=_CID)
-    _, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), cs, _cfg(), "agy")
+    _, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), cs, _cfg())
     assert attempts == 1
     assert code == 1
     assert cs.conversation_id == ""
@@ -567,10 +567,10 @@ async def test_stop_during_retry_delay_returns_130(monkeypatch: pytest.MonkeyPat
             in_backoff.set()
         return TurnResult(text="", exit_code=1, stderr="server busy")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 10.0)
     task = asyncio.create_task(
-        execute_agy(_FakeTG(), 77, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+        execute_turn(_FakeTG(), 77, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     )
     await asyncio.wait_for(in_backoff.wait(), timeout=5.0)
     await asyncio.sleep(0.01)
@@ -611,8 +611,8 @@ async def test_execute_agy_handles_null_event_fields(monkeypatch: pytest.MonkeyP
             "tool_info": {"parameters": {"AbsolutePath": "D:\\work\\notes.md"}}}})
         return TurnResult(text="done", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
-    text, code = await execute_agy(_TG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
+    text, code = await execute_turn(_TG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     assert code == 0 and text == "done"
     assert any("unknown" in e for e in edits)
 
@@ -652,7 +652,7 @@ async def test_stale_persisted_chat_model_self_heals(monkeypatch: pytest.MonkeyP
     from src.core.state import load_state
 
     calls: list[str] = []
-    monkeypatch.setattr("src.core.turn.run_agy", _fake_agy_validating_models(calls))
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", _fake_agy_validating_models(calls))
     chats_root = tmp_path / "chats"
     (chats_root / "42").mkdir(parents=True)
     state_path = tmp_path / "state.json"
@@ -661,7 +661,7 @@ async def test_stale_persisted_chat_model_self_heals(monkeypatch: pytest.MonkeyP
     }}}))
     cs = load_state(state_path, chats_root).chats[42]
 
-    text, code = await execute_agy(_FakeTG(), 42, "Hello", _FakeMsg(text="Hello"), cs, _cfg(), "agy")
+    text, code = await execute_turn(_FakeTG(), 42, "Hello", _FakeMsg(text="Hello"), cs, _cfg())
 
     assert code == 0
     assert calls == [_STALE_MODEL, ""]  # no retry storm; one fallback run on the default
@@ -672,11 +672,11 @@ async def test_stale_persisted_chat_model_self_heals(monkeypatch: pytest.MonkeyP
 
 async def test_stale_config_model_falls_back_to_agy_default(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr("src.core.turn.run_agy", _fake_agy_validating_models(calls))
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", _fake_agy_validating_models(calls))
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig(model=_STALE_MODEL))
     cs = ChatState(chat_dir="/tmp/c", model="gemini-3.5-flash")
 
-    _, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), cs, cfg, "agy")
+    _, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), cs, cfg)
 
     assert code == 0
     assert calls == ["gemini-3.5-flash", _STALE_MODEL, ""]
@@ -686,9 +686,9 @@ async def test_stale_config_model_falls_back_to_agy_default(monkeypatch: pytest.
 
 async def test_invalid_model_with_no_fallback_fails_once(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr("src.core.turn.run_agy", _fake_agy_validating_models(calls, known=()))
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", _fake_agy_validating_models(calls, known=()))
 
-    text, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    text, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
 
     assert code == 1
     assert calls == [""]
@@ -708,7 +708,7 @@ def _load_frames(name: str) -> list[dict]:
 async def _replay_turn(
     monkeypatch: pytest.MonkeyPatch, frames: list[dict]
 ) -> tuple[list[str], list[int]]:
-    """Feed `frames` through execute_agy; return status texts and the footer's llm_calls."""
+    """Feed `frames` through execute_turn; return status texts and the footer's llm_calls."""
     statuses: list[str] = []
     calls_seen: list[int] = []
 
@@ -725,9 +725,9 @@ async def _replay_turn(
         return ""
 
     monkeypatch.setattr("src.core.turn.StatusUpdater.update", record_update)
-    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn.format_usage_footer", fake_footer)
-    _, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    _, code = await execute_turn(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg())
     assert code == 0
     return statuses, calls_seen
 
