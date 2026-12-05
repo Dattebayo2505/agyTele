@@ -763,8 +763,8 @@ async def test_stop_uses_stop_chat(monkeypatch) -> None:
 
 
 async def test_usage_command_renders_buckets(monkeypatch) -> None:
-    import src.agy_usage
-    from src.agy_usage import UsageBucket
+    import src.agents.agy.usage
+    from src.agents.agy.usage import UsageBucket
 
     seen: list[str] = []
 
@@ -776,7 +776,7 @@ async def test_usage_command_renders_buckets(monkeypatch) -> None:
             UsageBucket("Other", "", "x", "", "", None, ""),
         ]
 
-    monkeypatch.setattr(src.agy_usage, "fetch_usage", fake_fetch)
+    monkeypatch.setattr(src.agents.agy.usage, "fetch_usage", fake_fetch)
     reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg(), agy_path="/opt/agy")
     assert seen == ["/opt/agy"]
     assert "Gemini Models" in reply.text and "Other" in reply.text
@@ -786,12 +786,12 @@ async def test_usage_command_renders_buckets(monkeypatch) -> None:
 
 
 async def test_usage_command_unavailable(monkeypatch) -> None:
-    import src.agy_usage
+    import src.agents.agy.usage
 
     async def fake_fetch(agy_path: str = "agy", **kw):
         return None
 
-    monkeypatch.setattr(src.agy_usage, "fetch_usage", fake_fetch)
+    monkeypatch.setattr(src.agents.agy.usage, "fetch_usage", fake_fetch)
     reply = await handle_text_command(_FakeMsg("/usage"), _state(), _cfg())
     assert "unavailable" in reply.text.lower()
 

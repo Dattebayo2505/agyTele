@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from src import agy_usage
-from src.agy_usage import UsageBucket, fetch_usage, parse_usage_json
+from src.agents.agy import usage as agy_usage
+from src.agents.agy.usage import UsageBucket, fetch_usage, parse_usage_json
 
 _SAMPLE = {
     "status": "SUCCESS",

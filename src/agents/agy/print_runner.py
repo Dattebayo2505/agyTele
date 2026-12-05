@@ -18,9 +18,9 @@ import logging
 import os
 import shutil
 from contextlib import aclosing
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from src.agents.base import TurnResult
 from src.acp.proc import iter_lines as _iter_lines, kill_tree as _kill
 from src.core import platform_compat as compat
 from src.core.options import (
@@ -51,17 +51,6 @@ _STDERR_CAP_BYTES = 262_144  # 256 KiB
 _READ_CHUNK_BYTES = 65_536
 # How long to let pipes drain after the child exits or is killed.
 _DRAIN_GRACE_S = 5.0
-
-
-@dataclass(frozen=True)
-class AgyResult:
-    text: str
-    exit_code: int
-    stderr: str
-    usage: dict[str, int] | None = None
-    error: str = ""  # result.error from stream-json, coerced to str
-    finished_reason: str = ""  # e.g. "print_timeout", "interrupted"
-    denied_actions: tuple[str, ...] = ()  # soft-denied protected actions
 
 
 def _build_args(
@@ -174,7 +163,7 @@ async def run_agy(
     conversation_id: str = "",
     on_event: Callable[[dict], Awaitable[None]] | None = None,
     stop_event: asyncio.Event | None = None,
-) -> AgyResult:
+) -> TurnResult:
     """Run agy in print mode, optionally streaming JSON events to `on_event`.
 
     `timeout=None` means no asyncio-level timeout (agy's own
@@ -210,7 +199,7 @@ async def run_agy(
             **compat.spawn_kwargs(),
         )
     except Exception as e:
-        return AgyResult(text="", exit_code=-1, stderr=str(e))
+        return TurnResult(text="", exit_code=-1, stderr=str(e))
 
     stdout_buf = bytearray()
     stdout_truncated = False
@@ -371,7 +360,7 @@ async def run_agy(
     if outcome == "stopped":
         text = collected_text()
         text = (text + "\n\n" if text else "") + t("stopped_by_user")
-        return AgyResult(
+        return TurnResult(
             text=text,
             exit_code=130,
             stderr=collected_stderr("[stopped by user]"),
@@ -381,7 +370,7 @@ async def run_agy(
             denied_actions=final_denied,
         )
     if outcome == "timeout":
-        return AgyResult(
+        return TurnResult(
             text=collected_text(),
             exit_code=124,
             stderr=collected_stderr(f"agy timed out after {timeout}s"),
@@ -392,7 +381,7 @@ async def run_agy(
         )
 
     exit_code = process.returncode if process.returncode is not None else -1
-    return AgyResult(
+    return TurnResult(
         text=collected_text(),
         exit_code=exit_code,
         stderr=collected_stderr(),

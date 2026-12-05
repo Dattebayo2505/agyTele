@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.acp import client as acp_client, permissions as acp_permissions
-from src import agy_usage
+from src.agents.agy import usage as agy_usage
 from src.acp.client import AcpStartError
-from src.acp_runner import run_agy_acp
+from src.agents.agy.acp import run_agy_acp
 from src.core.options import (
     DEFAULT_PERMISSION_TIMEOUT,
     DEFAULT_PRINT_TIMEOUT,
@@ -22,12 +22,13 @@ from src.core.options import (
     parse_duration_seconds,
 )
 from src.agents.agy.options import normalize_duration_flag, outer_timeout_seconds
-from src.agy_runner import AgyResult, run_agy
+from src.agents.agy.print_runner import run_agy
+from src.agents.base import TurnResult
 from src.core.skills_gate import gate_prompt
 from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.agy_usage import UsageBucket
+    from src.agents.agy.usage import UsageBucket
     from src.core.config import Config
     from src.core.daemon import _TelegramLike
     from src.core.state import ChatState
@@ -482,7 +483,7 @@ def _sanitize_error_line(line: str) -> str:
     return line
 
 
-def _error_detail(result: AgyResult) -> str:
+def _error_detail(result: TurnResult) -> str:
     """Sanitized API error, else the first meaningful stderr error line."""
     if result.error:
         detail = _sanitize_error_line(result.error)
@@ -753,34 +754,34 @@ def _permission_timeout_seconds(cfg: "Config") -> float | None:
         return parse_duration_seconds(DEFAULT_PERMISSION_TIMEOUT)
 
 
-def _error_haystack(result: "AgyResult") -> str:
+def _error_haystack(result: "TurnResult") -> str:
     return f"{result.error or ''} {result.stderr or ''} {result.text or ''}".lower()
 
 
-def _is_quota_error(result: "AgyResult") -> bool:
+def _is_quota_error(result: "TurnResult") -> bool:
     """Return True when error indicates permanent quota/credits exhaustion."""
     haystack = _error_haystack(result)
     return any(p in haystack for p in _QUOTA_PHRASES)
 
 
-def _is_permanent_error(result: "AgyResult") -> bool:
+def _is_permanent_error(result: "TurnResult") -> bool:
     haystack = _error_haystack(result)
     return any(p in haystack for p in _PERMANENT_PHRASES)
 
 
-def _is_conversation_not_found(result: "AgyResult") -> bool:
+def _is_conversation_not_found(result: "TurnResult") -> bool:
     if result.exit_code == 0:
         return False
     return bool(_CONVERSATION_NOT_FOUND_RE.search(f"{result.error or ''}\n{result.stderr or ''}"))
 
 
-def _is_invalid_model(result: "AgyResult") -> bool:
+def _is_invalid_model(result: "TurnResult") -> bool:
     if result.exit_code == 0:
         return False
     return bool(_INVALID_MODEL_RE.search(f"{result.error or ''}\n{result.stderr or ''}"))
 
 
-def _is_retryable_failure(result: "AgyResult") -> bool:
+def _is_retryable_failure(result: "TurnResult") -> bool:
     """Check if the agy result is a failure that should be retried."""
     # Success, CLI usage errors, timeouts and user stops — never retried.
     if result.exit_code in _NON_RETRYABLE_EXIT_CODES:
@@ -797,11 +798,11 @@ def _is_retryable_failure(result: "AgyResult") -> bool:
     return True
 
 
-def _as_stopped(result: "AgyResult") -> "AgyResult":
+def _as_stopped(result: "TurnResult") -> "TurnResult":
     """Report a user stop as exit 130 even if the last attempt failed differently."""
     if result.exit_code == 130:
         return result
-    return AgyResult(
+    return TurnResult(
         text=(result.text + "\n\n" if result.text else "") + t("stopped_by_user"),
         exit_code=130,
         stderr=(result.stderr + "\n" if result.stderr else "") + "[stopped by user]",
@@ -822,7 +823,7 @@ async def _run_agy_with_retry(
     on_event: object,
     updater: object,
     on_permission: object = None,
-) -> "AgyResult":
+) -> "TurnResult":
     """Run agy, retrying on transient errors and server busy.
 
     Retry schedule:

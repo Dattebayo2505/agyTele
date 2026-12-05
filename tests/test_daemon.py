@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from src.agy_runner import AgyResult
+from src.agents.base import TurnResult
 from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.daemon import DaemonInfo, run
 from src.core.state import load_state
@@ -217,7 +217,7 @@ async def test_run_logs_one_line_per_turn(
 ) -> None:
     import logging
 
-    from src.agy_runner import AgyResult
+    from src.agents.base import TurnResult
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("ping", update_id=500)]],
@@ -227,8 +227,8 @@ async def test_run_logs_one_line_per_turn(
     stop = asyncio.Event()
     asyncio.get_running_loop().call_later(0.2, stop.set)
 
-    async def fake_run_agy(**kwargs: Any) -> AgyResult:
-        return AgyResult(text=f"echo:{kwargs['prompt']}", exit_code=0, stderr="")
+    async def fake_run_agy(**kwargs: Any) -> TurnResult:
+        return TurnResult(text=f"echo:{kwargs['prompt']}", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 

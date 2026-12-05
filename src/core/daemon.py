@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from src.core import platform_compat as compat
-from src.agy_runner import AgyResult
+from src.agents.base import TurnResult
 from src.acp import client as acp_client
 from src.core.commands import BridgeReply, handle_callback, handle_text_command
 from src.core.config import Config, load_config
@@ -89,7 +89,7 @@ class _TelegramLike(Protocol):
     async def delete_message(self, chat_id: int, message_id: int) -> None: ...
 
 
-RunAgyFunc = Callable[..., Awaitable[AgyResult]]
+RunAgyFunc = Callable[..., Awaitable[TurnResult]]
 
 
 @dataclass(frozen=True)

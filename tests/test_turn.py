@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from src.agy_runner import AgyResult
-from src.agy_usage import UsageBucket
+from src.agents.base import TurnResult
+from src.agents.agy.usage import UsageBucket
 from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.state import ChatState
 from src.core.turn import (
@@ -28,7 +28,7 @@ def _no_real_agy_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_usage(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr("src.agy_usage.fetch_usage", fake_fetch_usage)
+    monkeypatch.setattr("src.agents.agy.usage.fetch_usage", fake_fetch_usage)
 
 
 @dataclass(frozen=True)
@@ -58,10 +58,10 @@ class _FakeTG:
 async def test_execute_agy_returns_reply_and_records_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
 
-    async def fake_run_agy(prompt: str, **kwargs: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, **kwargs: Any) -> TurnResult:
         calls.append({"prompt": prompt, **kwargs})
         await asyncio.sleep(0.01)
-        return AgyResult(text="reply text", exit_code=0, stderr="")
+        return TurnResult(text="reply text", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -79,8 +79,8 @@ async def test_execute_agy_returns_reply_and_records_metrics(monkeypatch: pytest
 
 
 async def test_execute_agy_returns_timeout_reply(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_run_agy(**_: Any) -> AgyResult:
-        return AgyResult(text="", exit_code=124, stderr="timeout")
+    async def fake_run_agy(**_: Any) -> TurnResult:
+        return TurnResult(text="", exit_code=124, stderr="timeout")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -95,12 +95,12 @@ async def test_execute_agy_returns_timeout_reply(monkeypatch: pytest.MonkeyPatch
 async def test_execute_agy_retries_on_servers_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
         if attempts <= 3:
-            return AgyResult(text="", exit_code=1, stderr="The model API is currently overloaded and servers are busy")
-        return AgyResult(text="recovered reply", exit_code=0, stderr="")
+            return TurnResult(text="", exit_code=1, stderr="The model API is currently overloaded and servers are busy")
+        return TurnResult(text="recovered reply", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -116,10 +116,10 @@ async def test_execute_agy_retries_on_servers_busy(monkeypatch: pytest.MonkeyPat
 async def test_execute_agy_does_not_retry_on_quota_error(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
-        return AgyResult(text="", exit_code=1, stderr="Resource has been exhausted: quota exceeded")
+        return TurnResult(text="", exit_code=1, stderr="Resource has been exhausted: quota exceeded")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -134,10 +134,10 @@ async def test_execute_agy_does_not_retry_on_quota_error(monkeypatch: pytest.Mon
 async def test_execute_agy_gives_up_after_max_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
-        return AgyResult(text="", exit_code=1, stderr="server is busy")
+        return TurnResult(text="", exit_code=1, stderr="server is busy")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 0.001)
@@ -282,13 +282,13 @@ def test_format_reset_countdown_naive_iso() -> None:
 
 
 async def test_execute_agy_footer_uses_fetched_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    async def fake_run_agy(prompt: str, **kwargs: Any) -> AgyResult:
-        return AgyResult(text="ok", exit_code=0, stderr="", usage={"input_tokens": 100, "output_tokens": 1})
+    async def fake_run_agy(prompt: str, **kwargs: Any) -> TurnResult:
+        return TurnResult(text="ok", exit_code=0, stderr="", usage={"input_tokens": 100, "output_tokens": 1})
 
     async def fake_run_usage(agy_path: str, timeout: float) -> list[UsageBucket]:
         return [UsageBucket("Gemini Models", "", "gemini-5h", "5h", "5h", 0.5, "")]
 
-    import src.agy_usage as agy_usage
+    import src.agents.agy.usage as agy_usage
 
     monkeypatch.undo()  # drop the autouse fetch_usage stub; stub the subprocess layer instead
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
@@ -306,8 +306,8 @@ async def test_execute_agy_footer_uses_fetched_usage(monkeypatch: pytest.MonkeyP
 
 
 async def test_execute_agy_slow_usage_fetch_never_blocks_reply(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    async def fake_run_agy(prompt: str, **kwargs: Any) -> AgyResult:
-        return AgyResult(text="ok", exit_code=0, stderr="", usage={"input_tokens": 100, "output_tokens": 1})
+    async def fake_run_agy(prompt: str, **kwargs: Any) -> TurnResult:
+        return TurnResult(text="ok", exit_code=0, stderr="", usage={"input_tokens": 100, "output_tokens": 1})
 
     release = asyncio.Event()
 
@@ -316,7 +316,7 @@ async def test_execute_agy_slow_usage_fetch_never_blocks_reply(monkeypatch: pyte
         return None
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
-    monkeypatch.setattr("src.agy_usage.fetch_usage", slow_fetch)
+    monkeypatch.setattr("src.agents.agy.usage.fetch_usage", slow_fetch)
     monkeypatch.setattr("src.core.turn._USAGE_FETCH_TIMEOUT_S", 0.05)
     cs = ChatState(chat_dir=str(tmp_path))
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig())
@@ -336,8 +336,8 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
         encoding="utf-8",
     )
 
-    async def fake_run_agy(prompt: str, **kwargs: Any) -> AgyResult:
-        return AgyResult(
+    async def fake_run_agy(prompt: str, **kwargs: Any) -> TurnResult:
+        return TurnResult(
             text="Here is your answer.",
             exit_code=0,
             stderr="",
@@ -406,28 +406,28 @@ def test_is_retryable_failure() -> None:
     from src.core.turn import _is_retryable_failure
 
     # Exit code 0 is never retryable, even with empty response
-    assert _is_retryable_failure(AgyResult(text="", exit_code=0, stderr="")) is False
-    assert _is_retryable_failure(AgyResult(text="hello", exit_code=0, stderr="")) is False
+    assert _is_retryable_failure(TurnResult(text="", exit_code=0, stderr="")) is False
+    assert _is_retryable_failure(TurnResult(text="hello", exit_code=0, stderr="")) is False
 
     # Stop / timeout / quota errors are not retryable
-    assert _is_retryable_failure(AgyResult(text="", exit_code=130, stderr="")) is False
-    assert _is_retryable_failure(AgyResult(text="", exit_code=124, stderr="")) is False
-    assert _is_retryable_failure(AgyResult(text="", exit_code=1, stderr="quota exceeded")) is False
+    assert _is_retryable_failure(TurnResult(text="", exit_code=130, stderr="")) is False
+    assert _is_retryable_failure(TurnResult(text="", exit_code=124, stderr="")) is False
+    assert _is_retryable_failure(TurnResult(text="", exit_code=1, stderr="quota exceeded")) is False
 
     # Other non-zero exit codes are retryable
-    assert _is_retryable_failure(AgyResult(text="", exit_code=1, stderr="server busy")) is True
+    assert _is_retryable_failure(TurnResult(text="", exit_code=1, stderr="server busy")) is True
     # BUG-TURN-02: exit 2 is an agy usage/flag error (e.g. unitless duration); retrying can't help.
-    assert _is_retryable_failure(AgyResult(text="", exit_code=2, stderr="temporary network glitch")) is False
-    assert _is_retryable_failure(AgyResult(text="", exit_code=1, stderr="server busy")) is True
+    assert _is_retryable_failure(TurnResult(text="", exit_code=2, stderr="temporary network glitch")) is False
+    assert _is_retryable_failure(TurnResult(text="", exit_code=1, stderr="server busy")) is True
 
 
 async def test_execute_agy_does_not_retry_on_empty_text_exit_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
-        return AgyResult(text="", exit_code=0, stderr="")
+        return TurnResult(text="", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -445,14 +445,14 @@ async def test_concurrent_turns_active_stops(monkeypatch: pytest.MonkeyPatch) ->
 
     started_events = [asyncio.Event(), asyncio.Event()]
 
-    async def fake_run_agy(prompt: str, stop_event: asyncio.Event | None = None, **kwargs: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, stop_event: asyncio.Event | None = None, **kwargs: Any) -> TurnResult:
         # The skills-off directive is prefixed to the prompt; the turn index is the last line.
         idx = int(prompt.splitlines()[-1])
         started_events[idx].set()
         if stop_event:
             await stop_event.wait()
-            return AgyResult(text="stopped", exit_code=130, stderr="[stopped by user]")
-        return AgyResult(text="done", exit_code=0, stderr="")
+            return TurnResult(text="stopped", exit_code=130, stderr="[stopped by user]")
+        return TurnResult(text="done", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
@@ -497,10 +497,10 @@ def _cfg() -> Config:
 
 
 async def test_execute_agy_projects_snippet_excludes_skills_directive(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> TurnResult:
         assert "Skills are OFF" in prompt
         await on_event({"event": "init", "conversation_id": _CID})
-        return AgyResult(text="done", exit_code=0, stderr="")
+        return TurnResult(text="done", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
@@ -510,9 +510,9 @@ async def test_execute_agy_projects_snippet_excludes_skills_directive(monkeypatc
 
 
 async def test_execute_agy_failed_first_turn_does_not_persist_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> TurnResult:
         await on_event({"event": "init", "conversation_id": _CID})
-        return AgyResult(text="", exit_code=1, stderr="", error="quota exceeded")
+        return TurnResult(text="", exit_code=1, stderr="", error="quota exceeded")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
@@ -522,9 +522,9 @@ async def test_execute_agy_failed_first_turn_does_not_persist_conversation(monke
 
 
 async def test_execute_agy_ignores_flag_like_conversation_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, on_event: Any = None, **_: Any) -> TurnResult:
         await on_event({"event": "init", "conversation_id": "--evil"})
-        return AgyResult(text="done", exit_code=0, stderr="")
+        return TurnResult(text="done", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/chat")
@@ -535,8 +535,8 @@ async def test_execute_agy_ignores_flag_like_conversation_id(monkeypatch: pytest
 async def test_execute_agy_surfaces_sanitized_error(monkeypatch: pytest.MonkeyPatch) -> None:
     token = "123456789:" + "A" * 35
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
-        return AgyResult(
+    async def fake_run_agy(**_: Any) -> TurnResult:
+        return TurnResult(
             text="", exit_code=1, stderr="noise",
             error=f"\x1b[31mHTTP 400 INVALID_ARGUMENT\x1b[0m: bad request {token}",
         )
@@ -549,8 +549,8 @@ async def test_execute_agy_surfaces_sanitized_error(monkeypatch: pytest.MonkeyPa
 
 
 async def test_execute_agy_surfaces_stderr_error_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_run_agy(**_: Any) -> AgyResult:
-        return AgyResult(text="", exit_code=1, stderr="Fetching...\nError: model not available\nbye")
+    async def fake_run_agy(**_: Any) -> TurnResult:
+        return TurnResult(text="", exit_code=1, stderr="Fetching...\nError: model not available\nbye")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 0.001)
@@ -564,10 +564,10 @@ async def test_execute_agy_print_timeout_exit_3_reports_timeout(monkeypatch: pyt
 
     attempts = 0
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
-        return AgyResult(text="", exit_code=3, stderr="[agy] print timeout", finished_reason="print_timeout")
+        return TurnResult(text="", exit_code=3, stderr="[agy] print timeout", finished_reason="print_timeout")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     text, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
@@ -588,9 +588,9 @@ async def test_run_agy_receives_normalized_timeouts(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    async def fake_run_agy(**kwargs: Any) -> AgyResult:
+    async def fake_run_agy(**kwargs: Any) -> TurnResult:
         seen.update(kwargs)
-        return AgyResult(text="ok", exit_code=0, stderr="")
+        return TurnResult(text="ok", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/c", print_timeout=stored)
@@ -602,17 +602,17 @@ async def test_run_agy_receives_normalized_timeouts(
 @pytest.mark.parametrize(
     "result",
     [
-        AgyResult(text="", exit_code=2, stderr='time: missing unit in duration "100"'),
-        AgyResult(text="", exit_code=3, stderr=""),
-        AgyResult(text="", exit_code=1, stderr="", finished_reason="print_timeout"),
-        AgyResult(text="", exit_code=1, stderr="You have exhausted your quota"),
-        AgyResult(text="", exit_code=1, stderr="Your prepaid balance is insufficient"),
-        AgyResult(text="", exit_code=1, stderr="5-hour usage limit reached"),
-        AgyResult(text="", exit_code=1, stderr="", error='{"status": "INVALID_ARGUMENT"}'),
-        AgyResult(text="", exit_code=1, stderr="Error: conversation abc not found"),
+        TurnResult(text="", exit_code=2, stderr='time: missing unit in duration "100"'),
+        TurnResult(text="", exit_code=3, stderr=""),
+        TurnResult(text="", exit_code=1, stderr="", finished_reason="print_timeout"),
+        TurnResult(text="", exit_code=1, stderr="You have exhausted your quota"),
+        TurnResult(text="", exit_code=1, stderr="Your prepaid balance is insufficient"),
+        TurnResult(text="", exit_code=1, stderr="5-hour usage limit reached"),
+        TurnResult(text="", exit_code=1, stderr="", error='{"status": "INVALID_ARGUMENT"}'),
+        TurnResult(text="", exit_code=1, stderr="Error: conversation abc not found"),
     ],
 )
-def test_permanent_failures_are_not_retryable(result: AgyResult) -> None:
+def test_permanent_failures_are_not_retryable(result: TurnResult) -> None:
     from src.core.turn import _is_retryable_failure
 
     assert _is_retryable_failure(result) is False
@@ -621,11 +621,11 @@ def test_permanent_failures_are_not_retryable(result: AgyResult) -> None:
 async def test_conversation_not_found_clears_session_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
-    async def fake_run_agy(**kwargs: Any) -> AgyResult:
+    async def fake_run_agy(**kwargs: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
         assert kwargs["conversation_id"] == _CID
-        return AgyResult(text="", exit_code=1, stderr=f"Error: conversation {_CID} not found")
+        return TurnResult(text="", exit_code=1, stderr=f"Error: conversation {_CID} not found")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir="/tmp/c", has_session=True, conversation_id=_CID)
@@ -644,12 +644,12 @@ async def test_stop_during_retry_delay_returns_130(monkeypatch: pytest.MonkeyPat
     attempts = 0
     in_backoff = asyncio.Event()
 
-    async def fake_run_agy(**_: Any) -> AgyResult:
+    async def fake_run_agy(**_: Any) -> TurnResult:
         nonlocal attempts
         attempts += 1
         if attempts == 4:  # first delayed retry window follows the 3 instant ones
             in_backoff.set()
-        return AgyResult(text="", exit_code=1, stderr="server busy")
+        return TurnResult(text="", exit_code=1, stderr="server busy")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     monkeypatch.setattr("src.core.turn._RETRY_DELAY_S", 10.0)
@@ -685,7 +685,7 @@ async def test_execute_agy_handles_null_event_fields(monkeypatch: pytest.MonkeyP
         async def edit_message_text(self, chat_id: int, message_id: int, text: str, **kwargs: Any) -> None:
             edits.append(text)
 
-    async def fake_run_agy(on_event: Any = None, **_: Any) -> AgyResult:
+    async def fake_run_agy(on_event: Any = None, **_: Any) -> TurnResult:
         await on_event({"event": "step_update", "step_update": None})
         await on_event({"event": "result", "result": None})
         await on_event({"event": "step_update", "step_update": {
@@ -693,7 +693,7 @@ async def test_execute_agy_handles_null_event_fields(monkeypatch: pytest.MonkeyP
         await on_event({"event": "step_update", "step_update": {
             "step_type": "tool", "state": "ACTIVE", "tool_name": "view_file",
             "tool_info": {"parameters": {"AbsolutePath": "D:\\work\\notes.md"}}}})
-        return AgyResult(text="done", exit_code=0, stderr="")
+        return TurnResult(text="done", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     text, code = await execute_agy(_TG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
@@ -715,18 +715,18 @@ def _invalid_model_stderr(model: str) -> str:
 
 
 def _fake_agy_validating_models(calls: list[str], known: tuple[str, ...] = ("",)) -> Any:
-    async def fake_run_agy(*, model: str = "", **_: Any) -> AgyResult:
+    async def fake_run_agy(*, model: str = "", **_: Any) -> TurnResult:
         calls.append(model)
         if model not in known:
-            return AgyResult(text="", exit_code=1, stderr=_invalid_model_stderr(model))
-        return AgyResult(text="Hi!", exit_code=0, stderr="")
+            return TurnResult(text="", exit_code=1, stderr=_invalid_model_stderr(model))
+        return TurnResult(text="Hi!", exit_code=0, stderr="")
     return fake_run_agy
 
 
 def test_invalid_model_error_is_not_retryable() -> None:
     from src.core.turn import _is_retryable_failure
 
-    result = AgyResult(text="", exit_code=1, stderr=_invalid_model_stderr(_STALE_MODEL))
+    result = TurnResult(text="", exit_code=1, stderr=_invalid_model_stderr(_STALE_MODEL))
     assert _is_retryable_failure(result) is False
 
 
@@ -799,10 +799,10 @@ async def _replay_turn(
     async def record_update(self: Any, text: str) -> None:
         statuses.append(text)
 
-    async def fake_run_agy(on_event: Any = None, **_: Any) -> AgyResult:
+    async def fake_run_agy(on_event: Any = None, **_: Any) -> TurnResult:
         for frame in frames:
             await on_event(frame)
-        return AgyResult(text="done", exit_code=0, stderr="", usage={"input_tokens": 1})
+        return TurnResult(text="done", exit_code=0, stderr="", usage={"input_tokens": 1})
 
     def fake_footer(usage: Any, model_name: str, *, llm_calls: int = 0, **_: Any) -> str:
         calls_seen.append(llm_calls)

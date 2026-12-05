@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.acp import permissions as acp_permissions
-from src import agy_usage
+from src.agents.agy import usage as agy_usage
 from src.core import platform_compat as compat
 from src.core.options import (
     _normalize_workspace_uri,
@@ -28,7 +28,7 @@ from src.core.options import (
     normalize_mode,
 )
 from src.core.media import clean_inbox, list_inbox
-from src.models import DEFAULT_MODEL, FALLBACK_MODELS, get_available_models, get_available_models_async
+from src.agents.agy.models import DEFAULT_MODEL, FALLBACK_MODELS, get_available_models, get_available_models_async
 from src.core.state import is_valid_model
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard

@@ -16,17 +16,15 @@ import pytest
 
 from src.acp import client as acp_client, permissions as acp_permissions
 from src.acp.client import AcpClient, AcpStartError, SessionRecord
-from src.acp_runner import (
-    REPLY_SEPARATOR,
+from src.acp.turn import REPLY_SEPARATOR, join_replies, map_usage
+from src.agents.agy.acp import (
     UnknownModelError,
     is_subagent_call,
-    join_replies,
-    map_usage,
     plan_model,
     run_agy_acp,
     translate_update,
 )
-from src.agy_runner import AgyResult
+from src.agents.base import TurnResult
 from src.core.commands import handle_callback
 from src.core.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
 from src.core.state import ChatState
@@ -48,7 +46,7 @@ def _no_real_agy_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_usage(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr("src.agy_usage.fetch_usage", fake_fetch_usage)
+    monkeypatch.setattr("src.agents.agy.usage.fetch_usage", fake_fetch_usage)
 
 
 @pytest.fixture
@@ -71,7 +69,7 @@ def _methods(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").split() if path.exists() else []
 
 
-async def _run(client: AcpClient, prompt: str, chat_dir: str, **kw: Any) -> tuple[AgyResult, list[dict]]:
+async def _run(client: AcpClient, prompt: str, chat_dir: str, **kw: Any) -> tuple[TurnResult, list[dict]]:
     events: list[dict] = []
 
     async def on_event(ev: dict) -> None:
@@ -442,7 +440,7 @@ def test_plan_model_rules() -> None:
 
 
 def test_print_mode_ask_drops_permission_bypass() -> None:
-    from src.agy_runner import _build_args
+    from src.agents.agy.print_runner import _build_args
     args = _build_args(agy_path="agy", prompt="p", has_session=False, model="", mode="ask",
                        print_timeout="15m")
     assert args[args.index("--mode") + 1] == "auto"
@@ -776,9 +774,9 @@ async def test_print_backend_ignores_active_client(client: AcpClient, tmp_path: 
     acp_client.set_active_client(client)
     calls: list[str] = []
 
-    async def fake_run_agy(prompt: str, **kw: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, **kw: Any) -> TurnResult:
         calls.append(prompt)
-        return AgyResult(text="print reply", exit_code=0, stderr="")
+        return TurnResult(text="print reply", exit_code=0, stderr="")
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
     cs = ChatState(chat_dir=str(tmp_path))
@@ -788,11 +786,11 @@ async def test_print_backend_ignores_active_client(client: AcpClient, tmp_path: 
 
 
 async def test_acp_start_failure_falls_back_to_print(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def broken(*a: Any, **kw: Any) -> AgyResult:
+    async def broken(*a: Any, **kw: Any) -> TurnResult:
         raise AcpStartError("nope")
 
-    async def fake_run_agy(prompt: str, **kw: Any) -> AgyResult:
-        return AgyResult(text="print reply", exit_code=0, stderr="")
+    async def fake_run_agy(prompt: str, **kw: Any) -> TurnResult:
+        return TurnResult(text="print reply", exit_code=0, stderr="")
 
     acp_client.set_active_client(AcpClient("agy"))
     monkeypatch.setattr("src.core.turn.run_agy_acp", broken)
