@@ -1,4 +1,4 @@
-# antigravity-telegram-bridge
+# antigravity-telegram-bridge (agyTele)
 
 [English](#english) | [Русский](#русский)
 
@@ -7,27 +7,26 @@
 <a name="english"></a>
 ## English
 
-A lightweight Telegram bridge for interacting with the [Antigravity CLI (agy)](https://antigravity.google) directly from your messenger.
+A lightweight Telegram bridge for interacting with the [Antigravity CLI (agy)](https://antigravity.google) directly from your messenger. Tested against `agy` 1.5.25.
 
 Forked and optimized for `agy`. The core feature is strict session isolation. A dedicated working directory and an independent `agy` process are spawned for each chat (or supergroup topic). Sessions do not overlap, and context is preserved across messages.
 
-**Stack & Features:** Python 3.11+, systemd `--user`, background FIFO queueing, webhooks.
+**Stack & Features:** Python 3.11–3.14, systemd `--user` (Linux) or a per-user Scheduled Task (Windows), background FIFO queueing, webhooks.
 
 ### Key Features
-* **Full agy Proxying:** Forwards prompts, image uploads, and documents.
+* **Full agy Proxying:** Forwards prompts, photos, documents, voice/audio/video messages, and reply context.
 * **Environment Isolation:** Separate folders per chat. Supports `--new-project` and `--continue`.
 * **Inline Control Panel:** Select AI model, execution mode, reasoning effort, and timeouts directly in the chat via `/settings`.
+* **Quota at a glance:** `/usage` shows your `agy usage --json` buckets; `/compact` compacts the current conversation.
 * **Group Chat Ready:** Correctly handles bot mentions (e.g., `/command@botname`) and forum topics.
-* **Resilience:** 
+* **Resilience:**
   - Spam protection (sliding window rate limiter).
   - Memory consumption control with automatic restarts (OOM-gate).
-  - Zombie process reaping and garbage collection.
-* **Deployment:** Ready-to-use systemd units, Prometheus (`/metrics`), and health checks.
+  - Zombie process reaping.
+* **Deployment:** Ready-to-use systemd unit / Scheduled Task, Prometheus (`/metrics`) and health checks on `127.0.0.1:9100`.
 
 ### Setup & Installation
-Requires Python ≥3.11, the `uv` package manager, and a pre-authenticated `agy` CLI on your `PATH`. Supported on **Linux** (supervised by `systemd --user`) and **Windows 10/11** (supervised by a per-user Scheduled Task, no administrator rights required).
-
-> **Note:** Linux is currently unverified on the `feat/windows-compatibility` branch — see [docs/platform-support.md](docs/platform-support.md).
+Requires Python ≥3.11, a pre-authenticated `agy` CLI on your `PATH` (or set `AGY_BIN` to its full path), and — for the recommended path — the [`uv`](https://github.com/astral-sh/uv) package manager. Supported on **Linux** (supervised by `systemd --user`) and **Windows 10/11** (supervised by a per-user Scheduled Task, no administrator rights required). See [docs/platform-support.md](docs/platform-support.md) for what has been verified where.
 
 1. **Create a bot** via [@BotFather](https://t.me/BotFather) and save the token. Find your Telegram ID via [@userinfobot](https://t.me/userinfobot).
    > **Important:** If you plan to use the bot in a group chat, you must disable **Group Privacy** in BotFather settings; otherwise, the bot will not receive standard text messages.
@@ -36,12 +35,12 @@ Requires Python ≥3.11, the `uv` package manager, and a pre-authenticated `agy`
    agy
    # Complete the OAuth flow in your browser
    ```
-3. **Deploy the bridge:**
+3. **Deploy the bridge** (any directory works; the installer registers it as an agy plugin by linking it into `~/.gemini/config/plugins/telegram-bridge`):
    ```bash
-   git clone https://github.com/DiM3NT0R/agy-to-tg.git ~/.gemini/extensions/antigravity-telegram-bridge
-   cd ~/.gemini/extensions/antigravity-telegram-bridge
+   git clone https://github.com/Dattebayo2505/agyTele.git ~/agyTele
+   cd ~/agyTele
    ./install.sh
-   
+
    cp config.example.json config.json
    chmod 600 config.json
    ```
@@ -59,93 +58,117 @@ Steps 1, 2 and 4 are identical. Substitute steps 3 and 5:
 
 ```powershell
 # 3. Deploy the bridge
-git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+git clone https://github.com/Dattebayo2505/agyTele.git $HOME\agyTele
+cd $HOME\agyTele
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Copy-Item config.example.json config.json
-icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+# Owner-only access (install.ps1 does this for you when config.json already exists):
+icacls config.json /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(R,W)"
 
 # 5. Start the service
 Start-ScheduledTask -TaskName AntigravityTelegramBridge
 ```
 
-The bridge runs as the signed-in user and starts automatically at logon. It stops when you sign out — for unattended operation, use a Linux host. Note also that the Windows deployment has no equivalent of the systemd sandboxing directives; see [docs/deployment.md](docs/deployment.md#limitations).
+The bridge runs hidden as the signed-in user and starts automatically at logon. It stops when you sign out — for unattended operation, use a Linux host. Note also that the Windows deployment has no equivalent of the systemd sandboxing directives; see [docs/deployment.md](docs/deployment.md#limitations). Stop or restart it with `stop.ps1` / `restart.ps1` (or the `.bat` wrappers); they terminate the whole daemon process tree, including the real interpreter behind uv's `.venv` launcher.
 
 #### Installing without uv
 
-`uv` is the recommended path and what `install.sh` / `install.ps1` use. If you prefer another tool, create the environment yourself first — the installers reuse an existing `.venv`.
+`uv` is the recommended path and what `install.sh` / `install.ps1` use. If you prefer another tool, create the environment yourself — the package installs with plain `pip install -e .`, and the systemd unit / Scheduled Task only need `.venv/bin/python` (`.venv\Scripts\pythonw.exe` on Windows).
 
 **Plain pip and venv:**
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip install -e ".[dev]"
+.venv/bin/pip install -e .                 # Windows: .venv\Scripts\pip install -e .
+# add ".[dev]" instead of "." to get the test tools
 ```
 
 **conda / mamba:**
 
 ```bash
-conda create -n agy-bridge python=3.11
+conda create -n agy-bridge python=3.11     # or: mamba create -n agy-bridge python=3.11
 conda activate agy-bridge
-pip install -e ".[dev]"
+pip install -e .
 ```
 
-Note that the agy plugin manifest (`antigravity-extension.json`) invokes the bridge tool via `uv run`, so `uv` still needs to be on `PATH` for the in-agy `bridge` tool to work, even if you built the environment another way. The daemon itself does not require uv at runtime.
+With conda, point the service at the env's interpreter (`$CONDA_PREFIX/bin/python`) when rendering `systemd/antigravity-telegram-bridge.service.template` by hand.
+
+The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/agy-telegram-bridge` (`.ps1` / `.cmd` on Windows). The wrapper prefers `.venv`'s Python and only falls back to `uv run`, so uv is not required at runtime if `.venv` exists.
+
+### Modes, effort and timeouts
+* `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`. `plan` runs without `--dangerously-skip-permissions`.
+* `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
+* `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
 ### Commands
-* `/settings` — Interactive settings menu (model, effort, timeouts).
+* `/settings` — Interactive settings menu (model, mode, effort, timeouts).
+* `/model`, `/mode`, `/effort`, `/timeout` — Set one option directly.
+* `/usage` — Remaining agy quota (`agy usage --json`).
+* `/compact` — Compact the current agy conversation (`agy conversations compact`).
+* `/stop` — Stop the running turn.
 * `/reset` — Force terminate the current session and start fresh.
-* `/status` — Session summary, memory usage, and working directory path.
+* `/status` (`/info`) — Session summary, memory usage, and working directory path.
+* `/thinking` — Info on thinking-process display (`agy -p` does not stream thoughts).
 * `/image on|off` — Toggle image processing.
-* `/files` — List files in the session's inbox.
-* `/files clean` — Purge session files.
+* `/files` — List files in the session's inbox. `/files clean` purges them.
 * `/queue` — Internal message queue statistics.
+* `/help` — Full help.
+
+### Environment variables
+| Variable | Default | Purpose |
+|---|---|---|
+| `AGY_BIN` | `agy` | Path to the agy binary. |
+| `AGY_BRIDGE_CONFIG` / `AGY_BRIDGE_STATE` | `<repo>/config.json` / `~/.antigravity/bridge/state.json` | Alternative config / state locations. |
+| `AGY_BRIDGE_LOG_FILE` | unset (systemd captures stdout) | Also write logs to this file (set by `install.ps1`). |
+| `AGY_BRIDGE_HEALTH_PORT` | `9100` | Health / metrics port on `127.0.0.1`. |
+| `AGY_BRIDGE_MEMORY_DIR` | `~/.antigravity/bridge/memory` | Per-chat OKF memory (kept out of your repos). |
+| `AGY_WEBHOOK_URL` / `AGY_WEBHOOK_PORT` | unset / `8080` | Enable webhook mode. The legacy names `CTI_WEBHOOK_URL` / `CTI_WEBHOOK_PORT` still work. |
 
 ### Architecture
 
-An asynchronous Python daemon maintains a long-polling connection with Telegram (or listens via webhooks). 
-Incoming messages are pushed to a FIFO queue. The daemon extracts context (chat_id, topic) and spawns a child `agy -p` process. The `agy` stdout/stderr is intercepted and proxied back to Telegram.
+An asynchronous Python daemon maintains a long-polling connection with Telegram (or listens via webhooks).
+Incoming messages are pushed to a FIFO queue. The daemon extracts context (chat_id, topic) and spawns a child `agy -p --output-format stream-json` process. The event stream is parsed and the answer is proxied back to Telegram.
 
 ```mermaid
 flowchart LR
     TG[Telegram API] <-->|long-poll / webhook| Bridge[Daemon]
     Bridge <-->|state.json| State[("Local State")]
     Bridge -->|subprocess| Agy[agy CLI]
-    Agy -->|stdout/stderr| Bridge
+    Agy -->|stream-json| Bridge
 ```
 
 ### Troubleshooting
-* **`Conflict: terminated by other getUpdates request`** — A duplicate bot instance is running. Ensure the service is active in only one place.
+* **`Conflict: terminated by other getUpdates request`** — A duplicate bot instance is running, or a webhook is still registered. Ensure the service is active in only one place.
 * **Bot ignores group messages** — Check Group Privacy settings in BotFather (must be Disabled). You may need to re-add the bot to the group or promote it to administrator for changes to apply.
 * **Path access errors** — The daemon blocks attempts to escape the `chats_root` directory.
+* **Self-test** — `bin/agy-telegram-bridge setup` (or ask agy to "check the telegram bridge") verifies config, agy, uv, agy login and the bot token without printing the token.
 
 ---
 
 <a name="русский"></a>
 ## Русский
 
-Легковесный Telegram-мост для работы с [Antigravity CLI (agy)](https://antigravity.google) прямо из мессенджера. 
+Легковесный Telegram-мост для работы с [Antigravity CLI (agy)](https://antigravity.google) прямо из мессенджера. Проверен с `agy` 1.5.25.
 
 Форк оригинального проекта, доработанный для комфортной работы с `agy`. Основная фича — изоляция сессий. Для каждого чата (или темы в супергруппе) создается отдельная рабочая директория и независимый процесс `agy`. Сессии не пересекаются, контекст сохраняется между сообщениями.
 
-**Стек и особенности:** Python 3.11+, systemd `--user`, фоновая очередь (FIFO), вебхуки.
+**Стек и особенности:** Python 3.11–3.14, systemd `--user` (Linux) или задача планировщика (Windows), фоновая очередь (FIFO), вебхуки.
 
 ### Что внутри
-* **Полное проксирование в agy:** Отправка промптов, загрузка изображений и документов.
+* **Полное проксирование в agy:** промпты, фото, документы, голосовые/аудио/видео сообщения и контекст ответа (reply).
 * **Изоляция окружения:** Отдельные папки для каждого чата. Поддержка ключей `--new-project` и `--continue`.
-* **Управление через Inline-кнопки:** Выбор модели нейросети, режима работы (mode), уровня усердия (effort) и таймаутов прямо в чате (`/settings`).
+* **Управление через Inline-кнопки:** Выбор модели, режима работы (mode), уровня усердия (effort) и таймаутов прямо в чате (`/settings`).
+* **Квоты:** `/usage` показывает данные `agy usage --json`; `/compact` сжимает текущий диалог.
 * **Адаптация под группы:** Корректная обработка упоминаний бота (вида `/command@botname`), поддержка топиков (форумов).
-* **Отказоустойчивость:** 
+* **Отказоустойчивость:**
   - Защита от спама (rate limiter на базе скользящего окна).
   - Контроль потребления памяти с автоматическим рестартом (OOM-gate).
-  - Уборка зомби-процессов и сборка мусора.
-* **Деплой:** Готовые systemd-юниты, поддержка Prometheus (`/metrics`) и health-чеков.
+  - Уборка зомби-процессов.
+* **Деплой:** Готовый systemd-юнит / задача планировщика, Prometheus (`/metrics`) и health-чеки на `127.0.0.1:9100`.
 
 ### Установка и запуск
-Для работы требуется Python ≥3.11, менеджер пакетов `uv` и предварительно авторизованный `agy` CLI в `PATH`. Поддерживаются **Linux** (управление через `systemd --user`) и **Windows 10/11** (управление через задачу планировщика, права администратора не нужны).
-
-> **Примечание:** в ветке `feat/windows-compatibility` работа под Linux пока не проверена — см. [docs/platform-support.md](docs/platform-support.md).
+Требуется Python ≥3.11, предварительно авторизованный `agy` CLI в `PATH` (или полный путь в `AGY_BIN`) и — для рекомендуемого способа — менеджер пакетов [`uv`](https://github.com/astral-sh/uv). Поддерживаются **Linux** (`systemd --user`) и **Windows 10/11** (задача планировщика, права администратора не нужны). Что и где проверено — см. [docs/platform-support.md](docs/platform-support.md).
 
 1. **Создайте бота** через [@BotFather](https://t.me/BotFather) и сохраните токен. Узнайте свой Telegram ID через [@userinfobot](https://t.me/userinfobot).
    > **Важно:** Если бот будет работать в группе, обязательно отключите **Group Privacy** в настройках BotFather, иначе он не будет видеть обычные текстовые сообщения.
@@ -154,12 +177,12 @@ flowchart LR
    agy
    # Пройдите OAuth авторизацию в браузере
    ```
-3. **Разверните мост:**
+3. **Разверните мост** (подойдет любая папка; установщик регистрирует ее как плагин agy через ссылку `~/.gemini/config/plugins/telegram-bridge`):
    ```bash
-   git clone https://github.com/DiM3NT0R/agy-to-tg.git ~/.gemini/extensions/antigravity-telegram-bridge
-   cd ~/.gemini/extensions/antigravity-telegram-bridge
+   git clone https://github.com/Dattebayo2505/agyTele.git ~/agyTele
+   cd ~/agyTele
    ./install.sh
-   
+
    cp config.example.json config.json
    chmod 600 config.json
    ```
@@ -177,62 +200,87 @@ flowchart LR
 
 ```powershell
 # 3. Разверните мост
-git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+git clone https://github.com/Dattebayo2505/agyTele.git $HOME\agyTele
+cd $HOME\agyTele
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Copy-Item config.example.json config.json
-icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+# Доступ только для владельца (install.ps1 делает это сам, если config.json уже есть):
+icacls config.json /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(R,W)"
 
 # 5. Запустите службу
 Start-ScheduledTask -TaskName AntigravityTelegramBridge
 ```
 
-Мост работает от имени вошедшего пользователя и запускается автоматически при входе в систему. При выходе из системы он останавливается — для автономной работы используйте Linux-хост. Учтите также, что в Windows нет аналога systemd-песочницы; см. [docs/deployment.md](docs/deployment.md#limitations).
+Мост работает скрыто от имени вошедшего пользователя и запускается автоматически при входе в систему. При выходе из системы он останавливается — для автономной работы используйте Linux-хост. Учтите также, что в Windows нет аналога systemd-песочницы; см. [docs/deployment.md](docs/deployment.md#limitations). Остановка и перезапуск — `stop.ps1` / `restart.ps1` (или `.bat`-обертки); они завершают все дерево процессов демона, включая настоящий интерпретатор за лаунчером `.venv` от uv.
 
 #### Установка без uv
 
-`uv` — рекомендуемый способ, именно его используют `install.sh` и `install.ps1`. Если вы предпочитаете другой инструмент, создайте окружение сами — установщики переиспользуют существующий `.venv`.
+`uv` — рекомендуемый способ, именно его используют `install.sh` и `install.ps1`. Если вы предпочитаете другой инструмент, создайте окружение сами — пакет ставится обычным `pip install -e .`, а юниту systemd / задаче планировщика нужен только `.venv/bin/python` (`.venv\Scripts\pythonw.exe` в Windows).
 
 **Обычные pip и venv:**
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"          # Windows: .venv\Scripts\pip install -e ".[dev]"
+.venv/bin/pip install -e .                 # Windows: .venv\Scripts\pip install -e .
+# ".[dev]" вместо "." — с инструментами для тестов
 ```
 
 **conda / mamba:**
 
 ```bash
-conda create -n agy-bridge python=3.11
+conda create -n agy-bridge python=3.11     # или: mamba create -n agy-bridge python=3.11
 conda activate agy-bridge
-pip install -e ".[dev]"
+pip install -e .
 ```
 
-Обратите внимание: манифест плагина (`antigravity-extension.json`) запускает инструмент через `uv run`, поэтому для работы команды `bridge` внутри agy `uv` всё равно должен быть в `PATH`, даже если окружение собрано иначе. Самому демону uv во время работы не нужен.
+С conda укажите интерпретатор окружения (`$CONDA_PREFIX/bin/python`), если заполняете `systemd/antigravity-telegram-bridge.service.template` вручную.
+
+Плагин agy (`plugin.json`) добавляет навык `telegram-bridge`, который запускает `bin/agy-telegram-bridge` (`.ps1` / `.cmd` в Windows). Обертка использует Python из `.venv` и лишь при его отсутствии — `uv run`, так что при наличии `.venv` uv во время работы не нужен.
+
+### Режимы, effort и таймауты
+* `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`. `plan` запускается без `--dangerously-skip-permissions`.
+* `/effort low|medium|high|xhigh|max` (поддержка зависит от модели; модель по умолчанию — `gemini-4-hydrogen`).
+* `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
 ### Доступные команды
-* `/settings` — графическое меню настроек (выбор модели, effort, таймаутов).
+* `/settings` — меню настроек (модель, режим, effort, таймауты).
+* `/model`, `/mode`, `/effort`, `/timeout` — задать параметр напрямую.
+* `/usage` — оставшаяся квота agy (`agy usage --json`).
+* `/compact` — сжать текущий диалог agy (`agy conversations compact`).
+* `/stop` — остановить текущий запрос.
 * `/reset` — принудительно завершить текущую сессию и начать новую с чистого листа.
-* `/status` — сводка по текущей сессии, потреблению памяти и пути к рабочей директории.
-* `/image on|off` — включить/отключить обработку загружаемых изображений.
-* `/files` — список файлов во входящей директории сессии.
-* `/files clean` — очистка файлов сессии.
+* `/status` (`/info`) — сводка по сессии, потреблению памяти и пути к рабочей директории.
+* `/thinking` — о показе хода размышлений (`agy -p` не передает мысли).
+* `/image on|off` — включить/отключить обработку изображений.
+* `/files` — список файлов во входящей директории сессии. `/files clean` — очистка.
 * `/queue` — статистика внутренней очереди сообщений.
+* `/help` — полная справка.
+
+### Переменные окружения
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `AGY_BIN` | `agy` | Путь к бинарнику agy. |
+| `AGY_BRIDGE_CONFIG` / `AGY_BRIDGE_STATE` | `<repo>/config.json` / `~/.antigravity/bridge/state.json` | Другое расположение конфига / состояния. |
+| `AGY_BRIDGE_LOG_FILE` | не задана (stdout ловит systemd) | Дублировать лог в файл (задает `install.ps1`). |
+| `AGY_BRIDGE_HEALTH_PORT` | `9100` | Порт health / metrics на `127.0.0.1`. |
+| `AGY_BRIDGE_MEMORY_DIR` | `~/.antigravity/bridge/memory` | OKF-память чатов (вне ваших репозиториев). |
+| `AGY_WEBHOOK_URL` / `AGY_WEBHOOK_PORT` | не задана / `8080` | Режим вебхуков. Старые имена `CTI_WEBHOOK_URL` / `CTI_WEBHOOK_PORT` тоже работают. |
 
 ### Архитектура работы
-Под капотом крутится асинхронный демон на Python, который держит long-polling соединение с Telegram (или слушает вебхуки). 
-При получении сообщения демон ставит его в FIFO-очередь, извлекает нужный контекст (chat_id, тему) и спавнит дочерний процесс `agy -p`. Вывод `agy` перехватывается и отправляется обратно в Telegram.
+Под капотом крутится асинхронный демон на Python, который держит long-polling соединение с Telegram (или слушает вебхуки).
+При получении сообщения демон ставит его в FIFO-очередь, извлекает нужный контекст (chat_id, тему) и спавнит дочерний процесс `agy -p --output-format stream-json`. Поток событий разбирается, и ответ отправляется обратно в Telegram.
 
 ```mermaid
 flowchart LR
     TG[Telegram API] <-->|long-poll / webhook| Bridge[Daemon]
     Bridge <-->|state.json| State[("Local State")]
     Bridge -->|subprocess| Agy[agy CLI]
-    Agy -->|stdout/stderr| Bridge
+    Agy -->|stream-json| Bridge
 ```
 
 ### Траблшутинг
-* **`Conflict: terminated by other getUpdates request`** — запущен дубликат бота. Убедитесь, что сервис запущен только в одном экземпляре.
+* **`Conflict: terminated by other getUpdates request`** — запущен дубликат бота или остался зарегистрированный вебхук. Убедитесь, что сервис запущен только в одном экземпляре.
 * **Бот не отвечает в группе** — проверьте настройки Group Privacy в BotFather (должно быть Disabled). После изменения настройки может потребоваться передобавить бота в группу или выдать ему права администратора.
 * **Ошибки доступа к путям** — демон блокирует попытки выхода за пределы `chats_root`.
+* **Самопроверка** — `bin/agy-telegram-bridge setup` (или попросите agy «проверить telegram-мост») проверяет конфиг, agy, uv, вход в agy и токен бота, не выводя токен.

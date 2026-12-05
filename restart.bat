@@ -1,4 +1,4 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0restart.ps1"
-endlocal
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0restart.ps1" %*
+exit /b %ERRORLEVEL%

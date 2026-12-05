@@ -1,4 +1,6 @@
-/root/.antigravity/bridge/logs/bridge.log {
+# Template: install.sh renders __HOME__/__USER__/__GROUP__ for the
+# installing user, so the path and ownership match the --user service.
+__HOME__/.antigravity/bridge/logs/bridge.log {
     weekly
     rotate 8
     compress
@@ -12,5 +14,6 @@
     # (renamed) inode forever. copytruncate avoids that at the cost of a
     # small window where a write can race the truncate.
     copytruncate
-    create 600 root root
+    su __USER__ __GROUP__
+    create 600 __USER__ __GROUP__
 }
