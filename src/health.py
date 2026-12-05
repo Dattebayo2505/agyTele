@@ -2,18 +2,46 @@
 from __future__ import annotations
 
 import asyncio
-import gc
 import json
+import logging
 import os
 import time
 
 from src import platform_compat as compat
 
-HEALTH_HOST = "127.0.0.1"
-HEALTH_PORT = int(os.environ.get("AGY_BRIDGE_HEALTH_PORT") or "9099")
-# Self-restart if resident memory exceeds this threshold (bytes).
+LOG = logging.getLogger("antigravity_telegram_bridge")
+
+DEFAULT_HEALTH_PORT = 9100
 # 768 MiB — healthy state is 20–100MB.
-MEMORY_LIMIT_BYTES = int(os.environ.get("AGY_BRIDGE_MEMORY_LIMIT") or str(805_306_368))  # 768 MiB
+DEFAULT_MEMORY_LIMIT_BYTES = 805_306_368
+# Bounds on what a client may send before we answer; the endpoint is local
+# and tiny, so anything larger is a broken or hostile client.
+MAX_HEADER_LINES = 100
+REQUEST_TIMEOUT_S = 5.0
+
+
+def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
+    """Parse an integer env var, falling back to `default` when invalid."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        LOG.warning("ignoring invalid %s (not an integer)", name)
+        return default
+    if not lo <= val <= hi:
+        LOG.warning("ignoring out-of-range %s", name)
+        return default
+    return val
+
+
+HEALTH_HOST = "127.0.0.1"
+HEALTH_PORT = _env_int("AGY_BRIDGE_HEALTH_PORT", DEFAULT_HEALTH_PORT, lo=0, hi=65535)
+# Self-restart if resident memory exceeds this threshold (bytes).
+MEMORY_LIMIT_BYTES = _env_int(
+    "AGY_BRIDGE_MEMORY_LIMIT", DEFAULT_MEMORY_LIMIT_BYTES, lo=1, hi=1 << 50
+)
 _started = time.time()
 _turns_total = 0
 _errors_total = 0
@@ -57,61 +85,88 @@ def _health_body() -> bytes:
         "errors_total": _errors_total,
         "memory_rss_bytes": rss,
         "memory_limit_bytes": MEMORY_LIMIT_BYTES,
-        "memory_healthy": memory_healthy(),
+        "memory_healthy": rss < MEMORY_LIMIT_BYTES,
     }).encode()
 
 
 def _metrics_body() -> bytes:
+    p = "antigravity_bridge"
     lines = [
-        "# HELP bridge_turns_total Total turns processed",
-        "# TYPE bridge_turns_total counter",
-        f"bridge_turns_total {_turns_total}",
-        "# HELP bridge_errors_total Total turn errors",
-        "# TYPE bridge_errors_total counter",
-        f"bridge_errors_total {_errors_total}",
-        "# HELP bridge_uptime_seconds Daemon uptime",
-        "# TYPE bridge_uptime_seconds gauge",
-        f"bridge_uptime_seconds {time.time() - _started:.1f}",
-        "# HELP bridge_active 1 if daemon is running",
-        "# TYPE bridge_active gauge",
-        "bridge_active 1",
+        f"# HELP {p}_turns_total Total turns processed",
+        f"# TYPE {p}_turns_total counter",
+        f"{p}_turns_total {_turns_total}",
+        f"# HELP {p}_errors_total Total turn errors",
+        f"# TYPE {p}_errors_total counter",
+        f"{p}_errors_total {_errors_total}",
+        f"# HELP {p}_uptime_seconds Daemon uptime",
+        f"# TYPE {p}_uptime_seconds gauge",
+        f"{p}_uptime_seconds {time.time() - _started:.1f}",
+        f"# HELP {p}_active 1 if daemon is running",
+        f"# TYPE {p}_active gauge",
+        f"{p}_active 1",
     ]
     if _turn_latencies:
         avg = sum(_turn_latencies) / len(_turn_latencies)
         lines.extend([
-            "# HELP bridge_turn_latency_ms_avg Average turn latency",
-            "# TYPE bridge_turn_latency_ms_avg gauge",
-            f"bridge_turn_latency_ms_avg {avg:.0f}",
+            f"# HELP {p}_turn_latency_ms_avg Average turn latency",
+            f"# TYPE {p}_turn_latency_ms_avg gauge",
+            f"{p}_turn_latency_ms_avg {avg:.0f}",
         ])
     return "\n".join(lines).encode() + b"\n"
+
+
+_REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found",
+            405: "Method Not Allowed", 431: "Request Header Fields Too Large"}
+
+
+def _route(method: str, target: str) -> tuple[int, bytes, str]:
+    path = target.split("?", 1)[0].split("#", 1)[0] or "/"
+    if path not in ("/", "/health", "/metrics"):
+        return 404, b'{"error":"not found"}', "application/json"
+    if method not in ("GET", "HEAD"):
+        return 405, b'{"error":"method not allowed"}', "application/json"
+    if path == "/metrics":
+        return 200, _metrics_body(), "text/plain; version=0.0.4"
+    return 200, _health_body(), "application/json"
 
 
 async def _handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         try:
-            req = (await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)).decode().strip()
+            req = (await asyncio.wait_for(reader.readuntil(b"\r\n"), REQUEST_TIMEOUT_S)).decode(
+                "latin-1"
+            )
         except (asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, ConnectionError, OSError):
             return
 
-        path = req.split(" ")[1] if " " in req else "/"
+        parts = req.split()
+        status: int
+        if len(parts) < 2:
+            status, body, ct = 400, b'{"error":"bad request"}', "application/json"
+            method = "GET"
+        else:
+            method = parts[0].upper()
+            status, body, ct = _route(method, parts[1])
 
-        # Drain headers
+        # Drain at most MAX_HEADER_LINES headers so a client can't hold us forever.
         try:
-            while True:
-                line = await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)
+            for _ in range(MAX_HEADER_LINES + 1):
+                line = await asyncio.wait_for(reader.readuntil(b"\r\n"), REQUEST_TIMEOUT_S)
                 if line in (b"\r\n", b""):
                     break
+            else:
+                status, body, ct = 431, b'{"error":"too many headers"}', "application/json"
         except (asyncio.TimeoutError, ValueError, asyncio.IncompleteReadError, ConnectionError, OSError):
             pass
 
-        if path == "/metrics":
-            body, ct = _metrics_body(), "text/plain; version=0.0.4"
-        else:
-            body, ct = _health_body(), "application/json"
-
-        resp = (f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n"
-                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
-        writer.write(resp + body)
+        head = (f"HTTP/1.1 {status} {_REASONS.get(status, 'Error')}\r\nContent-Type: {ct}\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n")
+        if status == 405:
+            head += "Allow: GET, HEAD\r\n"
+        payload = (head + "\r\n").encode()
+        if method != "HEAD":
+            payload += body
+        writer.write(payload)
         await writer.drain()
     except (ConnectionError, OSError):
         pass

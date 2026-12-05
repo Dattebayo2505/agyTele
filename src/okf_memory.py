@@ -1,21 +1,30 @@
 """OKF Memory Layer — bridges agy-to-im state to the OKF v0.1 knowledge catalog.
 
-The agy CLI reads from its project working directory. By maintaining an OKF
-bundle (index.md + concepts/) in the agy workspace, the LLM can reference
-persistent knowledge via progressive disclosure — loading only relevant
-concept files instead of the entire state.
+By maintaining an OKF bundle (index.md + concepts/) per chat, the LLM can
+reference persistent knowledge via progressive disclosure — loading only
+relevant concept files instead of the entire state.
+
+Bundles live in a bridge-owned directory, never inside the chat's working
+directory (which may be a user's project repository):
+
+    $AGY_BRIDGE_MEMORY_DIR/<chat_key>/   (default ~/.antigravity/bridge/memory)
+
+Each bundle describes only its own chat and contains no chat/user IDs or
+message text.
 
 Wire points:
-  - attach_memory(chat_dir, state) → writes OKF bundle to chat_dir/okf_memory/
-  - validate_memory(chat_dir)       → checks OKF conformance
-  - memory_prompt()                  → returns a prompt fragment directing agy
-                                      to read the memory catalog
+  - attach_memory(chat_dir, state, chat_id=...) → writes the chat's OKF bundle
+  - validate_memory(chat_dir, chat_id=...)       → checks OKF conformance
+  - memory_prompt(root)                          → returns a prompt fragment
+                                                   directing agy to the catalog
 """
 from __future__ import annotations
 
-import json
+import hashlib
 import os
+import secrets
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,43 +33,125 @@ from src import platform_compat as compat
 from src.okf_validator import validate_okf_bundle
 
 MEMORY_DIR = "okf_memory"
+MEMORY_ROOT_ENV = "AGY_BRIDGE_MEMORY_DIR"
+DEFAULT_MEMORY_ROOT = Path.home() / ".antigravity" / "bridge" / "memory"
 INDEX_FILE = "index.md"
 LOG_FILE = "log.md"
 CONCEPTS_DIR = "concepts"
+MAX_LOG_ENTRIES = 50
+_LOG_HEADER = "# Memory Change Log\n"
+_VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
 
 
 def _okf_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def attach_memory(chat_dir: str, state: Any | None = None, bridge_version: str = "") -> Path:
-    """Write the current bridge state as an OKF v0.1 bundle in the agy workspace.
+def memory_root() -> Path:
+    """Base directory for all per-chat bundles (env-overridable for tests)."""
+    raw = os.environ.get(MEMORY_ROOT_ENV, "").strip()
+    return Path(raw).expanduser() if raw else DEFAULT_MEMORY_ROOT
 
-    The bundle is placed at {chat_dir}/okf_memory/ and consists of:
+
+def _chat_key(chat_dir: str, state: Any | None, chat_id: int | None) -> str:
+    """Directory name for a chat's bundle: its numeric ID, else a chat_dir hash."""
+    if chat_id is None and state is not None and hasattr(state, "chats"):
+        target = os.path.normcase(os.path.abspath(chat_dir))
+        for cid, cs in list(state.chats.items()):
+            if os.path.normcase(os.path.abspath(getattr(cs, "chat_dir", ""))) == target:
+                chat_id = cid
+                break
+    if isinstance(chat_id, int) and not isinstance(chat_id, bool):
+        return str(chat_id)
+    digest = hashlib.sha256(os.path.normcase(os.path.abspath(chat_dir)).encode("utf-8")).hexdigest()
+    return f"dir-{digest[:16]}"
+
+
+def memory_dir(chat_dir: str, state: Any | None = None, chat_id: int | None = None) -> Path:
+    return memory_root() / _chat_key(chat_dir, state, chat_id)
+
+
+def _read_version() -> str:
+    try:
+        ver = _VERSION_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "unknown"
+    return ver or "unknown"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
+    tmp.write_text(text, encoding="utf-8")
+    try:
+        # A Windows indexer/AV can briefly lock the destination; retry before failing.
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _capped_log(existing: str, entry: str) -> str:
+    body = existing[len(_LOG_HEADER):] if existing.startswith(_LOG_HEADER) else existing
+    entries = [e.strip("\n") for e in ("\n" + body).split("\n## ") if e.strip()]
+    entries = ["## " + e if not e.startswith("## ") else e for e in entries]
+    entries.append(entry.strip("\n"))
+    return _LOG_HEADER + "\n" + "\n\n".join(entries[-MAX_LOG_ENTRIES:]) + "\n"
+
+
+def attach_memory(
+    chat_dir: str,
+    state: Any | None = None,
+    bridge_version: str = "",
+    *,
+    chat_id: int | None = None,
+) -> Path:
+    """Write this chat's bridge state as an OKF v0.1 bundle.
+
+    The bundle is placed under memory_root()/<chat_key>/ and consists of:
       - index.md   — master catalog of all available memory concepts
-      - log.md     — change history
+      - log.md     — change history (last MAX_LOG_ENTRIES entries)
       - concepts/  — individual concept files
 
+    Synchronous file I/O: call it via asyncio.to_thread from the event loop.
     Returns the path to the memory root.
     """
-    root = Path(chat_dir) / MEMORY_DIR
+    from src.health import MEMORY_LIMIT_BYTES
+    from src.queue import DEFAULT_COOLDOWN_SECONDS, DEFAULT_MAX_PER_WINDOW, DEFAULT_WINDOW_SECONDS, MAX_QUEUE_DEPTH
+
+    key = _chat_key(chat_dir, state, chat_id)
+    root = memory_root() / key
     concepts_root = root / CONCEPTS_DIR
     concepts_root.mkdir(parents=True, exist_ok=True)
 
     ts = _okf_timestamp()
+    limit_mib = MEMORY_LIMIT_BYTES // 1_048_576
 
     # ── Build concepts from state ──────────────────────────────────────
     concept_files: list[dict[str, str]] = []
 
-    # 1. Session state concept
-    if state and hasattr(state, 'chats') and state.chats:
-        chat_lines = []
-        for chat_id, cs in state.chats.items():
-            chat_lines.append(f"| {chat_id} | {cs.turn_count} turns | session={'active' if cs.has_session else 'fresh'} | mode={cs.mode or 'default'} |")
+    # 1. Session state concept: this chat only, no identifiers.
+    cs = None
+    if state is not None and hasattr(state, "chats") and key.lstrip("-").isdigit():
+        cs = state.chats.get(int(key))
+    if cs is not None:
+        row = (
+            f"| {cs.turn_count} turns | session={'active' if cs.has_session else 'fresh'} "
+            f"| mode={cs.mode or 'default'} |"
+        )
         session_md = f"""---
 type: status
 title: "Bridge Session State"
-description: "Active chats and their agy session status"
+description: "This chat's agy session status"
 tags: [bridge, session, state, runtime]
 timestamp: {ts}
 confidence: high
@@ -68,14 +159,14 @@ confidence: high
 
 # Bridge Session State
 
-## Active Chats
-| Chat ID | Turns | Session | Mode |
-|---|---|---|---|
-{chr(10).join(chat_lines)}
+## This Chat
+| Turns | Session | Mode |
+|---|---|---|
+{row}
 
 *Last updated: {ts}*
 """
-        (concepts_root / "bridge_state.md").write_text(session_md, encoding="utf-8")
+        _atomic_write(concepts_root / "bridge_state.md", session_md)
         concept_files.append({"name": "Bridge Session State", "path": "concepts/bridge_state.md", "tags": "bridge, session"})
 
     # 2. Bridge configuration concept (redacted)
@@ -91,20 +182,16 @@ confidence: high
 # Bridge Configuration
 
 ## Identity
-- Version: {bridge_version or '0.2.0'}
-- Bot: @Gemini_to_im_bot
-- Default mode: code
-- Default model: (config default)
+- Version: {bridge_version or _read_version()}
 
 ## Safety
-- Media routing: configurable categories (pass/warn/hold/block)
-- Memory ceiling: 768 MiB
-- Queue depth: 10
-- Rate limit: 5 msg / 2s window
+- Memory ceiling: {limit_mib} MiB
+- Queue depth: {MAX_QUEUE_DEPTH}
+- Rate limit: {DEFAULT_MAX_PER_WINDOW} msg / {DEFAULT_WINDOW_SECONDS:.0f}s window, {DEFAULT_COOLDOWN_SECONDS:.0f}s cooldown
 
 *Last updated: {ts}*
 """
-    (concepts_root / "bridge_config.md").write_text(cfg_md, encoding="utf-8")
+    _atomic_write(concepts_root / "bridge_config.md", cfg_md)
     concept_files.append({"name": "Bridge Configuration", "path": "concepts/bridge_config.md", "tags": "bridge, config"})
 
     # 3. Health snapshot concept
@@ -123,15 +210,12 @@ confidence: high
 
 ## Bridge Process
 - Resident memory: {rss_mb} MiB
-- Memory limit: 768 MiB
-- Healthy: {'yes' if rss_mb < 768 else 'NO — OVER LIMIT'}
-
-## Session Summary
-- Chats tracked: {len(state.chats) if hasattr(state, 'chats') else 0}
+- Memory limit: {limit_mib} MiB
+- Healthy: {'yes' if rss_mb < limit_mib else 'NO — OVER LIMIT'}
 
 *Snapshot at: {ts}*
 """
-    (concepts_root / "system_health.md").write_text(health_md, encoding="utf-8")
+    _atomic_write(concepts_root / "system_health.md", health_md)
     concept_files.append({"name": "System Health Snapshot", "path": "concepts/system_health.md", "tags": "health, system"})
 
     # ── Write index.md (no frontmatter — OKF v0.1 rule) ────────────────
@@ -151,37 +235,40 @@ context window on irrelevant state.
 
 *Generated: {ts}*
 """
-    (root / INDEX_FILE).write_text(index_content, encoding="utf-8")
+    _atomic_write(root / INDEX_FILE, index_content)
 
-    # ── Write/append log.md ──────────────────────────────────────────
+    # ── Append to log.md, keeping only the most recent entries ─────────
     log_entry = f"## {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC\n- Memory bundle regenerated ({len(concept_files)} concepts)\n"
     log_path = root / LOG_FILE
-    if log_path.exists():
+    try:
         existing = log_path.read_text(encoding="utf-8")
-        log_path.write_text(existing + "\n" + log_entry, encoding="utf-8")
-    else:
-        log_path.write_text(f"# Memory Change Log\n\n{log_entry}", encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        existing = ""
+    _atomic_write(log_path, _capped_log(existing, log_entry))
 
     return root
 
 
-def validate_memory(chat_dir: str) -> tuple[bool, list[str]]:
-    """Validate that the OKF memory bundle conforms to OKF v0.1."""
-    root = Path(chat_dir) / MEMORY_DIR
+def validate_memory(
+    chat_dir: str, *, chat_id: int | None = None, state: Any | None = None,
+) -> tuple[bool, list[str]]:
+    """Validate that the chat's OKF memory bundle conforms to OKF v0.1."""
+    root = memory_dir(chat_dir, state, chat_id)
     if not root.exists():
         return False, ["No OKF memory bundle found"]
     return validate_okf_bundle(str(root))
 
 
-def memory_prompt() -> str:
+def memory_prompt(root: str | Path | None = None) -> str:
     """Return a prompt fragment that tells agy to consult the OKF memory catalog.
 
     Append this to the user's first-turn prompt to give agy access to
     persistent bridge memory via progressive disclosure.
     """
+    index = (Path(root) / INDEX_FILE) if root else Path(MEMORY_DIR) / INDEX_FILE
     return (
         "\n\n[System: A persistent knowledge catalog is available at "
-        f"./{MEMORY_DIR}/{INDEX_FILE}. It contains bridge state, "
+        f"{index.as_posix()}. It contains bridge state, "
         "configuration, and system health data. Read the index first, "
         "then navigate to relevant concept files on-demand. "
         "This uses OKF v0.1 progressive disclosure — only load "
@@ -189,9 +276,11 @@ def memory_prompt() -> str:
     )
 
 
-def get_memory_index(chat_dir: str) -> str | None:
+def get_memory_index(
+    chat_dir: str, *, chat_id: int | None = None, state: Any | None = None,
+) -> str | None:
     """Read the OKF memory index as plain text. Returns None if no bundle exists."""
-    idx = Path(chat_dir) / MEMORY_DIR / INDEX_FILE
+    idx = memory_dir(chat_dir, state, chat_id) / INDEX_FILE
     if not idx.exists():
         return None
     return idx.read_text(encoding="utf-8")
@@ -199,10 +288,17 @@ def get_memory_index(chat_dir: str) -> str | None:
 
 # ── Emergency reset ──────────────────────────────────────────────────
 
-def purge_memory(chat_dir: str) -> bool:
-    """Remove the OKF memory bundle entirely. Returns True if anything was deleted."""
-    root = Path(chat_dir) / MEMORY_DIR
+def purge_memory(
+    chat_dir: str, *, chat_id: int | None = None, state: Any | None = None,
+) -> bool:
+    """Remove the chat's OKF memory bundle. Returns True if it is gone afterwards."""
+    root = memory_dir(chat_dir, state, chat_id)
     if not root.exists():
         return False
-    shutil.rmtree(root)
-    return True
+    # Windows/OneDrive may hold transient locks; retry and verify removal.
+    for attempt in range(5):
+        shutil.rmtree(root, ignore_errors=True)
+        if not root.exists():
+            return True
+        time.sleep(0.05 * (attempt + 1))
+    return not root.exists()

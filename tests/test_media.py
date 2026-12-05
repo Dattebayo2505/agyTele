@@ -506,3 +506,263 @@ def test_detect_output_files_requires_workdir(tmp_path: Path) -> None:
     f.write_text("data", encoding="utf-8")
     assert detect_output_files(f.as_posix(), workdir="") == []
 
+
+
+# ── BUG-MED-01 regressions: never auto-send secrets or empty files ────
+
+
+@pytest.mark.parametrize("text_fmt", [
+    "Updated `config.json` for you.",
+    "See [cfg](config.json).",
+    "Wrote [env](.env) and [envlocal](.env.local).",
+    "Look at [git](.git/config).",
+    "Key: [k](server.pem) and [k2](deploy.key)",
+    "State: [s](state.json)",
+    "Inbox: [i](.bridge-inbox/upload.png)",
+    "Memory: [m](okf_memory/index.md)",
+])
+def test_detect_output_files_blocks_sensitive_paths(tmp_path: Path, text_fmt: str) -> None:
+    from src.media import detect_output_files
+
+    for rel in ("config.json", ".env", ".env.local", ".git/config", "server.pem",
+                "deploy.key", "state.json", ".bridge-inbox/upload.png", "okf_memory/index.md"):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("TOKEN=123456:SECRET", encoding="utf-8")
+
+    assert detect_output_files(text_fmt, workdir=tmp_path) == []
+
+
+def test_detect_output_files_skips_zero_byte_files(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    (tmp_path / "__init__.py").write_bytes(b"")
+    (tmp_path / "empty.png").write_bytes(b"")
+    text = "Created `__init__.py`, [init](__init__.py) and [img](empty.png)"
+    assert detect_output_files(text, workdir=tmp_path) == []
+
+
+def test_detect_output_files_backticks_need_artifact_extension(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    (tmp_path / "helpers.py").write_text("x = 1", encoding="utf-8")
+    (tmp_path / "chart.png").write_bytes(b"png")
+    detected = detect_output_files("Edited `helpers.py`; result in `chart.png`.", workdir=tmp_path)
+    assert [p.name for p in detected] == ["chart.png"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows filesystems are case-insensitive")
+def test_detect_output_files_case_sensitive_on_posix(tmp_path: Path) -> None:
+    from src.media import detect_output_files
+
+    upper = tmp_path / "Report.png"
+    lower = tmp_path / "report.png"
+    upper.write_bytes(b"A")
+    lower.write_bytes(b"b")
+    detected = detect_output_files(f"[a]({upper}) [b]({lower})", workdir=tmp_path)
+    assert detected == [upper.resolve(), lower.resolve()]
+
+
+# ── BUG-MED-02 regressions: URI/path normalization ───────────────────
+
+
+def test_normalize_rejects_drive_relative_path(tmp_path: Path) -> None:
+    from src.media import detect_output_files, normalize_file_uri
+
+    assert normalize_file_uri("E:relative.txt", workdir=tmp_path) is None
+    assert normalize_file_uri("C:rel.txt", workdir=tmp_path) is None
+    assert detect_output_files("see [x](E:rel.txt)", workdir=tmp_path) == []
+
+
+def test_normalize_file_uri_localhost_case_insensitive(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    target = tmp_path / "out.txt"
+    target.write_text("x", encoding="utf-8")
+    posix = target.as_posix()
+    for host in ("localhost", "LOCALHOST", "LocalHost"):
+        uri = f"file://{host}" + (posix if posix.startswith("/") else "/" + posix)
+        got = normalize_file_uri(uri)
+        assert got is not None and got.resolve() == target.resolve(), uri
+
+
+def test_raw_path_keeps_hash_and_question_mark(tmp_path: Path) -> None:
+    from src.media import detect_output_files, normalize_file_uri
+
+    target = tmp_path / "issue#1.txt"
+    target.write_text("x", encoding="utf-8")
+    got = normalize_file_uri("issue#1.txt", workdir=tmp_path)
+    assert got is not None and got.resolve() == target.resolve()
+    assert detect_output_files("[i](issue#1.txt)", workdir=tmp_path) == [target.resolve()]
+
+
+def test_file_uri_tries_exact_name_before_fragment_strip(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    hashed = tmp_path / "notes#2.md"
+    hashed.write_text("x", encoding="utf-8")
+    plain = tmp_path / "code.py"
+    plain.write_text("x", encoding="utf-8")
+    p1 = normalize_file_uri(f"file:///{hashed.as_posix().lstrip('/')}")
+    p2 = normalize_file_uri(f"file:///{plain.as_posix().lstrip('/')}#L3")
+    assert p1 is not None and p1.resolve() == hashed.resolve()
+    assert p2 is not None and p2.resolve() == plain.resolve()
+
+
+def test_raw_path_preserves_balanced_trailing_paren(tmp_path: Path) -> None:
+    from src.media import normalize_file_uri
+
+    target = tmp_path / "report_(1).pdf"
+    target.write_bytes(b"%PDF")
+    for cand in ("report_(1).pdf", "report_(1).pdf)", "`report_(1).pdf`"):
+        got = normalize_file_uri(cand, workdir=tmp_path)
+        assert got is not None and got.resolve() == target.resolve(), cand
+
+
+def test_posix_regex_covers_more_roots() -> None:
+    from src.media import _POSIX_PATH_RE
+
+    for root in ("/root/x.png", "/srv/a.csv", "/mnt/d/b.pdf", "/Volumes/USB/c.mp4"):
+        assert _POSIX_PATH_RE.search(f"saved to {root}"), root
+
+
+# ── BUG-MED-02 regressions: inbox ────────────────────────────────────
+
+
+def test_save_to_inbox_same_tick_does_not_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.media as media
+
+    monkeypatch.setattr(media.time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    a = save_to_inbox(str(tmp_path), "same.txt", b"first")
+    b = save_to_inbox(str(tmp_path), "same.txt", b"second")
+    assert a != b
+    assert a.read_bytes() == b"first"
+    assert b.read_bytes() == b"second"
+
+
+def test_list_inbox_skips_subdirs_and_broken_symlinks(tmp_path: Path) -> None:
+    wd = str(tmp_path)
+    save_to_inbox(wd, "real.txt", b"x")
+    inbox = tmp_path / INBOX_DIR_NAME
+    (inbox / "subdir").mkdir()
+    try:
+        os.symlink(inbox / "missing-target", inbox / "dangling")
+    except (OSError, NotImplementedError):
+        pass  # symlinks need privileges on Windows; the subdir case still runs
+    listed = list_inbox(wd)
+    assert len(listed) == 1
+    assert "real.txt" in listed[0]
+
+
+def test_safe_filename_reserved_name_with_space_and_truncation() -> None:
+    from src.media import _safe_filename
+
+    assert _safe_filename("CON .txt").startswith("_")
+    assert _safe_filename("nul.tar.gz").startswith("_")
+    long = _safe_filename(("a" * 118) + ". .pdf")
+    assert len(long) <= 120
+    assert not long.endswith((".", " "))
+    assert long.endswith(".pdf")
+    cut = _safe_filename("b" * 119 + ". x")
+    assert not cut.endswith((".", " "))
+
+
+@pytest.mark.parametrize("name, mime", [
+    ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ("a.doc", "application/msword"),
+    ("a.dotx", "application/octet-stream"),
+    ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ("a.ppt", "application/vnd.ms-powerpoint"),
+    ("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ("a.xls", "application/vnd.ms-excel"),
+    ("a.odt", "application/vnd.oasis.opendocument.text"),
+    ("a.odp", "application/vnd.oasis.opendocument.presentation"),
+    ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
+    ("scan.png", "image/png"),
+    ("photo.jpg", "application/octet-stream"),
+    ("song.mp3", "audio/mpeg"),
+    ("clip.mp4", "video/mp4"),
+])
+def test_office_image_and_av_documents_allowed(name: str, mime: str) -> None:
+    assert is_allowed_document(mime, name) is True
+
+
+async def test_document_with_null_file_size_is_downloaded(tmp_path: Path) -> None:
+    tg = _FakeTG(get_file_data=b"data")
+    msg = _FakeMsg(document={"file_id": "d1", "file_name": "a.txt", "mime_type": "text/plain", "file_size": None})
+    result = await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg())
+    assert result is not None and "[File:" in result
+
+
+async def test_photo_with_null_file_size_is_downloaded(tmp_path: Path) -> None:
+    tg = _FakeTG(get_file_data=b"img")
+    msg = _FakeMsg(photo=[{"file_id": "p1", "file_size": None}, {"file_id": "p2"}])
+    result = await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg())
+    assert result is not None and "[Photo:" in result
+
+
+async def test_oversized_download_rejected_after_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.media as media
+
+    monkeypatch.setattr(media, "MAX_FILE_SIZE", 10)
+    monkeypatch.setattr(media, "MAX_PHOTO_SIZE", 10)
+    tg = _FakeTG(get_file_data=b"x" * 11)
+    doc = _FakeMsg(document={"file_id": "d", "file_name": "a.txt", "mime_type": "text/plain"})
+    assert await build_media_prompt(doc, tg, _FakeState(str(tmp_path)), _FakeCfg()) is None
+    photo = _FakeMsg(photo=[{"file_id": "p"}])
+    assert await build_media_prompt(photo, tg, _FakeState(str(tmp_path)), _FakeCfg()) is None
+    assert sum("too large" in s.lower() for _, s in tg.sent) == 2
+    assert not (tmp_path / INBOX_DIR_NAME).exists() or not any((tmp_path / INBOX_DIR_NAME).iterdir())
+
+
+class _AVMsg(_FakeMsg):
+    def __init__(self, **media: Any) -> None:
+        reply_to_text = media.pop("reply_to_text", None)
+        text = media.pop("text", "")
+        super().__init__(text=text)
+        self.voice = media.get("voice")
+        self.audio = media.get("audio")
+        self.video = media.get("video")
+        self.video_note = media.get("video_note")
+        self.reply_to_text = reply_to_text
+
+
+@pytest.mark.parametrize("kind, label", [
+    ("voice", "[Voice message:"),
+    ("audio", "[Audio:"),
+    ("video", "[Video:"),
+    ("video_note", "[Video note:"),
+])
+async def test_av_media_downloaded_into_inbox(tmp_path: Path, kind: str, label: str) -> None:
+    tg = _FakeTG(get_file_data=b"media-bytes")
+    media_obj = {"file_id": f"{kind}-id-123456789", "file_unique_id": "uniq", "file_size": 11}
+    msg = _AVMsg(**{kind: media_obj})
+    result = await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg())
+    assert result is not None and label in result
+    assert ".bridge-inbox" in result
+    assert tg.get_file_calls == [media_obj["file_id"]]
+
+
+async def test_av_media_too_large_rejected_before_download(tmp_path: Path) -> None:
+    tg = _FakeTG(get_file_data=b"x")
+    msg = _AVMsg(video={"file_id": "v", "file_size": MAX_FILE_SIZE + 1})
+    assert await build_media_prompt(msg, tg, _FakeState(str(tmp_path)), _FakeCfg()) is None
+    assert tg.get_file_calls == []
+    assert any("too large" in s.lower() for _, s in tg.sent)
+
+
+async def test_reply_context_quoted_and_truncated(tmp_path: Path) -> None:
+    from src.media import MAX_REPLY_CONTEXT_CHARS
+
+    msg = _AVMsg(text="what about this?", reply_to_text="line one\nline two " + "z" * 2000)
+    result = await build_media_prompt(msg, _FakeTG(), _FakeState(str(tmp_path)), _FakeCfg())
+    assert result is not None
+    assert result.startswith('[Replying to: "line one line two ')
+    assert "what about this?" in result
+    quoted = result.split('"]', 1)[0]
+    assert len(quoted) <= MAX_REPLY_CONTEXT_CHARS + 40
+
+
+async def test_reply_context_alone_is_not_a_prompt(tmp_path: Path) -> None:
+    msg = _AVMsg(reply_to_text="quoted only")
+    assert await build_media_prompt(msg, _FakeTG(), _FakeState(str(tmp_path)), _FakeCfg()) is None

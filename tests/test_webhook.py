@@ -164,9 +164,9 @@ async def test_handler_missing_secret_header() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cl_header", [
-    "content-length: 16",
-    "CONTENT-LENGTH:   16",
-    "Content-Length:16",
+    "content-length: 17",
+    "CONTENT-LENGTH:   17",
+    "Content-Length:17",
 ])
 async def test_handler_case_insensitive_content_length(cl_header: str) -> None:
     token = "abc123"
@@ -187,3 +187,163 @@ async def test_handler_case_insensitive_content_length(cl_header: str) -> None:
     updates = drain_webhook_updates()
     assert len(updates) == 1
     assert updates[0]["update_id"] == 99
+
+
+# ── BUG-WH-01 regressions ────────────────────────────────────────────
+
+_TOKEN = "s3cret"
+
+
+async def _run_handler(reader: asyncio.StreamReader) -> bytes:
+    writer = _MockWriter()
+    await asyncio.wait_for(
+        webhook_handler(reader, writer, AsyncMock(), _TOKEN), 5  # type: ignore[arg-type]
+    )
+    assert writer.closed is True
+    return b"".join(writer.written)
+
+
+async def _send(raw: bytes) -> bytes:
+    reader = asyncio.StreamReader()
+    reader.feed_data(raw)
+    reader.feed_eof()
+    return await _run_handler(reader)
+
+
+def _raw(method: str = "POST", path: str = "/webhook", body: bytes = b'{"update_id": 5}',
+         content_length: str | None = None, secret: str | None = _TOKEN,
+         extra: list[str] | None = None) -> bytes:
+    lines = [f"{method} {path} HTTP/1.1", "Host: x"]
+    if secret is not None:
+        lines.append(f"X-Telegram-Bot-Api-Secret-Token: {secret}")
+    lines.append(f"Content-Length: {len(body) if content_length is None else content_length}")
+    lines.extend(extra or [])
+    return ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+
+
+@pytest.fixture(autouse=False)
+def _clean_queue():
+    _webhook_updates.clear()
+    yield
+    _webhook_updates.clear()
+
+
+@pytest.mark.asyncio
+async def test_get_webhook_is_405(_clean_queue) -> None:
+    assert (await _send(_raw(method="GET"))).startswith(b"HTTP/1.1 405")
+    assert drain_webhook_updates() == []
+
+
+@pytest.mark.asyncio
+async def test_wrong_path_is_404(_clean_queue) -> None:
+    assert (await _send(_raw(path="/wrong"))).startswith(b"HTTP/1.1 404")
+
+
+@pytest.mark.asyncio
+async def test_negative_content_length_is_400(_clean_queue) -> None:
+    assert (await _send(_raw(content_length="-1"))).startswith(b"HTTP/1.1 400")
+
+
+@pytest.mark.asyncio
+async def test_missing_or_zero_or_duplicate_content_length_is_400(_clean_queue) -> None:
+    no_cl = b"POST /webhook HTTP/1.1\r\nX-Telegram-Bot-Api-Secret-Token: s3cret\r\n\r\n{}"
+    assert (await _send(no_cl)).startswith(b"HTTP/1.1 400")
+    assert (await _send(_raw(content_length="0"))).startswith(b"HTTP/1.1 400")
+    dup = _raw(extra=["Content-Length: 16"])
+    assert (await _send(dup)).startswith(b"HTTP/1.1 400")
+
+
+@pytest.mark.asyncio
+async def test_oversized_content_length_is_413(_clean_queue) -> None:
+    from src.webhook import MAX_BODY_BYTES
+
+    out = await _send(_raw(content_length=str(MAX_BODY_BYTES + 1), body=b""))
+    assert out.startswith(b"HTTP/1.1 413")
+
+
+@pytest.mark.asyncio
+async def test_invalid_secret_rejected_before_body_is_read(_clean_queue) -> None:
+    reader = asyncio.StreamReader()
+    # Headers promise a body that never arrives (no EOF): a handler that
+    # reads the body before checking the secret would hang here.
+    reader.feed_data(_raw(secret="wrong", body=b"", content_length="500"))
+    out = await _run_handler(reader)
+    assert out.startswith(b"HTTP/1.1 403")
+
+
+@pytest.mark.asyncio
+async def test_packet_split_body_is_reassembled(_clean_queue) -> None:
+    body = b'{"update_id": 77, "message": {"text": "hi"}}'
+    raw = _raw(body=body)
+    reader = asyncio.StreamReader()
+
+    async def feed() -> None:
+        for i in range(0, len(raw), 7):
+            reader.feed_data(raw[i:i + 7])
+            await asyncio.sleep(0)
+        reader.feed_eof()
+
+    feeder = asyncio.create_task(feed())
+    out = await _run_handler(reader)
+    await feeder
+    assert out.startswith(b"HTTP/1.1 200")
+    assert drain_webhook_updates() == [{"update_id": 77, "message": {"text": "hi"}}]
+
+
+@pytest.mark.asyncio
+async def test_trailing_bytes_beyond_content_length_ignored(_clean_queue) -> None:
+    body = b'{"update_id": 8}'
+    out = await _send(_raw(body=body + b"GARBAGE{{{", content_length=str(len(body))))
+    assert out.startswith(b"HTTP/1.1 200")
+    assert drain_webhook_updates() == [{"update_id": 8}]
+
+
+@pytest.mark.asyncio
+async def test_truncated_body_is_400(_clean_queue) -> None:
+    out = await _send(_raw(body=b'{"upd', content_length="50"))
+    assert out.startswith(b"HTTP/1.1 400")
+
+
+@pytest.mark.asyncio
+async def test_non_dict_json_is_400(_clean_queue) -> None:
+    assert (await _send(_raw(body=b"[]"))).startswith(b"HTTP/1.1 400")
+    assert drain_webhook_updates() == []
+
+
+@pytest.mark.asyncio
+async def test_bad_json_is_400(_clean_queue) -> None:
+    assert (await _send(_raw(body=b"{not json"))).startswith(b"HTTP/1.1 400")
+
+
+@pytest.mark.asyncio
+async def test_transfer_encoding_rejected(_clean_queue) -> None:
+    out = await _send(_raw(extra=["Transfer-Encoding: chunked"]))
+    assert out.startswith(b"HTTP/1.1 400")
+
+
+@pytest.mark.asyncio
+async def test_queue_is_bounded(_clean_queue, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.webhook as wh
+
+    monkeypatch.setattr(wh, "MAX_PENDING_UPDATES", 2)
+    for i in range(2):
+        assert (await _send(_raw(body=b'{"update_id": %d}' % i))).startswith(b"HTTP/1.1 200")
+    assert (await _send(_raw(body=b'{"update_id": 9}'))).startswith(b"HTTP/1.1 503")
+    assert len(drain_webhook_updates()) == 2
+
+
+@pytest.mark.asyncio
+async def test_accepted_update_sets_wakeup_and_closes_connection(_clean_queue) -> None:
+    from src.webhook import webhook_wakeup
+
+    wake = webhook_wakeup()
+    wake.clear()
+    out = await _send(_raw())
+    assert b"Connection: close" in out
+    assert wake.is_set()
+
+
+@pytest.mark.asyncio
+async def test_oversized_headers_rejected(_clean_queue) -> None:
+    out = await _send(_raw(extra=["X-Pad: " + "a" * 20_000]))
+    assert out.startswith(b"HTTP/1.1 431")

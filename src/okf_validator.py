@@ -9,6 +9,18 @@ import re
 from pathlib import Path
 import yaml
 
+# Frontmatter must be the first block, closed by a line that is exactly '---'.
+FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+
+
+def split_frontmatter(content: str) -> tuple[str, str] | None:
+    """Return (frontmatter_yaml, body) or None when no closed frontmatter block."""
+    m = FRONTMATTER_RE.match(content)
+    if m is None:
+        return None
+    return m.group(1), content[m.end():]
+
+
 def validate_okf_bundle(bundle_path: str | Path) -> tuple[bool, list[str]]:
     """Validate a directory against the Google OKF v0.1 specification.
 
@@ -58,13 +70,13 @@ def validate_okf_bundle(bundle_path: str | Path) -> tuple[bool, list[str]]:
                 continue
 
             # Parse frontmatter
-            parts = content.split("---", 2)
-            if len(parts) < 3:
+            split = split_frontmatter(content)
+            if split is None:
                 issues.append(f"Error: Concept file '{rel_path}' has unclosed YAML frontmatter header.")
                 conformant = False
                 continue
 
-            frontmatter_raw = parts[1]
+            frontmatter_raw = split[0]
             try:
                 frontmatter = yaml.safe_load(frontmatter_raw)
             except Exception as yexc:
@@ -78,7 +90,8 @@ def validate_okf_bundle(bundle_path: str | Path) -> tuple[bool, list[str]]:
                 continue
 
             # Check for required 'type' field
-            if "type" not in frontmatter or not str(frontmatter["type"]).strip():
+            ftype = frontmatter.get("type")
+            if not (isinstance(ftype, str) and ftype.strip()):
                 issues.append(f"Error: Concept file '{rel_path}' lacks the required non-empty 'type' frontmatter field.")
                 conformant = False
 

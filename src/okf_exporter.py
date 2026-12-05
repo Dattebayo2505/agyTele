@@ -12,9 +12,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 import yaml
+
+from src.okf_validator import split_frontmatter
 
 _RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -76,11 +79,27 @@ def export_to_okf_bundle(graph_json_path: str | Path, output_dir: str | Path) ->
         used_filenames.add(candidate.lower())
         node_filenames[n["id"]] = candidate
 
+    # Distinct community names can sanitize to the same directory ("A/B" vs "AB").
+    community_dirs: dict[str, str] = {}
+    used_dirs: set[str] = set()
+
+    def _community_dir(cname: str) -> str:
+        if cname not in community_dirs:
+            base = safe_filename(cname)
+            candidate = base
+            idx = 1
+            while candidate.lower() in used_dirs:
+                candidate = f"{base}_{idx}"
+                idx += 1
+            used_dirs.add(candidate.lower())
+            community_dirs[cname] = candidate
+        return community_dirs[cname]
+
     # Group by community
     for n in nodes:
         cid = n.get("community", 0)
-        cname = n.get("community_name", f"Community_{cid}")
-        c_dir_name = safe_filename(cname)
+        cname = str(n.get("community_name") or f"Community_{cid}")
+        c_dir_name = _community_dir(cname)
         n["_safe_filename"] = node_filenames[n["id"]]
         n["_community_dir"] = c_dir_name
         
@@ -103,7 +122,7 @@ def export_to_okf_bundle(graph_json_path: str | Path, output_dir: str | Path) ->
     timestamp_str = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     
     for cname, cnodes in community_map.items():
-        c_dir_name = safe_filename(cname)
+        c_dir_name = community_dirs[cname]
         c_dir_path = concepts_root / c_dir_name
         c_dir_path.mkdir(parents=True, exist_ok=True)
 
@@ -137,7 +156,7 @@ def export_to_okf_bundle(graph_json_path: str | Path, output_dir: str | Path) ->
             # Prepare Markdown Content
             md_lines = [
                 "---",
-                yaml.safe_dump(frontmatter, default_flow_style=False).strip(),
+                yaml.safe_dump(frontmatter, default_flow_style=False, allow_unicode=True).strip(),
                 "---",
                 "",
                 f"# {label}",
@@ -203,7 +222,7 @@ def export_to_okf_bundle(graph_json_path: str | Path, output_dir: str | Path) ->
         ""
     ]
     for cname, cnodes in community_map.items():
-        c_dir_name = safe_filename(cname)
+        c_dir_name = community_dirs[cname]
         index_lines.append(f"### {cname}")
         for n in cnodes:
             index_lines.append(f"- [{n.get('label', n['id'])}](/concepts/{c_dir_name}/{n['_safe_filename']}.md)")
@@ -239,17 +258,29 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
     # Track safe filename to node ID mapping for edge resolution
     # Let's map e.g., "concepts/community_5/Value.md" -> its node ID
     path_to_node_id: dict[str, str] = {}
+    # Bare names/stems can repeat across communities; such keys resolve to nothing.
+    ambiguous_keys: set[str] = set()
+
+    def _register_short(key: str, nid: str) -> None:
+        if key in ambiguous_keys:
+            return
+        if key in path_to_node_id and path_to_node_id[key] != nid:
+            del path_to_node_id[key]
+            ambiguous_keys.add(key)
+            return
+        path_to_node_id[key] = nid
 
     # Step 1: Read all nodes and register them
     for file in concept_files:
         try:
             content = file.read_text(encoding="utf-8-sig")
-            parts = content.split("---", 2)
-            if len(parts) < 3:
+            split = split_frontmatter(content)
+            if split is None:
                 continue
-            
-            frontmatter = yaml.safe_load(parts[1]) or {}
-            body = parts[2]
+
+            frontmatter = yaml.safe_load(split[0]) or {}
+            if not isinstance(frontmatter, dict):
+                continue
 
             label = frontmatter.get("title", file.stem)
             nid = frontmatter.get("graphify_id") or file.stem.lower()  # unique identifier
@@ -260,8 +291,16 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
             path_to_node_id[f"/concepts/{rel_bundle_posix}".replace(".md", "")] = nid
             path_to_node_id[f"concepts/{rel_bundle_posix}"] = nid
             path_to_node_id[f"concepts/{rel_bundle_posix}".replace(".md", "")] = nid
-            path_to_node_id[file.name] = nid
-            path_to_node_id[file.stem] = nid
+            _register_short(file.name, nid)
+            _register_short(file.stem, nid)
+
+            tags = frontmatter.get("tags")
+            if isinstance(tags, list) and tags and isinstance(tags[-1], (str, int, float)):
+                community_name = str(tags[-1])
+            elif isinstance(tags, str) and tags.strip():
+                community_name = tags.strip()
+            else:
+                community_name = "default"
 
             node_data = {
                 "id": nid,
@@ -270,7 +309,7 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
                 "source_file": frontmatter.get("resource", "unknown"),
                 "source_location": "L1",
                 "community": 0,
-                "community_name": frontmatter.get("tags", ["default"])[-1]
+                "community_name": community_name,
             }
             nodes.append(node_data)
         except Exception as exc:
@@ -283,11 +322,11 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
     for file in concept_files:
         try:
             content = file.read_text(encoding="utf-8-sig")
-            parts = content.split("---", 2)
-            if len(parts) < 3:
+            split = split_frontmatter(content)
+            if split is None:
                 continue
-            body = parts[2]
-            
+            body = split[1]
+
             src_path = f"/concepts/{file.relative_to(root / 'concepts').as_posix()}"
             src_id = path_to_node_id.get(src_path) or path_to_node_id.get(file.name) or path_to_node_id.get(file.stem)
             if not src_id:
@@ -313,7 +352,7 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
                 match = rel_line_re.search(line)
                 if match:
                     rel_name, text, dest_path = match.groups()
-                    clean_dest = dest_path.split("?")[0].split("#")[0].strip()
+                    clean_dest = urllib.parse.unquote(dest_path.split("?")[0].split("#")[0].strip())
                     dest_id = (
                         path_to_node_id.get(clean_dest)
                         or path_to_node_id.get(clean_dest.replace(".md", ""))
@@ -332,7 +371,7 @@ def extract_okf_bundle_to_graph(bundle_dir: str | Path, output_graph_json: str |
                             links.append(link_data)
                 else:
                     for text, dest_path in link_re.findall(line):
-                        clean_dest = dest_path.split("?")[0].split("#")[0].strip()
+                        clean_dest = urllib.parse.unquote(dest_path.split("?")[0].split("#")[0].strip())
                         dest_id = (
                             path_to_node_id.get(clean_dest)
                             or path_to_node_id.get(clean_dest.replace(".md", ""))

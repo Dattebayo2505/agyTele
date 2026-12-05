@@ -544,3 +544,447 @@ async def test_background_task_tracked_and_cancelled_on_shutdown(tmp_path: Path,
     assert len(_background_tasks) == 0
 
 
+
+
+# ── Regression tests for BUG-DMN-*, BUG-TURN-02/04 daemon side ───────
+
+
+@pytest.fixture(autouse=True)
+def _isolated_memory_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """_do_turn writes okf_memory bundles; keep them out of the real home dir."""
+    monkeypatch.setenv("AGY_BRIDGE_MEMORY_DIR", str(tmp_path / "memory_root"))
+
+
+def _cfg_users(*users: int) -> Config:
+    return Config(
+        telegram=TelegramConfig(bot_token="TOKEN", allowed_user_ids=list(users), allowed_chat_ids=[]),
+        agy=AgyConfig(default_workdir="/tmp", model="", mode="code"),
+    )
+
+
+async def _run_for(tg: Any, tmp_path: Path, seconds: float, *, cfg: Config | None = None,
+                   bot: str = "@bot", **kwargs: Any) -> asyncio.Event:
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(seconds, stop.set)
+    await asyncio.wait_for(run(
+        cfg=cfg or _cfg(),
+        state_path=tmp_path / "state.json",
+        chats_root=tmp_path / "chats",
+        tg=tg,
+        agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username=bot, started_at=0.0, agy_version="1.0"),
+        stop_event=stop,
+        **kwargs,
+    ), timeout=10)
+    return stop
+
+
+def _tg(*batches: list[dict[str, Any]]) -> _FakeTelegram:
+    return _FakeTelegram(updates_to_serve=list(batches), sent_messages=[], chat_actions=[])
+
+
+@pytest.mark.parametrize("code", [3, 124])
+async def test_timeout_exit_codes_reply_turn_timed_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    from src.strings import t
+
+    async def timed_out(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        return "", code
+
+    monkeypatch.setattr("src.daemon.execute_agy", timed_out)
+    tg = _tg([_msg("slow", update_id=800)])
+    await _run_for(tg, tmp_path, 0.2)
+    assert tg.sent_messages == [(10, t("turn_timed_out"))]
+
+
+async def test_failure_surfaces_error_text_and_skips_output_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat_dir = tmp_path / "chats" / "10"
+    chat_dir.mkdir(parents=True)
+    (chat_dir / "chart.png").write_bytes(b"png")
+    detect_calls: list[Any] = []
+
+    def spy_detect(*args: Any, **kwargs: Any) -> list[Any]:
+        detect_calls.append(args)
+        return []
+
+    async def failing(*args: Any, **kwargs: Any) -> tuple[str, int]:
+        return "API error: quota exhausted (see chart.png)", 1
+
+    monkeypatch.setattr("src.daemon.execute_agy", failing)
+    monkeypatch.setattr("src.daemon.detect_output_files", spy_detect)
+    tg = _tg([_msg("hi", update_id=801)])
+    await _run_for(tg, tmp_path, 0.2)
+    assert len(tg.sent_messages) == 1
+    assert "quota exhausted" in tg.sent_messages[0][1]
+    assert detect_calls == []
+    assert tg.sent_files == []
+
+
+async def test_cancelled_turn_does_not_advance_last_update_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+
+    async def turn(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+        if prompt.startswith("first"):
+            return "ok", 0
+        started.set()
+        await asyncio.sleep(30)
+        return "done", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", turn)
+    tg = _tg([_msg("first", update_id=900)], [_msg("long", update_id=901)])
+    await _run_for(tg, tmp_path, 0.3)
+    assert started.is_set()
+    persisted = load_state(tmp_path / "state.json", tmp_path / "chats")
+    # 900 finished, 901 was aborted by shutdown and must be redelivered.
+    assert persisted.last_update_id == 900
+
+
+async def test_malformed_updates_do_not_crash_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    junk: list[Any] = ["junk", None, 5, {"update_id": "x"}, {"update_id": True},
+                       {"no_id": 1}, {"update_id": -3}, {"update_id": 950, "message": "not-a-dict"}]
+    tg = _tg(junk + [_msg("hello", update_id=951)])  # type: ignore[list-item]
+    await _run_for(tg, tmp_path, 0.3)
+    assert [text for _, text in tg.sent_messages] and tg.sent_messages[-1][1].startswith("echo:hello")
+    assert load_state(tmp_path / "state.json", tmp_path / "chats").last_update_id == 951
+
+
+async def test_webhook_mode_skips_get_updates_and_wakes_immediately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import webhook
+
+    replied = asyncio.Event()
+
+    class _NoPollTelegram(_FakeTelegram):
+        async def get_updates(self, offset: int, timeout: int = 30) -> list[dict[str, Any]]:
+            raise AssertionError("getUpdates must not be called in webhook mode")
+
+        async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int | None:
+            replied.set()
+            return await super().send_message(chat_id, text, **kwargs)
+
+    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    webhook._webhook_updates.clear()
+    tg = _NoPollTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
+    stop = asyncio.Event()
+
+    async def deliver() -> None:
+        await asyncio.sleep(0.05)
+        webhook._webhook_updates.append(_msg("via webhook", update_id=1200))
+        webhook.webhook_wakeup().set()
+        await asyncio.wait_for(replied.wait(), 5)
+        await asyncio.sleep(0.1)  # let the turn task finish before shutdown
+        stop.set()
+
+    started = asyncio.get_running_loop().time()
+    deliverer = asyncio.create_task(deliver())
+    await asyncio.wait_for(run(
+        cfg=_cfg(), state_path=tmp_path / "state.json", chats_root=tmp_path / "chats",
+        tg=tg, agy_path="/usr/bin/true",
+        info=DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+        stop_event=stop, webhook_mode=True,
+    ), timeout=10)
+    await deliverer
+    assert asyncio.get_running_loop().time() - started < 5
+    assert len(tg.sent_messages) == 1
+    assert tg.sent_messages[0][1].startswith("echo:via webhook")
+    assert load_state(tmp_path / "state.json", tmp_path / "chats").last_update_id == 1200
+
+
+async def test_group_mention_requires_exact_bot_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+        calls.append(prompt)
+        return "ok", 0
+
+    monkeypatch.setattr("src.daemon.execute_agy", recording)
+    tg = _tg(
+        [_msg("hello @my_bot_2 do it", update_id=1001, chat_id=-1001)],
+        [_msg("hi @My_Bot, please", update_id=1002, chat_id=-1001)],
+    )
+    await _run_for(tg, tmp_path, 0.3, bot="@my_bot")
+    assert len(calls) == 1
+    assert "@my_bot" not in calls[0].lower()
+    assert calls[0].startswith("hi , please")
+
+
+async def test_ignored_group_chatter_creates_no_chat_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    tg = _tg(
+        [_msg("random chatter", update_id=1101, chat_id=-1001)],
+        [_msg("/start", update_id=1102, chat_id=-1001)],
+        [_msg("/start@other_bot", update_id=1103, chat_id=-1001)],
+    )
+    await _run_for(tg, tmp_path, 0.3, bot="@my_bot")
+    assert tg.sent_messages == []
+    assert not (tmp_path / "chats" / "-1001").exists()
+    persisted = load_state(tmp_path / "state.json", tmp_path / "chats")
+    assert -1001 not in persisted.chats
+    assert persisted.last_update_id == 1103
+
+
+async def test_unauthorized_callback_answer_failure_is_not_internal_error(tmp_path: Path) -> None:
+    from src.daemon import _safe_process_callback
+    from src.state import State
+    from src.strings import t
+    from src.telegram import CallbackQuery
+
+    answers: list[str] = []
+
+    class _FailingAnswer(_FakeTelegram):
+        async def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None:
+            answers.append(text)
+            raise RuntimeError("telegram 400")
+
+    tg = _FailingAnswer(updates_to_serve=[], sent_messages=[], chat_actions=[])
+    cq = CallbackQuery(update_id=1, callback_query_id="cq1", chat_id=10, user_id=999,
+                       message_id=5, data="nav:status")
+    await asyncio.wait_for(_safe_process_callback(
+        cq, tg, State(), tmp_path / "state.json", tmp_path / "chats", _cfg(),
+        DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+    ), 5)
+    assert t("internal_error_toast") not in answers
+    assert len(answers) == 1
+    assert not (tmp_path / "chats").exists()
+
+
+async def test_callback_with_edit_message_false_only_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.commands import BridgeReply
+    from src.daemon import _process_callback
+    from src.state import State
+    from src.telegram import CallbackQuery
+
+    async def stop_reply(*args: Any, **kwargs: Any) -> BridgeReply:
+        return BridgeReply("Stopping", toast="Stopping…", edit_message=False)
+
+    monkeypatch.setattr("src.daemon.handle_callback", stop_reply)
+    answers: list[str] = []
+
+    class _Recorder(_FakeTelegram):
+        async def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None:
+            answers.append(text)
+
+    tg = _Recorder(updates_to_serve=[], sent_messages=[], chat_actions=[])
+    cq = CallbackQuery(update_id=1, callback_query_id="cq", chat_id=10, user_id=42,
+                       message_id=5, data="stop_turn:10")
+    await asyncio.wait_for(_process_callback(
+        cq, tg, State(), tmp_path / "state.json", tmp_path / "chats", _cfg(),
+        DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"),
+    ), 5)
+    assert answers == ["Stopping…"]
+    assert tg.sent_messages == []
+
+
+def _fresh_queue(monkeypatch: pytest.MonkeyPatch, owner: int | None = None) -> Any:
+    from src.queue import TurnQueue
+
+    q = TurnQueue(owner_chat_id=owner)
+    monkeypatch.setattr("src.daemon._QUEUE", q)
+    return q
+
+
+def _inbound(user_id: int, chat_id: int, text: str, update_id: int = 1) -> Any:
+    from src.daemon import InboundMessage
+
+    return InboundMessage(update_id=update_id, chat_id=chat_id, user_id=user_id,
+                          message_id=update_id, text=text)
+
+
+async def test_turn_exception_still_drains_queued_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _safe_process_text
+    from src.state import State
+    from src.strings import t
+
+    q = _fresh_queue(monkeypatch)
+    release = asyncio.Event()
+    ran: list[str] = []
+
+    async def fake_turn(msg: Any, *args: Any, **kwargs: Any) -> None:
+        ran.append(msg.text)
+        if msg.text == "boom":
+            await release.wait()
+            raise RuntimeError("turn N failed")
+
+    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    tg = _tg()
+    state = State()
+    args = (tg, state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(1, 2), "/bin/true",
+            DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
+    first = asyncio.create_task(_safe_process_text(_inbound(1, 10, "boom"), *args))
+    await asyncio.sleep(0.02)
+    second = asyncio.create_task(_safe_process_text(_inbound(2, 20, "next"), *args))
+    await asyncio.sleep(0.02)
+    assert len(q.pending) == 1
+    release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+
+    assert ran == ["boom", "next"]
+    assert (10, t("internal_error")) in tg.sent_messages
+    assert q.active is False and q.pending == []
+
+
+async def test_owner_turn_does_not_clobber_active_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _process_text
+    from src.state import State
+
+    q = _fresh_queue(monkeypatch, owner=42)
+    release = asyncio.Event()
+
+    async def fake_turn(msg: Any, *args: Any, **kwargs: Any) -> None:
+        if msg.user_id == 7:
+            await release.wait()
+
+    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    state = State()
+    args = (_tg(), state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(42, 7), "/bin/true",
+            DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
+    guest = asyncio.create_task(_process_text(_inbound(7, 70, "guest"), *args))
+    await asyncio.sleep(0.02)
+    assert q.active is True
+    await asyncio.wait_for(_process_text(_inbound(42, 10, "owner"), *args), 5)
+    assert q.active is True  # owner finishing must not release the guest's slot
+    release.set()
+    await asyncio.wait_for(guest, 5)
+    assert q.active is False
+
+
+async def test_concurrent_owner_messages_same_chat_serialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _process_text
+    from src.state import State
+
+    _fresh_queue(monkeypatch, owner=42)
+    active = 0
+    peak = 0
+    order: list[str] = []
+
+    async def fake_turn(msg: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        order.append(f"start:{msg.text}")
+        await asyncio.sleep(0.05)
+        order.append(f"end:{msg.text}")
+        active -= 1
+
+    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    state = State()
+    args = (_tg(), state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(42), "/bin/true",
+            DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
+    await asyncio.wait_for(asyncio.gather(
+        _process_text(_inbound(42, 10, "a"), *args),
+        _process_text(_inbound(42, 10, "b"), *args),
+    ), 5)
+    assert peak == 1
+    assert order == ["start:a", "end:a", "start:b", "end:b"]
+
+    from src.daemon import _CHAT_LOCKS
+    assert _CHAT_LOCKS == {}
+
+
+async def test_rate_limit_notice_failure_does_not_crash_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+        calls.append(prompt)
+        return "ok", 0
+
+    class _SendFails(_FakeTelegram):
+        async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int | None:
+            raise RuntimeError("telegram down")
+
+    monkeypatch.setattr("src.daemon.execute_agy", recording)
+    tg = _SendFails(
+        updates_to_serve=[[_msg("one", update_id=1300, user_id=7), _msg("two", update_id=1301, user_id=7)]],
+        sent_messages=[], chat_actions=[],
+    )
+    await _run_for(tg, tmp_path, 0.3, cfg=_cfg_users(42, 7))
+    assert len(calls) == 1
+    assert load_state(tmp_path / "state.json", tmp_path / "chats").last_update_id == 1301
+
+
+async def test_info_log_has_no_message_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    import src.daemon as daemon_mod
+
+    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Capture(level=logging.INFO)
+    old_level = daemon_mod.LOG.level
+    daemon_mod.LOG.addHandler(handler)
+    daemon_mod.LOG.setLevel(logging.INFO)
+    try:
+        tg = _tg([_msg("supersecret plans", update_id=1400, user_id=31337)])
+        await _run_for(tg, tmp_path, 0.2, cfg=_cfg_users(42))
+    finally:
+        daemon_mod.LOG.removeHandler(handler)
+        daemon_mod.LOG.setLevel(old_level)
+    messages = [r.getMessage() for r in records if r.levelno >= logging.INFO]
+    assert any("1400" in m for m in messages)
+    assert not any("supersecret" in m or "31337" in m for m in messages)
+
+
+async def test_memory_check_runs_on_interval_not_per_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    checks: list[int] = []
+
+    def fake_healthy() -> bool:
+        checks.append(1)
+        return True
+
+    monkeypatch.setattr("src.daemon.memory_healthy", fake_healthy)
+    await _run_for(_tg(), tmp_path, 0.2)
+    assert checks == []
+
+    monkeypatch.setattr("src.daemon.MEMORY_CHECK_INTERVAL_S", 0.0)
+    monkeypatch.setattr("src.daemon.memory_healthy", lambda: False)
+    stop = await _run_for(_tg(), tmp_path, 5.0)
+    assert stop.is_set()
+
+
+async def test_fetch_updates_failure_backoff_honours_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.daemon import _fetch_updates
+
+    class _Failing:
+        async def get_updates(self, offset: int, timeout: int = 30) -> list[dict[str, Any]]:
+            raise RuntimeError("network")
+
+    stop = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.05, stop.set)
+    began = asyncio.get_running_loop().time()
+    assert await asyncio.wait_for(_fetch_updates(_Failing(), 1, stop), 5) == []  # type: ignore[arg-type]
+    assert asyncio.get_running_loop().time() - began < 1.0
+    # Already stopped: return without polling at all.
+    assert await asyncio.wait_for(_fetch_updates(_Failing(), 1, stop), 1) == []  # type: ignore[arg-type]
+
+
+async def test_bot_username_retried_when_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+        calls.append(prompt)
+        return "ok", 0
+
+    class _WithMe(_FakeTelegram):
+        async def get_me(self) -> dict[str, Any]:
+            return {"username": "my_bot"}
+
+    monkeypatch.setattr("src.daemon.execute_agy", recording)
+    monkeypatch.setattr("src.daemon.BOT_USERNAME_RETRY_S", 0.0)
+    tg = _WithMe(updates_to_serve=[[], [_msg("@my_bot ping", update_id=1500, chat_id=-1001)]],
+                 sent_messages=[], chat_actions=[])
+    await _run_for(tg, tmp_path, 0.3, bot="?")
+    assert len(calls) == 1
