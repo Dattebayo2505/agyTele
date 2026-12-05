@@ -9,6 +9,7 @@ platform-only APIs at module scope.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 
@@ -16,6 +17,7 @@ import pytest
 
 PUBLIC_API = [
     "spawn_kwargs",
+    "no_window_kwargs",
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",
@@ -132,3 +134,156 @@ def test_windows_schtasks_passes_replace_errors(monkeypatch: pytest.MonkeyPatch)
     _windows._schtasks("/Query")
     assert captured_kwargs.get("errors") == "replace"
     assert captured_kwargs.get("creationflags") == _windows._CREATE_NO_WINDOW
+
+
+# --- BUG-RUN-06: tree-kill fallbacks & signal safety -------------------------
+
+class _FakeProc:
+    def __init__(self, pid: int = 4242, returncode: int | None = None) -> None:
+        self.pid = pid
+        self.returncode = returncode
+        self.kill_calls = 0
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+
+
+class _FakeKiller(_FakeProc):
+    def __init__(self, rc: int | None, hang: bool = False) -> None:
+        super().__init__(pid=1, returncode=None)
+        self._rc = rc
+        self._hang = hang
+
+    async def wait(self) -> int:
+        if self._hang and self.kill_calls == 0:
+            await asyncio.sleep(3600)
+        self.returncode = self._rc if self.kill_calls == 0 else 1
+        return self.returncode
+
+
+def _patch_taskkill(monkeypatch: pytest.MonkeyPatch, killer: _FakeKiller) -> list[tuple]:
+    from src.platform_compat import _windows
+
+    calls: list[tuple] = []
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeKiller:
+        calls.append(args)
+        return killer
+
+    monkeypatch.setattr(_windows.asyncio, "create_subprocess_exec", fake_exec)
+    return calls
+
+
+def test_windows_kill_tree_skips_already_exited_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    calls = _patch_taskkill(monkeypatch, _FakeKiller(rc=0))
+    proc = _FakeProc(returncode=0)
+    asyncio.run(_windows.kill_process_tree(proc))
+    assert calls == []
+    assert proc.kill_calls == 0
+
+
+def test_windows_kill_tree_success_does_not_fall_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    calls = _patch_taskkill(monkeypatch, _FakeKiller(rc=0))
+    proc = _FakeProc()
+    asyncio.run(_windows.kill_process_tree(proc))
+    assert calls and calls[0][:5] == ("taskkill", "/F", "/T", "/PID", "4242")
+    assert proc.kill_calls == 0
+
+
+def test_windows_kill_tree_nonzero_taskkill_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    _patch_taskkill(monkeypatch, _FakeKiller(rc=1))
+    proc = _FakeProc()
+    asyncio.run(_windows.kill_process_tree(proc))
+    assert proc.kill_calls == 1
+
+
+def test_windows_kill_tree_timeout_kills_killer_and_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    killer = _FakeKiller(rc=0, hang=True)
+    _patch_taskkill(monkeypatch, killer)
+    monkeypatch.setattr(_windows, "_TASKKILL_TIMEOUT_S", 0.05)
+    proc = _FakeProc()
+    asyncio.run(asyncio.wait_for(_windows.kill_process_tree(proc), timeout=5))
+    assert killer.kill_calls == 1
+    assert killer.returncode is not None  # killer was reaped, not leaked
+    assert proc.kill_calls == 1
+
+
+def test_windows_kill_tree_missing_taskkill_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _windows
+
+    async def fake_exec(*args: object, **kwargs: object) -> object:
+        raise FileNotFoundError("taskkill")
+
+    monkeypatch.setattr(_windows.asyncio, "create_subprocess_exec", fake_exec)
+    proc = _FakeProc()
+    asyncio.run(_windows.kill_process_tree(proc))
+    assert proc.kill_calls == 1
+
+
+def test_windows_stop_handler_survives_closed_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    from src.platform_compat import _windows
+
+    handlers: dict[object, object] = {}
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+    loop = asyncio.new_event_loop()
+    loop.close()
+    _windows.install_stop_handlers(loop, lambda: None)
+    assert handlers
+    for handler in handlers.values():
+        handler(2, None)  # must not raise RuntimeError("Event loop is closed")
+
+
+def _patch_posix(monkeypatch: pytest.MonkeyPatch, getpgid, killpg) -> None:
+    from src.platform_compat import _posix
+
+    monkeypatch.setattr(_posix.os, "getpgid", getpgid, raising=False)
+    monkeypatch.setattr(_posix.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(_posix.signal, "SIGKILL", 9, raising=False)
+
+
+def test_posix_kill_tree_falls_back_to_killpg_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
+
+    killed: list[tuple[int, int]] = []
+
+    def getpgid(pid: int) -> int:
+        raise ProcessLookupError(pid)
+
+    _patch_posix(monkeypatch, getpgid, lambda pgid, sig: killed.append((pgid, sig)))
+    proc = _FakeProc(pid=777)
+    asyncio.run(_posix.kill_process_tree(proc))
+    assert killed == [(777, 9)]
+    assert proc.kill_calls == 0
+
+
+def test_posix_kill_tree_falls_back_to_process_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
+
+    def fail(*_: object) -> int:
+        raise ProcessLookupError()
+
+    _patch_posix(monkeypatch, fail, fail)
+    proc = _FakeProc(pid=778)
+    asyncio.run(_posix.kill_process_tree(proc))
+    assert proc.kill_calls == 1
+
+
+def test_posix_kill_tree_skips_exited_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform_compat import _posix
+
+    killed: list[object] = []
+    _patch_posix(monkeypatch, lambda pid: pid, lambda *a: killed.append(a))
+    proc = _FakeProc(returncode=0)
+    asyncio.run(_posix.kill_process_tree(proc))
+    assert killed == []
+    assert proc.kill_calls == 0

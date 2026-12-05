@@ -17,16 +17,43 @@ def spawn_kwargs() -> dict[str, object]:
     return {"start_new_session": True}
 
 
+def no_window_kwargs() -> dict[str, object]:
+    """Extra kwargs for short-lived helper subprocesses (no-op on POSIX)."""
+    return {}
+
+
 async def kill_process_tree(process: object) -> None:
-    """Kill the child and every process it spawned."""
+    """Kill the child and every process it spawned.
+
+    The child is spawned with start_new_session, so its pgid equals its pid;
+    killpg(pid) still reaches the group after the leader itself is gone.
+    """
+    if getattr(process, "returncode", None) is not None:
+        return
+    pid = getattr(process, "pid", None)
+    if pid is not None:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            return
+        except (OSError, AttributeError):
+            pass
+        try:
+            os.killpg(pid, signal.SIGKILL)
+            return
+        except (OSError, AttributeError):
+            pass
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (OSError, ProcessLookupError, AttributeError):
+        process.kill()
+    except (OSError, AttributeError):
         pass
 
 
 def reap_children() -> None:
-    """Reap defunct children left by prior subprocess invocations."""
+    """Reap defunct children left by prior subprocess invocations.
+
+    Never call this while asyncio subprocesses may be running: waitpid(-1)
+    steals their exit statuses from the event loop's child watcher.
+    """
     try:
         while True:
             pid, _status = os.waitpid(-1, os.WNOHANG)
