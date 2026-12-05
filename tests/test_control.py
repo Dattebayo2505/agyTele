@@ -110,6 +110,7 @@ def test_handle_start_delegates_to_the_active_backend(
 def test_logs_tails_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log_file = tmp_path / "bridge.log"
     log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
+    monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
     monkeypatch.setattr("src.control.LOG_FILE", log_file)
     result = _run_handle("logs", lines=5)
     assert result["ok"] is True
@@ -190,3 +191,138 @@ def test_setup_report_includes_uv_check() -> None:
     report: list[str] = []
     control._check_uv(report)
     assert any("uv" in line for line in report)
+
+
+# --- BUG-CTL-01 -------------------------------------------------------
+
+def test_check_telegram_redacts_token_on_connect_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from src import control
+
+    token = "123456:SUPER_SECRET_TOKEN_VALUE"
+
+    def boom(url: str, **_: object) -> None:
+        raise httpx.ConnectError(f"Connection refused for {url}")
+
+    monkeypatch.setattr(httpx, "get", boom)
+    report: list[str] = []
+    control._check_telegram(report, token)
+    joined = "\n".join(report)
+    assert "telegram check failed" in joined
+    assert token not in joined
+    assert "SUPER_SECRET" not in joined
+    assert "<REDACTED>" in joined
+
+
+def test_handle_rejects_non_dict_payload() -> None:
+    for bad in ([], "logs", 5, None):
+        result = handle(bad)  # type: ignore[arg-type]
+        assert result["ok"] is False
+        assert "json object" in result["output"].lower()
+
+
+def test_logs_negative_lines_clamps_to_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_file = tmp_path / "bridge.log"
+    log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
+    monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
+    monkeypatch.setattr("src.control.LOG_FILE", log_file)
+    result = handle({"action": "logs", "lines": -5})
+    assert result["ok"] is True
+    assert result["output"].splitlines() == ["line 99"]
+
+
+def test_logs_non_numeric_lines_uses_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_file = tmp_path / "bridge.log"
+    log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
+    monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
+    monkeypatch.setattr("src.control.LOG_FILE", log_file)
+    result = handle({"action": "logs", "lines": "bad"})
+    assert result["ok"] is True
+    assert len(result["output"].splitlines()) == 50
+
+
+def test_parse_lines_clamps_upper_bound_and_rejects_bool() -> None:
+    from src.control import MAX_LOG_LINES, _parse_lines
+
+    assert _parse_lines(10**9) == MAX_LOG_LINES
+    assert _parse_lines(True) == 50
+    assert _parse_lines("7") == 7
+    assert _parse_lines(None) == 50
+
+
+def test_logs_honors_log_file_env_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom = tmp_path / "custom.log"
+    custom.write_text("from env override\n")
+    monkeypatch.setattr("src.control.LOG_FILE", tmp_path / "missing.log")
+    monkeypatch.setenv("AGY_BRIDGE_LOG_FILE", str(custom))
+    result = handle({"action": "logs", "lines": 5})
+    assert result["ok"] is True
+    assert "from env override" in result["output"]
+
+
+def test_check_agy_honors_agy_bin_and_bounds_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import control
+
+    seen: list[tuple[list[str], dict]] = []
+
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+        seen.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0, stdout="1.5.25\n", stderr="")
+
+    monkeypatch.setenv("AGY_BIN", "/opt/agy/bin/agy")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    report: list[str] = []
+    control._check_agy(report)
+    assert seen[0][0] == ["/opt/agy/bin/agy", "--version"]
+    kw = seen[0][1]
+    assert kw["timeout"] == 10
+    assert kw["encoding"] == "utf-8"
+    assert kw["errors"] == "replace"
+    assert report == ["✓ agy CLI: 1.5.25"]
+
+
+def test_check_agy_reports_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src import control
+
+    def slow(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.delenv("AGY_BIN", raising=False)
+    monkeypatch.setattr(subprocess, "run", slow)
+    report: list[str] = []
+    control._check_agy(report)
+    assert report and report[0].startswith("✗") and "timed out" in report[0]
+
+
+def test_setup_output_never_contains_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+    import json
+    import src.control as control_mod
+
+    token = "987654:SETUP_SECRET_TOKEN"
+    tmp_cfg = tmp_path / "config.json"
+    tmp_cfg.write_text(json.dumps({"telegram": {"bot_token": token, "allowed_user_ids": [42]}}))
+    monkeypatch.setattr(control_mod, "_cfg_path", lambda: tmp_cfg)
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr=""),
+    )
+
+    def boom(url: str, **_: object) -> None:
+        raise httpx.ConnectError(f"failed {url}")
+
+    monkeypatch.setattr(httpx, "get", boom)
+    result = control_mod.handle({"action": "setup"})
+    assert token not in json.dumps(result)

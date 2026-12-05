@@ -474,3 +474,289 @@ async def test_media_methods_truncate_long_caption(httpx_mock: HTTPXMock, tmp_pa
 
 
 
+
+
+# --- BUG-TG-03: dead reply / thread targets ---------------------------
+
+async def test_send_message_retries_without_reply_when_reply_target_deleted(httpx_mock: HTTPXMock) -> None:
+    import json
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: message to be replied not found"},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 601}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="**answer**", reply_to_message_id=55)
+    assert mid == 601
+    first, second = (json.loads(r.read().decode()) for r in httpx_mock.get_requests())
+    assert first["reply_to_message_id"] == 55
+    assert "reply_to_message_id" not in second
+    # Not a parse error: the HTML formatting must be kept on the retry.
+    assert second["parse_mode"] == "HTML"
+    assert second["text"] == "<b>answer</b>"
+
+
+async def test_send_message_retries_without_thread_when_thread_missing(httpx_mock: HTTPXMock) -> None:
+    import json
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: message thread not found"},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 602}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_message(chat_id=10, text="hi", message_thread_id=9)
+    assert mid == 602
+    first, second = (json.loads(r.read().decode()) for r in httpx_mock.get_requests())
+    assert first["message_thread_id"] == 9
+    assert "message_thread_id" not in second
+
+
+async def test_send_message_does_not_html_fallback_on_chat_not_found(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendMessage",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: chat not found"},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="chat not found"):
+            await tg.send_message(chat_id=10, text="**hi**")
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_send_document_retries_without_reply_when_reply_target_deleted(
+    httpx_mock: HTTPXMock, tmp_path
+) -> None:
+    doc_path = tmp_path / "out.txt"
+    doc_path.write_text("data", encoding="utf-8")
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: message to be replied not found"},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 603}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_document(chat_id=10, file_path=doc_path, reply_to_message_id=77)
+    assert mid == 603
+    first, second = (r.read() for r in httpx_mock.get_requests())
+    assert b'name="reply_to_message_id"' in first
+    assert b'name="reply_to_message_id"' not in second
+
+
+async def test_send_document_retries_without_thread_when_thread_missing(
+    httpx_mock: HTTPXMock, tmp_path
+) -> None:
+    doc_path = tmp_path / "out.txt"
+    doc_path.write_text("data", encoding="utf-8")
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: message thread not found"},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 604}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        mid = await tg.send_document(chat_id=10, file_path=doc_path, message_thread_id=4)
+    assert mid == 604
+    first, second = (r.read() for r in httpx_mock.get_requests())
+    assert b'name="message_thread_id"' in first
+    assert b'name="message_thread_id"' not in second
+
+
+async def test_send_document_does_not_caption_fallback_on_chat_not_found(
+    httpx_mock: HTTPXMock, tmp_path
+) -> None:
+    doc_path = tmp_path / "out.txt"
+    doc_path.write_text("data", encoding="utf-8")
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: chat not found"},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="chat not found"):
+            await tg.send_document(chat_id=10, file_path=doc_path, caption="**c**")
+    assert len(httpx_mock.get_requests()) == 1
+
+
+# --- BUG-TG-02 / BUG-TG-04: client behaviour --------------------------
+
+async def test_send_message_chunks_emoji_by_utf16(httpx_mock: HTTPXMock) -> None:
+    import json
+    from src.telegram import _utf16_len
+    for _ in range(4):
+        httpx_mock.add_response(
+            url="https://api.telegram.org/botTOKEN/sendMessage",
+            method="POST",
+            json={"ok": True, "result": {"message_id": 1}},
+            is_optional=True,
+        )
+    async with TelegramClient("TOKEN") as tg:
+        await tg.send_message(chat_id=10, text="🔥" * 3900)
+    requests = httpx_mock.get_requests()
+    assert len(requests) >= 2
+    for r in requests:
+        assert _utf16_len(json.loads(r.read().decode())["text"]) <= 4096
+
+
+async def test_media_caption_truncated_by_utf16(httpx_mock: HTTPXMock, tmp_path) -> None:
+    import re
+    doc_path = tmp_path / "doc.txt"
+    doc_path.write_text("content", encoding="utf-8")
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/sendDocument",
+        method="POST",
+        json={"ok": True, "result": {"message_id": 1}},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        await tg.send_document(chat_id=10, file_path=doc_path, caption="🔥" * 1000)
+    body = httpx_mock.get_requests()[0].read()
+    match = re.search(rb'name="caption"\r\n\r\n(.*?)\r\n', body, re.DOTALL)
+    assert match is not None
+    assert match.group(1).decode("utf-8") == "🔥" * 512
+
+
+async def test_aexit_removes_token_filter() -> None:
+    from src.telegram import LOG
+
+    before = list(LOG.filters)
+    tg = TelegramClient("TOKEN")
+    async with tg:
+        assert tg._filter in LOG.filters
+    assert tg._filter not in LOG.filters
+    assert LOG.filters == before
+
+
+async def test_answer_callback_query_truncates_toast(httpx_mock: HTTPXMock) -> None:
+    import json
+    from src.telegram import _utf16_len
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/answerCallbackQuery",
+        method="POST",
+        json={"ok": True, "result": True},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        await tg.answer_callback_query("cq1", text="🔥" * 150)
+    payload = json.loads(httpx_mock.get_requests()[0].read().decode())
+    assert _utf16_len(payload["text"]) <= 200
+    assert payload["text"] == "🔥" * 100
+
+
+async def test_answer_callback_query_logs_ok_false(httpx_mock: HTTPXMock, caplog) -> None:
+    import logging
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/answerCallbackQuery",
+        method="POST",
+        json={"ok": False, "description": "query is too old"},
+    )
+    caplog.set_level(logging.WARNING, logger="antigravity_telegram_bridge.telegram")
+    async with TelegramClient("TOKEN") as tg:
+        await tg.answer_callback_query("cq1", text="hi")
+    assert "query is too old" in caplog.text
+
+
+async def test_get_file_uses_custom_base_url(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="http://local-bot-api:8081/botTOKEN/getFile?file_id=f1",
+        method="GET",
+        json={"ok": True, "result": {"file_path": "voice/file_9.oga", "file_size": 4}},
+    )
+    httpx_mock.add_response(
+        url="http://local-bot-api:8081/file/botTOKEN/voice/file_9.oga",
+        method="GET",
+        content=b"OggS",
+    )
+    async with TelegramClient("TOKEN", base_url="http://local-bot-api:8081/") as tg:
+        data = await tg.get_file("f1")
+    assert data == b"OggS"
+
+
+async def test_get_file_enforces_size_limit(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/getFile?file_id=f2",
+        method="GET",
+        json={"ok": True, "result": {"file_path": "documents/big.bin"}},
+    )
+    httpx_mock.add_response(
+        url="https://api.telegram.org/file/botTOKEN/documents/big.bin",
+        method="GET",
+        content=b"x" * 2048,
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="exceeds"):
+            await tg.get_file("f2", max_bytes=1024)
+
+
+async def test_get_file_download_error_does_not_leak_token(httpx_mock: HTTPXMock) -> None:
+    import httpx
+    token = "123456:SECRET_FILE_TOKEN"
+    httpx_mock.add_response(
+        url=f"https://api.telegram.org/bot{token}/getFile?file_id=abc",
+        method="GET",
+        json={"ok": True, "result": {"file_path": "documents/x.txt"}},
+    )
+    httpx_mock.add_response(
+        url=f"https://api.telegram.org/file/bot{token}/documents/x.txt",
+        method="GET",
+        status_code=500,
+    )
+    async with TelegramClient(token) as tg:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await tg.get_file("abc")
+    assert token not in str(exc_info.value)
+
+
+async def test_non_json_502_raises_clean_runtime_error(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/getMe",
+        method="GET",
+        status_code=502,
+        text="<html><body>Bad Gateway</body></html>",
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="non-JSON response \\(HTTP 502\\)"):
+            await tg.get_me()
+
+
+async def test_set_webhook_raises_on_ok_false(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/setWebhook?url=https%3A%2F%2Fexample.com%2Fhook",
+        method="GET",
+        json={"ok": False, "description": "Bad Request: bad webhook: HTTPS url must be provided"},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="bad webhook"):
+            await tg.set_webhook("https://example.com/hook")
+
+
+async def test_delete_webhook_raises_on_ok_false(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/deleteWebhook",
+        method="GET",
+        json={"ok": False, "description": "Unauthorized"},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="Unauthorized"):
+            await tg.delete_webhook()
+
+
+async def test_client_outside_context_raises_runtime_error() -> None:
+    tg = TelegramClient("TOKEN")
+    with pytest.raises(RuntimeError, match="async with"):
+        await tg.get_me()
