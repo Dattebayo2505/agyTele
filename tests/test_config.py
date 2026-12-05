@@ -1,4 +1,4 @@
-"""Tests for src.config — load_config and validation."""
+"""Tests for src.core.config — load_config and validation."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.config import (
+from src.core.config import (
     AgyConfig,
     Config,
     ConfigError,
@@ -118,7 +118,7 @@ def test_load_config_reads_non_ascii_as_utf8(tmp_path, sample_config_dict) -> No
     """A locale-default read (cp1252 on Windows) mangles or rejects this."""
     import json
 
-    from src.config import load_config
+    from src.core.config import load_config
 
     sample_config_dict["agy"]["default_workdir"] = "C:/Проекты/мост"
     p = tmp_path / "config.json"
@@ -127,7 +127,7 @@ def test_load_config_reads_non_ascii_as_utf8(tmp_path, sample_config_dict) -> No
     assert cfg.agy.default_workdir == "C:/Проекты/мост"
 
 def test_language_defaults_to_english(config_file) -> None:
-    from src.config import load_config
+    from src.core.config import load_config
 
     assert load_config(config_file).language == "en"
 
@@ -135,7 +135,7 @@ def test_language_defaults_to_english(config_file) -> None:
 def test_language_accepts_ru(tmp_path, sample_config_dict) -> None:
     import json
 
-    from src.config import load_config
+    from src.core.config import load_config
 
     sample_config_dict["language"] = "ru"
     p = tmp_path / "config.json"
@@ -148,7 +148,7 @@ def test_language_rejects_unknown_code(tmp_path, sample_config_dict) -> None:
 
     import pytest as _pytest
 
-    from src.config import ConfigError, load_config
+    from src.core.config import ConfigError, load_config
 
     sample_config_dict["language"] = "klingon"
     p = tmp_path / "config.json"

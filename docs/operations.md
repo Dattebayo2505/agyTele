@@ -142,7 +142,7 @@ Example `config.json`:
 | `telegram.allowed_user_ids` | **Yes** | Non-empty list of allowed numeric user IDs. |
 | `telegram.allowed_chat_ids` | Optional | Whitelist of allowed chat IDs (e.g. your DM user ID to prevent group use). |
 | `agy.chats_root` | Optional | Directory root for per-chat sessions (default: `~/.antigravity/bridge/chats`). **This is what controls where `agy` runs.** |
-| `agy.default_workdir` | Optional | Used only by the `/files` command (`src/commands.py`). Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
+| `agy.default_workdir` | Optional | Used only by the `/files` command (`src/core/commands.py`). Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
 | `agy.model` | Optional | Override model ID (empty string = agy default). |
 | `agy.mode` | Optional | `auto` (alias `code`, default), `accept-edits`, `plan`, or `ask`. ACP: sent as `session/set_mode` (`ask` → agy's `default` mode, which asks via Telegram buttons). Print: passed as `agy --mode`; `plan` and `ask` drop `--dangerously-skip-permissions`. No OS-level isolation. |
 | `agy.backend` | Optional | `acp` (default): persistent `agy acp --process-per-session` client. `print`: one `agy -p` per turn. ACP falls back to print automatically if `agy acp` can't start (log: `agy acp failed to start (...); falling back to print mode`). |
@@ -158,7 +158,7 @@ Example `config.json`:
 1. **Every message the bot sends** — `/start`, `/help`, `/settings`, button labels, queue and
    error messages.
 2. **The language agy is asked to reply in.** agy's system prompt ignores the account's
-   preferred-language setting, so `src/media.py` appends an explicit directive to every
+   preferred-language setting, so `src/core/media.py` appends an explicit directive to every
    prompt — `[Please respond in English.]` for `en`. Without it, replies drift.
 
 | Value | Effect |
@@ -169,7 +169,7 @@ Example `config.json`:
 Any other value is rejected at startup with a `ConfigError`. Omitting the key entirely gives
 English.
 
-All user-facing text lives in `src/strings.py`, one table per language.
+All user-facing text lives in `src/core/strings.py`, one table per language.
 `tests/test_strings.py` fails if the two tables drift — a key or a `{placeholder}` present in
 one but not the other. Log messages are deliberately **not** translated: operators read them,
 and this runbook quotes them verbatim.
@@ -185,7 +185,7 @@ Telegram chat gets an isolated workspace and sessions never collide:
 <chats_root>/<chat_id>/
 ```
 
-`chats_root` resolves in `src/daemon.py`:
+`chats_root` resolves in `src/core/daemon.py`:
 
 | `agy.chats_root` | Resulting workspace root |
 |---|---|
@@ -198,8 +198,8 @@ The directory name is the numeric Telegram chat ID, so a group chat produces a d
 | Path | Written by | Contents |
 |---|---|---|
 | `<chat_dir>/` | `agy` | The project workspace — anything `agy` creates or edits lands here |
-| `<chat_dir>/.bridge-inbox/` | `src/media.py` | Photos and documents uploaded from Telegram, prefixed with a timestamp; cleaned after 24h |
-| `<chat_dir>/okf_memory/` | `src/okf_memory.py` | OKF knowledge bundle refreshed after each turn |
+| `<chat_dir>/.bridge-inbox/` | `src/core/media.py` | Photos and documents uploaded from Telegram, prefixed with a timestamp; cleaned after 24h |
+| `<chat_dir>/okf_memory/` | `src/core/okf_memory.py` | OKF knowledge bundle refreshed after each turn |
 
 On the first turn of a chat the bridge passes `--new-project`; afterwards `--continue` (or
 `--conversation <id>` if one was selected via `/settings`). The `cwd` of each turn is logged:
@@ -861,7 +861,7 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
                                │   ~/.gemini/config/plugins/             │
                                │   telegram-bridge)  plugin.json         │   ← agy plugin manifest
        agy CLI session ───────▶│   telegram-bridge skill → bin/ wrapper  │     (start/stop/status/logs/setup)
-                               │     → src/control.py dispatcher         │
+                               │     → src/core/control.py dispatcher    │
                                └────────────────────┬────────────────────┘
                                                     │ systemctl --user  (Linux)
                                                     │ schtasks          (Windows)
@@ -884,27 +884,29 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 
 | Path | Responsibility |
 |---|---|
-| `src/config.py` | Parse and validate `config.json` |
-| `src/state.py` | Atomic JSON state management (`state.json`) |
-| `src/telegram.py` | Telegram HTTP client, message chunking, authorization helpers |
-| `src/agy_runner.py` | Builds argv and spawns `agy` CLI subprocess |
-| `src/acp_client.py` | Persistent `agy acp` JSON-RPC client: process supervision/restart, sessions, agent→client requests |
-| `src/acp_runner.py` | One turn over ACP → `AgyResult` (settings, streaming, cancel/timeout) |
-| `src/acp_permissions.py` | Telegram approval buttons for `session/request_permission` |
-| `src/commands.py` | Slash command dispatching and inline keyboard callbacks |
-| `src/turn.py` | Per-turn execution lifecycle with typing indicator heartbeat |
-| `src/daemon.py` | Main polling/webhook loop and message orchestration |
-| `src/control.py` | CLI plugin tool entry point (`start`, `stop`, `status`, `logs`, `setup`) |
-| `src/health.py` | `/health` and `/metrics` HTTP server |
-| `src/media.py` | Photo and document download and inbox handling |
-| `src/queue.py` | Sliding-window rate limiting and FIFO turn queue |
-| `src/webhook.py` | Webhook HTTP receiver with HMAC secret verification |
-| `src/strings.py` | User-facing message catalogue (`en`/`ru`), selected by the `language` config key |
-| `src/platform_compat/__init__.py` | Platform seam — selects a backend and re-exports the neutral API |
-| `src/platform_compat/_posix.py` | Linux/macOS: process groups, `/proc` RSS, `systemctl`, `journalctl` |
-| `src/platform_compat/_windows.py` | Windows: `taskkill`, `GetProcessMemoryInfo`, `schtasks` |
+| `src/core/config.py` | Parse and validate `config.json` |
+| `src/core/state.py` | Atomic JSON state management (`state.json`) |
+| `src/core/telegram.py` | Telegram HTTP client, message chunking, authorization helpers |
+| `src/core/commands.py` | Slash command dispatching and inline keyboard callbacks |
+| `src/core/turn.py` | Per-turn execution lifecycle with typing indicator heartbeat |
+| `src/core/daemon.py` | Main polling/webhook loop and message orchestration |
+| `src/core/control.py` | CLI plugin tool entry point (`start`, `stop`, `status`, `logs`, `setup`) |
+| `src/core/health.py` | `/health` and `/metrics` HTTP server |
+| `src/core/media.py` | Photo and document download and inbox handling |
+| `src/core/queue.py` | Sliding-window rate limiting and FIFO turn queue |
+| `src/core/webhook.py` | Webhook HTTP receiver with HMAC secret verification |
+| `src/core/strings.py` | User-facing message catalogue (`en`/`ru`), selected by the `language` config key |
+| `src/acp/client.py` | Persistent ACP JSON-RPC client: process supervision/restart, sessions, agent→client requests |
+| `src/acp/permissions.py` | Telegram approval buttons for `session/request_permission` |
+| `src/agents/registry.py` | Installed agents; which one serves a chat |
+| `src/agents/agy/agent.py` | `AgyAgent`: ACP or print backend, sessions, `/usage`, `/compact` |
+| `src/agents/agy/print_runner.py` | Builds argv and spawns `agy` CLI subprocess |
+| `src/agents/agy/acp.py` | One turn over ACP → `TurnResult` (settings, streaming, cancel/timeout) |
+| `src/core/platform_compat/__init__.py` | Platform seam — selects a backend and re-exports the neutral API |
+| `src/core/platform_compat/_posix.py` | Linux/macOS: process groups, `/proc` RSS, `systemctl`, `journalctl` |
+| `src/core/platform_compat/_windows.py` | Windows: `taskkill`, `GetProcessMemoryInfo`, `schtasks` |
 
-Nothing outside `src/platform_compat/` branches on the operating system. Adding a function to
+Nothing outside `src/core/platform_compat/` branches on the operating system. Adding a function to
 one backend without the other turns `tests/test_platform_compat.py` red, which is what keeps
 the two in step while each is maintained separately.
 

@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Any
 import pytest
 
-from src.okf_exporter import export_to_okf_bundle, extract_okf_bundle_to_graph, safe_filename
-from src.okf_validator import validate_okf_bundle
-from src.okf_memory import attach_memory, validate_memory
-from src.state import ChatState, State
+from src.core.okf_exporter import export_to_okf_bundle, extract_okf_bundle_to_graph, safe_filename
+from src.core.okf_validator import validate_okf_bundle
+from src.core.okf_memory import attach_memory, validate_memory
+from src.core.state import ChatState, State
 
 
 @pytest.fixture(autouse=True)
@@ -168,8 +168,8 @@ def test_attach_memory_with_state(tmp_path: Path, _isolated_memory_root: Path) -
 
 
 async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _do_turn, InboundMessage
-    from src.config import Config, TelegramConfig, AgyConfig
+    from src.core.daemon import _do_turn, InboundMessage
+    from src.core.config import Config, TelegramConfig, AgyConfig
 
     chat_dir = tmp_path / "chat_42"
     chat_dir.mkdir(parents=True, exist_ok=True)
@@ -184,12 +184,12 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
         attached_states.append(st)
         return Path(cd)
 
-    monkeypatch.setattr("src.daemon.attach_memory", fake_attach_memory)
+    monkeypatch.setattr("src.core.daemon.attach_memory", fake_attach_memory)
 
     async def fake_execute_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return "reply", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_turn", fake_execute_agy)
 
     class _FakeTG:
         async def send_chat_action(self, *args: Any, **kwargs: Any) -> None:
@@ -204,7 +204,7 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
     msg = InboundMessage(update_id=1, chat_id=42, user_id=42, message_id=1, text="hello")
     cfg = Config(telegram=TelegramConfig(bot_token="tok", allowed_user_ids=[42]), agy=AgyConfig())
 
-    await _do_turn(msg, _FakeTG(), cs, cfg, "/bin/true", state=state)
+    await _do_turn(msg, _FakeTG(), cs, cfg, state=state)
 
     assert len(attached_states) == 1
     assert attached_states[0] is state
@@ -334,7 +334,7 @@ def test_attach_memory_isolates_chats(tmp_path: Path, _isolated_memory_root: Pat
 def test_attach_memory_reports_real_version_and_caps_log(
     tmp_path: Path, _isolated_memory_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import src.okf_memory as okf_memory
+    import src.core.okf_memory as okf_memory
 
     monkeypatch.setattr(okf_memory, "MAX_LOG_ENTRIES", 3)
     state = State()
@@ -342,7 +342,7 @@ def test_attach_memory_reports_real_version_and_caps_log(
     for _ in range(6):
         root = attach_memory(str(tmp_path / "c"), state, chat_id=5)
 
-    version = (Path(okf_memory.__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    version = (Path(okf_memory.__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
     cfg_text = (root / "concepts" / "bridge_config.md").read_text(encoding="utf-8")
     assert f"Version: {version}" in cfg_text
     assert "Gemini_to_im_bot" not in cfg_text

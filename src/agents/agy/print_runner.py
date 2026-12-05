@@ -17,25 +17,28 @@ import json
 import logging
 import os
 import shutil
-from contextlib import aclosing, suppress
-from dataclasses import dataclass
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Any
 
-from src import platform_compat as compat
-from src.agy_options import (
+from src.agents.base import TurnResult
+from src.acp.proc import iter_lines as _iter_lines, kill_tree as _kill
+from src.core import platform_compat as compat
+from src.core.options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
-    is_orchestrator_model,
     is_valid_conversation_id,
+)
+from src.agents.agy.options import (
+    is_orchestrator_model,
     normalize_duration_flag,
     resolve_cli_mode,
     skips_permissions,
     split_effort_suffix,
 )
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import Awaitable, Callable
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -45,22 +48,9 @@ _STDOUT_CAP_BYTES = 524_288  # 512 KiB
 _STDOUT_CAP_LABEL = "512KiB"
 # Only the tail of stderr is kept; the actual error is almost always last.
 _STDERR_CAP_BYTES = 262_144  # 256 KiB
-# A single stream-json line larger than this is dropped (not fatal).
-_MAX_LINE_BYTES = 8 * 1024 * 1024
 _READ_CHUNK_BYTES = 65_536
 # How long to let pipes drain after the child exits or is killed.
 _DRAIN_GRACE_S = 5.0
-
-
-@dataclass(frozen=True)
-class AgyResult:
-    text: str
-    exit_code: int
-    stderr: str
-    usage: dict[str, int] | None = None
-    error: str = ""  # result.error from stream-json, coerced to str
-    finished_reason: str = ""  # e.g. "print_timeout", "interrupted"
-    denied_actions: tuple[str, ...] = ()  # soft-denied protected actions
 
 
 def _build_args(
@@ -114,44 +104,6 @@ def _build_args(
     return args
 
 
-async def _iter_lines(
-    stream: asyncio.StreamReader, *, max_line_bytes: int = _MAX_LINE_BYTES
-) -> AsyncIterator[bytes]:
-    """Yield newline-terminated lines without StreamReader's line-length limit.
-
-    A line longer than `max_line_bytes` is discarded up to its newline and
-    reading continues, so one huge event can never stall the pipe or hide
-    the final `result` event.
-    """
-    buf = bytearray()
-    discarding = False
-    while True:
-        chunk = await stream.read(_READ_CHUNK_BYTES)
-        if not chunk:
-            break
-        start = 0
-        while start < len(chunk):
-            nl = chunk.find(b"\n", start)
-            end = len(chunk) if nl < 0 else nl + 1
-            if not discarding:
-                buf += chunk[start:end]
-                if len(buf) > max_line_bytes:
-                    LOG.warning("agy output line exceeded %d bytes; dropped", max_line_bytes)
-                    buf.clear()
-                    discarding = True
-            if nl < 0:
-                break
-            if discarding:
-                discarding = False
-            else:
-                line = bytes(buf)
-                buf.clear()
-                yield line
-            start = end
-    if buf and not discarding:
-        yield bytes(buf)
-
-
 def _utf8_prefix(data: bytes | bytearray, limit: int) -> bytes:
     """First `limit` bytes of `data`, backed off so no UTF-8 sequence is split."""
     if len(data) <= limit:
@@ -197,18 +149,6 @@ async def _settle(tasks: list[asyncio.Task[Any]], grace: float) -> None:
             task.exception()
 
 
-async def _kill(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    try:
-        await compat.kill_process_tree(process)
-    except Exception as exc:  # noqa: BLE001 - best effort, fall back below
-        LOG.debug("kill_process_tree failed: %s", exc)
-    if process.returncode is None:
-        with suppress(ProcessLookupError, OSError):
-            process.kill()
-
-
 async def run_agy(
     prompt: str,
     *,
@@ -223,7 +163,7 @@ async def run_agy(
     conversation_id: str = "",
     on_event: Callable[[dict], Awaitable[None]] | None = None,
     stop_event: asyncio.Event | None = None,
-) -> AgyResult:
+) -> TurnResult:
     """Run agy in print mode, optionally streaming JSON events to `on_event`.
 
     `timeout=None` means no asyncio-level timeout (agy's own
@@ -259,7 +199,7 @@ async def run_agy(
             **compat.spawn_kwargs(),
         )
     except Exception as e:
-        return AgyResult(text="", exit_code=-1, stderr=str(e))
+        return TurnResult(text="", exit_code=-1, stderr=str(e))
 
     stdout_buf = bytearray()
     stdout_truncated = False
@@ -420,7 +360,7 @@ async def run_agy(
     if outcome == "stopped":
         text = collected_text()
         text = (text + "\n\n" if text else "") + t("stopped_by_user")
-        return AgyResult(
+        return TurnResult(
             text=text,
             exit_code=130,
             stderr=collected_stderr("[stopped by user]"),
@@ -430,7 +370,7 @@ async def run_agy(
             denied_actions=final_denied,
         )
     if outcome == "timeout":
-        return AgyResult(
+        return TurnResult(
             text=collected_text(),
             exit_code=124,
             stderr=collected_stderr(f"agy timed out after {timeout}s"),
@@ -441,7 +381,7 @@ async def run_agy(
         )
 
     exit_code = process.returncode if process.returncode is not None else -1
-    return AgyResult(
+    return TurnResult(
         text=collected_text(),
         exit_code=exit_code,
         stderr=collected_stderr(),

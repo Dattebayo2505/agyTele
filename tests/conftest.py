@@ -38,3 +38,15 @@ def config_file(tmp_path: Path, sample_config_dict: dict[str, Any]) -> Path:
 def _isolated_memory_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep OKF memory writes out of the real home directory in every test."""
     monkeypatch.setenv("AGY_BRIDGE_MEMORY_DIR", str(tmp_path_factory.mktemp("okf_memory")))
+
+
+@pytest.fixture(autouse=True)
+def _agy_agent_registry():
+    """Core resolves agents through the registry; every test gets a fresh default agy."""
+    from src.agents import registry
+    from src.agents.agy.agent import AgyAgent
+
+    registry.reset()
+    registry.install({"agy": AgyAgent("agy")})
+    yield
+    registry.reset()

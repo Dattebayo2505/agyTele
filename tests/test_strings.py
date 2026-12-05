@@ -1,4 +1,4 @@
-"""Tests for src.strings — the user-facing message catalogue.
+"""Tests for src.core.strings — the user-facing message catalogue.
 
 The parity tests matter most: a key added to one language and forgotten in
 the other would silently fall back mid-conversation, and the placeholder
@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from src.strings import (
+from src.core.strings import (
     DEFAULT_LANGUAGE,
     STRINGS,
     SUPPORTED_LANGUAGES,
@@ -160,8 +160,8 @@ def test_help_commands_are_handled() -> None:
     """Every command advertised in /help must be handled by commands.py."""
     import inspect
 
-    import src.commands
+    import src.core.commands
 
-    source = inspect.getsource(src.commands.handle_text_command)
+    source = inspect.getsource(src.core.commands.handle_text_command)
     for cmd in _ACTIVE_COMMANDS:
         assert f'"{cmd}"' in source, cmd

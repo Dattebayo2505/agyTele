@@ -22,7 +22,7 @@ Design constraints:
 
 ### Layer 1 — `agy` plugin façade
 
-The repository root is the plugin root. `plugin.json` (validated with `agy plugin validate . --strict --json`) ships one skill, `skills/telegram-bridge/SKILL.md`, which tells the agent to run `bin/agy-telegram-bridge <start|stop|status|logs|setup>` (`.ps1` / `.cmd` on Windows). The wrapper feeds a JSON payload to `src/control.py`, which talks to `systemd` (or Task Scheduler) to manage the daemon. The tool itself is short-lived; it is **not** the daemon.
+The repository root is the plugin root. `plugin.json` (validated with `agy plugin validate . --strict --json`) ships one skill, `skills/telegram-bridge/SKILL.md`, which tells the agent to run `bin/agy-telegram-bridge <start|stop|status|logs|setup>` (`.ps1` / `.cmd` on Windows). The wrapper feeds a JSON payload to `src/core/control.py`, which talks to `systemd` (or Task Scheduler) to manage the daemon. The tool itself is short-lived; it is **not** the daemon.
 
 ### Layer 2 — The daemon
 
@@ -65,7 +65,7 @@ A separate long-running Python process, run as `python -m src.daemon`, supervise
 keeps one process alive for the daemon's lifetime instead of spawning `agy -p` per turn.
 
 **Process model.** One front process, `agy acp --process-per-session`, is started at daemon
-startup (`src/daemon.py::_start_acp_backend`) and killed with its whole tree at shutdown. With
+startup (`src/agents/agy/agent.py::AgyAgent.start`) and killed with its whole tree at shutdown. With
 `--process-per-session`, agy serves each session from its own worker process. Chats keep the
 project's strict isolation promise (separate cwd, separate agy process, and a crash in one
 session can't corrupt another), while the bridge supervises a single pipe. Two alternatives were
@@ -82,10 +82,10 @@ live against agy 1.5.25). So `ChatState.conversation_id` works for both backends
 | no session (`/reset`, new chat, "New chat" in projects) | `session/new {cwd: chat_dir}` |
 | `has_session` + `conversation_id` | `session/resume`; on error `session/load` (history replay is discarded) |
 | `has_session`, no ID (legacy state) | `session/list {cwd}` → newest, else `session/new` |
-| resume and load both fail | reported as "conversation … not found" → `turn.py` clears the stale ID |
+| resume and load both fail | reported as "conversation … not found" → `core/turn.py` clears the stale ID |
 
 Session settings don't survive a resume (agy reports its defaults). So before every prompt,
-`acp_runner.apply_settings` compares the chat's model/mode/effort with the session's cached
+`agents/agy/acp.apply_settings` compares the chat's model/mode/effort with the session's cached
 state and sends only what differs:
 
 - `session/set_model`: agy's ACP model IDs carry the effort as a suffix (e.g.
@@ -95,10 +95,10 @@ state and sends only what differs:
 
 Bridge modes map to ACP modes `auto`→`auto`, `accept-edits`→`accept-edits`, `plan`→`plan`,
 `ask`→`default`. An unknown model ID is reported as `invalid model selection`, so the existing
-stale-model fallback in `turn.py` applies unchanged.
+stale-model fallback in `core/turn.py` applies unchanged.
 
-**Turn flow.** `src/acp_runner.py::run_agy_acp` returns the same `AgyResult` as print mode. It
-translates `session/update` notifications into the stream-json event shapes `execute_agy`
+**Turn flow.** `src/agents/agy/acp.py::run_agy_acp` returns the same `TurnResult` as print mode. It
+translates `session/update` notifications into the stream-json event shapes `execute_turn`
 already handles (`init`, `step_update` tool/agent_response/thinking, `result`), so both backends
 share the status message, tool counter, retry policy and usage footer. ACP usage
 (`inputTokens`, `cachedReadTokens`, `thoughtTokens`, …) is mapped onto the footer's snake_case
@@ -107,7 +107,7 @@ turn then ends with exit 130, or exit 3 / `print_timeout` for a timeout. If a tu
 cancel for 5 s, its session is closed so the next turn re-attaches cleanly.
 
 **Permissions.** The bridge does not pass `--dangerously-skip-permissions` to `agy acp`.
-`src/acp_permissions.py` turns each `session/request_permission` (agent→client) into inline
+`src/acp/permissions.py` turns each `session/request_permission` (agent→client) into inline
 buttons (Allow once / Always allow / Deny) on the turn's status message. Editing a message
 doesn't notify, so it also sends a separate, notifying copy of the request with the same buttons,
 in the same thread and replying to the status message. Both sets of buttons carry the same token,
@@ -127,6 +127,31 @@ forms, or `fs/*` and `terminal/*`, which the client declares unsupported) gets J
 session cache is dropped. The next turn restarts the process and resumes its conversation.
 After more than 3 starts in 60 s, or a failed start at boot, turns fall back to print mode.
 
+## Code layout
+
+The code is split so that a second coding agent can sit next to agy without changes to the bridge:
+
+- **`src/core/`** is the bridge itself: Telegram I/O, config and state, the queue, slash
+  commands, and the turn loop (status message, retries, usage footer). It knows nothing about any
+  particular CLI.
+- **`src/acp/`** is the Agent Client Protocol client and its agent-neutral helpers (permission
+  buttons, subprocess plumbing, usage mapping). The command it launches is passed in.
+- **`src/agents/`**: `base.py` defines the `Agent` protocol and the turn types (`TurnRequest`,
+  `TurnHooks`, `TurnResult`, `QuotaWindow`), and `registry.py` holds the installed agents and
+  picks the one that serves a chat. `src/agents/agy/` is the only implementation today.
+  `AgyAgent` chooses the ACP or print backend, classifies failures for the retry loop, and backs
+  the model picker, the Projects browser, `/usage` and `/compact`.
+
+**Boundary rule.** `src/core/**` may import only `src.core.*`, `src.acp.*`, `src.agents.base` and
+`src.agents.registry`, never a concrete agent package. Core reaches agy only through
+`registry.agent_for(cs, cfg)`, and the daemon gets its agents from `registry.default_agents()`.
+`tests/test_layout.py` enforces the rule, so importing `src.agents.agy` from core fails CI.
+`src/daemon.py` and `src/control.py` are shims that keep `python -m src.daemon|control` working
+for the systemd units and `bin/` launchers.
+
+Phase 2 adds `src/agents/claude/` as a second `Agent` implementation. Core stays as it is, except
+for how `agent_for` picks an agent.
+
 ## File layout
 
 ```
@@ -143,23 +168,41 @@ After more than 3 starts in 60 s, or a failed start at boot, turns fall back to 
 │   └── antigravity-telegram-bridge.service.template
 ├── docs/                                            # design, deployment, operations, security
 └── src/
-    ├── __init__.py
-    ├── acp_client.py                                # persistent `agy acp` JSON-RPC client
-    ├── acp_permissions.py                           # Telegram approval buttons for ACP permissions
-    ├── acp_runner.py                                # one turn over ACP -> AgyResult
-    ├── agy_options.py                               # allowed modes/efforts/durations/conversation ids
-    ├── agy_runner.py                                # build argv + spawn agy, parse stream-json events
-    ├── agy_usage.py                                 # TTL-cached `agy usage --json`
-    ├── commands.py                                  # slash commands + inline-keyboard callbacks
-    ├── control.py                                   # plugin-tool entry: action=start|stop|status|logs|setup
-    ├── daemon.py                                    # main poll/webhook loop + orchestration
-    ├── health.py                                    # /health + /metrics HTTP server
-    ├── media.py                                     # photo/document download + inbox
-    ├── queue.py                                     # FIFO multi-user turn queue
-    ├── state.py                                     # ~/.antigravity/bridge/state.json reader/writer
-    ├── telegram.py                                  # Telegram HTTP client + pure helpers
-    ├── turn.py                                      # per-turn execution with typing heartbeat
-    └── webhook.py                                   # webhook receiver + HMAC verification
+    ├── daemon.py, control.py                        # entry shims: `python -m src.daemon|control`
+    ├── core/                                        # bridge: Telegram, state, turns (agent-neutral)
+    │   ├── commands.py                              # slash commands + inline-keyboard callbacks
+    │   ├── config.py                                # parse + validate config.json
+    │   ├── control.py                               # plugin-tool entry: action=start|stop|status|logs|setup
+    │   ├── daemon.py                                # main poll/webhook loop + orchestration
+    │   ├── health.py                                # /health + /metrics HTTP server
+    │   ├── media.py                                 # photo/document download + inbox
+    │   ├── okf_*.py                                 # per-chat OKF memory bundles
+    │   ├── options.py                               # allowed modes/efforts/durations/conversation ids
+    │   ├── platform_compat/                         # every OS-specific call (POSIX + Windows)
+    │   ├── queue.py                                 # FIFO multi-user turn queue
+    │   ├── skills_gate.py                           # suppress skill expansion unless asked
+    │   ├── state.py                                 # ~/.antigravity/bridge/state.json reader/writer
+    │   ├── strings.py                               # en/ru user-facing text
+    │   ├── telegram.py                              # Telegram HTTP client + pure helpers
+    │   ├── turn.py                                  # one turn: retries, status message, usage footer
+    │   └── webhook.py                               # webhook receiver + HMAC verification
+    ├── acp/                                         # Agent Client Protocol, agent-neutral
+    │   ├── client.py                                # persistent ACP JSON-RPC client (command injected)
+    │   ├── permissions.py                           # Telegram approval buttons for ACP permissions
+    │   ├── proc.py                                  # subprocess line reader + process-tree kill
+    │   └── turn.py                                  # ACP usage mapping + reply assembly
+    └── agents/
+        ├── base.py                                  # Agent protocol, TurnRequest/TurnResult, QuotaWindow
+        ├── registry.py                              # installed agents; which agent serves a chat
+        └── agy/                                     # the agy CLI behind Agent
+            ├── agent.py                             # AgyAgent: backend choice, sessions, /usage, /compact
+            ├── acp.py                               # one turn over `agy acp` -> TurnResult
+            ├── errors.py                            # classify a result: final/retryable/stale session/bad model
+            ├── models.py                            # model discovery from `agy models`
+            ├── options.py                           # agy argv flags (modes, durations)
+            ├── print_runner.py                      # build argv + spawn `agy -p`, parse stream-json
+            ├── sessions.py                          # conversation_summaries.db: projects + conversations
+            └── usage.py                             # TTL-cached `agy usage --json` + quota text
 
 ~/.antigravity/bridge/                              # runtime data (separate from code)
 ├── chats/<chat_id>/                                # per-chat agy working directory
@@ -292,18 +335,25 @@ End-to-end manual checks after install:
 
 | Path | Responsibility |
 |---|---|
-| `src/config.py` | Parse + validate `config.json` |
-| `src/state.py` | Atomic JSON state |
-| `src/telegram.py` | Pure helpers + async `TelegramClient` |
-| `src/agy_runner.py` | Build argv and spawn `agy` (print backend) |
-| `src/acp_client.py` | Persistent `agy acp` client (ACP backend) |
-| `src/acp_runner.py` | One turn over ACP |
-| `src/acp_permissions.py` | Approval buttons for ACP permission requests |
-| `src/commands.py` | Slash commands + inline-keyboard callbacks |
-| `src/turn.py` | Per-turn execution with typing heartbeat |
-| `src/daemon.py` | Main poll/webhook loop |
-| `src/control.py` | Plugin-tool dispatcher |
-| `src/health.py` | Health + metrics HTTP server |
-| `src/media.py` | Photo/document/inbox handling |
-| `src/queue.py` | FIFO turn queue |
-| `src/webhook.py` | Webhook receiver |
+| `src/core/config.py` | Parse + validate `config.json` |
+| `src/core/state.py` | Atomic JSON state |
+| `src/core/options.py` | Allowed modes/efforts/durations/conversation IDs |
+| `src/core/telegram.py` | Pure helpers + async `TelegramClient` |
+| `src/core/commands.py` | Slash commands + inline-keyboard callbacks |
+| `src/core/turn.py` | Per-turn execution: retries, status message, footer, typing heartbeat |
+| `src/core/daemon.py` | Main poll/webhook loop |
+| `src/core/control.py` | Plugin-tool dispatcher |
+| `src/core/health.py` | Health + metrics HTTP server |
+| `src/core/media.py` | Photo/document/inbox handling |
+| `src/core/queue.py` | FIFO turn queue |
+| `src/core/webhook.py` | Webhook receiver |
+| `src/acp/client.py` | Persistent ACP client (ACP backend) |
+| `src/acp/permissions.py` | Approval buttons for ACP permission requests |
+| `src/agents/base.py` | `Agent` protocol and turn types |
+| `src/agents/registry.py` | Installed agents; per-chat agent resolution |
+| `src/agents/agy/agent.py` | `AgyAgent`: the agy CLI behind `Agent` |
+| `src/agents/agy/print_runner.py` | Build argv and spawn `agy` (print backend) |
+| `src/agents/agy/acp.py` | One agy turn over ACP |
+| `src/agents/agy/sessions.py` | agy conversation DB: projects and conversations |
+| `src/agents/agy/errors.py` | Failure classification for the retry loop |
+| `src/agents/agy/usage.py` | `agy usage --json` reader + quota text |

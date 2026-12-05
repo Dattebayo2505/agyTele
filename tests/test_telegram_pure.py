@@ -1,10 +1,10 @@
-"""Tests for the pure helpers in src.telegram."""
+"""Tests for the pure helpers in src.core.telegram."""
 from __future__ import annotations
 
 import pytest
 
-from src.config import TelegramConfig
-from src.telegram import (
+from src.core.config import TelegramConfig
+from src.core.telegram import (
     InboundMessage,
     balance_html_tags,
     chunk_message,
@@ -286,7 +286,7 @@ def test_balance_html_tags() -> None:
 # --- sanitize_token & TokenRedactingFilter ---------------------------
 
 def test_sanitize_token_redacts_bot_urls() -> None:
-    from src.telegram import sanitize_token
+    from src.core.telegram import sanitize_token
 
     url1 = "https://api.telegram.org/bot123456:ABC-DEF1234ghIkl/sendMessage"
     assert sanitize_token(url1) == "https://api.telegram.org/bot<REDACTED>/sendMessage"
@@ -296,7 +296,7 @@ def test_sanitize_token_redacts_bot_urls() -> None:
 
 
 def test_sanitize_token_redacts_explicit_token_in_text() -> None:
-    from src.telegram import sanitize_token
+    from src.core.telegram import sanitize_token
 
     secret = "123456:SECRET_TOKEN_VALUE"
     msg = f"Network timeout while connecting to Telegram with token {secret}."
@@ -307,7 +307,7 @@ def test_sanitize_token_redacts_explicit_token_in_text() -> None:
 
 def test_token_redacting_filter_redacts_log_record() -> None:
     import logging
-    from src.telegram import TokenRedactingFilter
+    from src.core.telegram import TokenRedactingFilter
 
     token = "999888:BOT_SECRET"
     flt = TokenRedactingFilter(token=token)
@@ -329,7 +329,7 @@ def test_token_redacting_filter_redacts_log_record() -> None:
 # --- prepare_message_chunks ------------------------------------------
 
 def test_prepare_message_chunks_splits_on_html_expansion() -> None:
-    from src.telegram import prepare_message_chunks
+    from src.core.telegram import prepare_message_chunks
 
     # Raw text with characters that expand heavily when converted to HTML (& -> &amp;, < -> &lt;)
     raw = ("<tag> & " * 400).strip()  # ~3200 chars raw, but > 6400 chars in HTML
@@ -343,7 +343,7 @@ def test_prepare_message_chunks_splits_on_html_expansion() -> None:
 
 
 def test_prepare_message_chunks_plain_text_mode() -> None:
-    from src.telegram import prepare_message_chunks
+    from src.core.telegram import prepare_message_chunks
 
     text = "hello world\n\nsecond paragraph"
     chunks = prepare_message_chunks(text, parse_mode=None, max_len=3900)
@@ -435,7 +435,7 @@ def test_tab_indented_bullets_keep_nesting() -> None:
 # --- BUG-TG-02: chunking & UTF-16 limits ------------------------------
 
 def test_utf16_helpers_count_surrogate_pairs() -> None:
-    from src.telegram import _truncate_utf16, _utf16_len
+    from src.core.telegram import _truncate_utf16, _utf16_len
 
     assert _utf16_len("🔥") == 2
     assert _utf16_len("a🔥") == 3
@@ -444,7 +444,7 @@ def test_utf16_helpers_count_surrogate_pairs() -> None:
 
 
 def test_chunk_message_respects_utf16_length() -> None:
-    from src.telegram import _utf16_len
+    from src.core.telegram import _utf16_len
 
     body = "🔥" * 3900
     chunks = chunk_message(body)
@@ -461,7 +461,7 @@ def test_chunk_message_rejects_non_positive_max_len() -> None:
 
 
 def test_fenced_code_split_across_chunks_is_reopened() -> None:
-    from src.telegram import _utf16_len, prepare_message_chunks
+    from src.core.telegram import _utf16_len, prepare_message_chunks
 
     text = "```python\n" + "\n".join(f"line {i}" for i in range(2000)) + "\n```"
     chunks = prepare_message_chunks(text, parse_mode="HTML", max_len=3900)
@@ -475,7 +475,7 @@ def test_fenced_code_split_across_chunks_is_reopened() -> None:
 
 
 def test_prepare_message_chunks_emoji_fit_utf16_limit() -> None:
-    from src.telegram import _utf16_len, prepare_message_chunks
+    from src.core.telegram import _utf16_len, prepare_message_chunks
 
     chunks = prepare_message_chunks("🔥" * 3900, parse_mode="HTML", max_len=3900)
     assert all(_utf16_len(c[0]) <= 3900 for c in chunks)
@@ -483,7 +483,7 @@ def test_prepare_message_chunks_emoji_fit_utf16_limit() -> None:
 
 
 def test_format_caption_truncates_by_utf16() -> None:
-    from src.telegram import _format_caption, _utf16_len
+    from src.core.telegram import _format_caption, _utf16_len
 
     caption, mode = _format_caption("🔥" * 1000, "HTML")
     assert mode is None
@@ -556,7 +556,7 @@ def test_parse_update_reply_context_rejects_bool_and_non_str() -> None:
 
 
 def test_parse_callback_query_rejects_bool_ids() -> None:
-    from src.telegram import parse_callback_query
+    from src.core.telegram import parse_callback_query
 
     cq = {
         "id": "cq",
@@ -572,7 +572,7 @@ def test_parse_callback_query_rejects_bool_ids() -> None:
 
 def test_token_redacting_filter_redacts_exception_args() -> None:
     import logging
-    from src.telegram import TokenRedactingFilter
+    from src.core.telegram import TokenRedactingFilter
 
     token = "999888:BOT_SECRET"
     flt = TokenRedactingFilter(token=token)
@@ -586,7 +586,7 @@ def test_token_redacting_filter_redacts_exception_args() -> None:
 def test_token_redacting_filter_redacts_traceback_text() -> None:
     import logging
     import sys
-    from src.telegram import TokenRedactingFilter
+    from src.core.telegram import TokenRedactingFilter
 
     token = "999888:BOT_SECRET"
     flt = TokenRedactingFilter(token=token)
@@ -600,7 +600,7 @@ def test_token_redacting_filter_redacts_traceback_text() -> None:
 
 
 def test_sanitize_token_redacts_url_encoded_token() -> None:
-    from src.telegram import sanitize_token
+    from src.core.telegram import sanitize_token
 
     token = "123456:ABC_secret"
     assert "ABC_secret" not in sanitize_token("q=123456%3AABC_secret&x=1", token)

@@ -1,11 +1,11 @@
-"""Tests for src.state — atomic JSON state file."""
+"""Tests for src.core.state — atomic JSON state file."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 
-from src.state import ChatState, State, load_state, save_state
+from src.core.state import ChatState, State, load_state, save_state
 
 
 def test_load_missing_file_returns_zero_state(tmp_path: Path) -> None:
@@ -203,7 +203,7 @@ def test_save_state_concurrent_saves(tmp_path: Path) -> None:
 
 
 async def test_async_save_state_roundtrip(tmp_path: Path) -> None:
-    from src.state import async_save_state
+    from src.core.state import async_save_state
 
     p = tmp_path / "state.json"
     chat_dir = str(tmp_path / "chats" / "456")
@@ -318,7 +318,7 @@ def test_load_state_caps_projects(tmp_path: Path) -> None:
 
 async def test_async_save_state_concurrent_mutation_latest_wins(tmp_path: Path) -> None:
     import asyncio
-    from src.state import async_save_state
+    from src.core.state import async_save_state
 
     p = tmp_path / "state.json"
     root = tmp_path / "chats"

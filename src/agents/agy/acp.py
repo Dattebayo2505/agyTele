@@ -1,4 +1,4 @@
-"""One bridge turn over ACP, returning the same `AgyResult` as print mode.
+"""One bridge turn over ACP, returning the same `TurnResult` as print mode.
 
 `run_agy_acp` opens (or reuses) the chat's ACP session, applies the chat's
 model/mode/effort only when they differ from what the session already has,
@@ -6,7 +6,7 @@ sends the prompt and waits for the turn to end, a /stop, or the chat's
 /timeout (both of which send ``session/cancel``).
 
 ACP ``session/update`` notifications are translated into the stream-json
-event shapes `src.turn.execute_agy` already understands, so the status
+event shapes `src.core.turn.execute_turn` already understands, so the status
 message, tool counter and conversation-ID bookkeeping are backend-agnostic:
 
 ==========================  ===============================================
@@ -23,7 +23,7 @@ ACP update                  synthetic event
 ==========================  ===============================================
 
 Text after a tool step starts a new reply segment; segments are joined with
-`REPLY_SEPARATOR` so the parent's interim notes don't run into its answer.
+`src.acp.turn.REPLY_SEPARATOR` so the parent's interim notes don't run into its answer.
 
 Exit codes mirror print mode: 0 success, 1 agent/transport error (retryable
 unless the message says otherwise), 3 + ``print_timeout`` for the chat's
@@ -37,7 +37,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from src.acp_client import (
+from src.acp.client import (
     INVALID_PARAMS,
     SESSION_NOT_FOUND,
     AcpClient,
@@ -49,15 +49,15 @@ from src.acp_client import (
     SessionListener,
     SessionRecord,
 )
-from src.agy_options import (
-    EFFORT_LEVELS,
+from src.core.options import EFFORT_LEVELS, is_valid_conversation_id
+from src.agents.agy.options import (
     is_orchestrator_model,
-    is_valid_conversation_id,
     resolve_acp_mode,
     split_effort_suffix,
 )
-from src.agy_runner import AgyResult
-from src.strings import t
+from src.agents.base import TurnResult
+from src.acp.turn import join_replies, map_usage, text_of
+from src.core.strings import t
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -71,34 +71,9 @@ _SUBAGENT_TOOLS = frozenset({"invoke_subagent", "browser_subagent"})
 # agy forwards a child's interactive steps under "<child-uuid>:call_…" ids.
 _CHILD_CALL_RE = re.compile(
     r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):call_", re.IGNORECASE)
-# Between the parent's separate replies (e.g. "spawned, waiting…" and the final answer).
-REPLY_SEPARATOR = "\n\n"
-
-# ACP PromptResponse.usage -> keys format_usage_footer reads.
-_USAGE_KEYS = {
-    "inputTokens": "input_tokens",
-    "outputTokens": "output_tokens",
-    "cachedReadTokens": "cache_read_tokens",
-    "cachedWriteTokens": "cache_write_tokens",
-    "thoughtTokens": "thinking_tokens",
-    "totalTokens": "total_tokens",
-}
-
 
 class UnknownModelError(Exception):
     """The requested model is not offered by agy for this account."""
-
-
-def map_usage(usage: object) -> dict[str, int] | None:
-    """ACP camelCase usage counters -> the bridge's snake_case footer keys."""
-    if not isinstance(usage, dict):
-        return None
-    out: dict[str, int] = {}
-    for src_key, dst_key in _USAGE_KEYS.items():
-        val = usage.get(src_key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            out[dst_key] = int(val)
-    return out or None
 
 
 def plan_model(desired: str, effort: str, rec: SessionRecord) -> tuple[str, str]:
@@ -166,13 +141,6 @@ async def apply_settings(
                         rec.current_mode)
 
 
-def _text_of(content: object) -> str:
-    if isinstance(content, dict) and content.get("type") == "text":
-        text = content.get("text")
-        return text if isinstance(text, str) else ""
-    return ""
-
-
 def _tool_params(update: dict[str, Any]) -> dict[str, Any]:
     for key in ("rawInput", "args"):
         val = update.get(key)
@@ -228,7 +196,7 @@ def translate_update(update: dict[str, Any], seen_tools: set[str]) -> dict[str, 
     """
     kind = update.get("sessionUpdate")
     if kind == "agent_message_chunk":
-        text = _text_of(update.get("content"))
+        text = text_of(update.get("content"))
         return {"event": "step_update", "step_update": {
             "step_type": "agent_response", "state": "ACTIVE", "text_delta": text}}
     if kind == "agent_thought_chunk":
@@ -255,20 +223,8 @@ def translate_update(update: dict[str, Any], seen_tools: set[str]) -> dict[str, 
     return None
 
 
-def join_replies(segments: list[str]) -> str:
-    """The turn's reply text: the parent's separate replies, in order, split by REPLY_SEPARATOR.
-
-    A lone segment is returned untouched. Otherwise blank segments are dropped
-    and edge newlines trimmed, so agy's own leading "\\n" doesn't stack on the separator.
-    """
-    if len(segments) <= 1:
-        return segments[0] if segments else ""
-    parts = [s.strip("\n") for s in segments if s.strip()]
-    return REPLY_SEPARATOR.join(parts)
-
-
-def _error_result(message: str, *, stderr: str = "", code: int = 1) -> AgyResult:
-    return AgyResult(text="", exit_code=code, stderr=stderr or message, error=message)
+def _error_result(message: str, *, stderr: str = "", code: int = 1) -> TurnResult:
+    return TurnResult(text="", exit_code=code, stderr=stderr or message, error=message)
 
 
 async def _open(
@@ -307,7 +263,7 @@ async def run_agy_acp(
     on_event: Callable[[dict], Awaitable[None]] | None = None,
     stop_event: asyncio.Event | None = None,
     on_permission: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
-) -> AgyResult:
+) -> TurnResult:
     """Run one prompt over ACP. Raises AcpStartError if agy acp can't be (re)started.
 
     `timeout` is the chat's /timeout in seconds (None = unlimited); on expiry
@@ -458,20 +414,20 @@ async def run_agy_acp(
     }})
 
     if outcome == "stopped":
-        return AgyResult(
+        return TurnResult(
             text=(text + "\n\n" if text else "") + t("stopped_by_user"),
             exit_code=130, stderr="[stopped by user]", usage=usage,
             finished_reason="interrupted",
         )
     if outcome == "timeout":
-        return AgyResult(
+        return TurnResult(
             text=text, exit_code=3, stderr=f"agy acp turn timed out after {timeout}s",
             usage=usage, finished_reason="print_timeout",
         )
     if error:
-        return AgyResult(text=text, exit_code=1, stderr=error, usage=usage, error=error)
+        return TurnResult(text=text, exit_code=1, stderr=error, usage=usage, error=error)
     if stop_reason == "cancelled":
         # Cancelled by agy itself (we didn't ask): report it like a stop.
-        return AgyResult(text=text, exit_code=130, stderr="[cancelled by agent]", usage=usage,
+        return TurnResult(text=text, exit_code=130, stderr="[cancelled by agent]", usage=usage,
                          finished_reason="interrupted")
-    return AgyResult(text=text, exit_code=0, stderr="", usage=usage, finished_reason=stop_reason)
+    return TurnResult(text=text, exit_code=0, stderr="", usage=usage, finished_reason=stop_reason)

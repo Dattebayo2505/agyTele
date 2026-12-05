@@ -8,10 +8,10 @@ import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.telegram import TelegramClient
+    from src.core.telegram import TelegramClient
 
 MAX_PHOTO_SIZE = 10 * 1024 * 1024
 MAX_FILE_SIZE = 20 * 1024 * 1024

@@ -8,7 +8,7 @@ English at their call sites: they are read by operators, not end users,
 and `docs/operations.md` quotes them verbatim.
 
 The active language is process-wide state set once at startup by
-`src.daemon.main`. The bridge serves one configured language per process,
+`src.core.daemon.main`. The bridge serves one configured language per process,
 so threading a language argument through every call site would add
 plumbing without adding capability.
 """

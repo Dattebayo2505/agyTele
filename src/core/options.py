@@ -1,20 +1,21 @@
-"""Shared value contracts for `agy` CLI options.
+"""Bridge-level value contracts shared by config, state and slash commands.
 
 Single source of truth for modes, effort levels, durations and conversation
-IDs, so config/state validation, slash commands and the argv builder all agree
-on exactly what may reach `agy`'s argv. Every validator here rejects a leading
-`-` so tampered persisted values can never inject CLI flags.
+IDs, so config/state validation, slash commands and the agent argv builders
+all agree on exactly what may reach an agent's argv. Every validator here
+rejects a leading `-` so tampered persisted values can never inject CLI flags.
 """
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import urllib.parse
 
 # --- Effort -----------------------------------------------------------------
 
 # `xhigh` exists on gemini-4-hydrogen/neon; `max` exists for Claude 5.5.
 EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-
-_EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh|max)$")
 
 
 def is_valid_effort(raw: object) -> bool:
@@ -22,40 +23,16 @@ def is_valid_effort(raw: object) -> bool:
     return isinstance(raw, str) and (raw == "" or raw in EFFORT_LEVELS)
 
 
-def split_effort_suffix(model: str) -> tuple[str, str]:
-    """Split a pre-suffixed slug like ``gemini-4-hydrogen-high`` into (base, effort).
-
-    Returns ``(model, "")`` when the slug carries no effort suffix.
-    """
-    m = _EFFORT_SUFFIX_RE.match(model or "")
-    if not m:
-        return model, ""
-    return m.group("base"), m.group("effort")
-
-
-def is_orchestrator_model(model: str) -> bool:
-    """Orchestrator models ignore `--effort`, so it must never be sent with them."""
-    return "orchestrator" in (model or "").lower()
-
-
 # --- Mode -------------------------------------------------------------------
 
-# Values `agy --mode` accepts as of agy 1.5.25.
-CLI_MODES: tuple[str, ...] = ("auto", "accept-edits", "plan")
 # Bridge-only mode: ask before edits/commands. ACP routes those asks to Telegram
 # approval buttons; print mode can't ask, so it just drops the permission bypass.
 ASK_MODE = "ask"
-BRIDGE_MODES: tuple[str, ...] = (*CLI_MODES, ASK_MODE)
+# The agent CLI modes (`agents.agy.options.CLI_MODES`) plus ASK_MODE, in that order.
+BRIDGE_MODES: tuple[str, ...] = ("auto", "accept-edits", "plan", ASK_MODE)
 # Legacy bridge values kept for backwards compatibility with old config/state.
 MODE_ALIASES: dict[str, str] = {"code": "auto"}
 ACCEPTED_MODES: frozenset[str] = frozenset({"", *BRIDGE_MODES, *MODE_ALIASES})
-# Bridge mode -> ACP `session/set_mode` id (agy acp offers default|accept-edits|auto|plan).
-ACP_MODE_IDS: dict[str, str] = {
-    "auto": "auto",
-    "accept-edits": "accept-edits",
-    "plan": "plan",
-    ASK_MODE: "default",
-}
 
 
 def normalize_mode(raw: object) -> str | None:
@@ -73,29 +50,11 @@ def normalize_mode(raw: object) -> str | None:
     return None
 
 
-def resolve_cli_mode(mode: object) -> str:
-    """The value to pass as ``agy --mode``: unset, legacy, ``ask`` or invalid → ``"auto"``."""
-    val = normalize_mode(mode) or "auto"
-    return val if val in CLI_MODES else "auto"
-
-
-def skips_permissions(mode: object) -> bool:
-    """Whether print mode may pass ``--dangerously-skip-permissions`` for this mode."""
-    return (normalize_mode(mode) or "auto") not in ("plan", ASK_MODE)
-
-
-def resolve_acp_mode(mode: object) -> str:
-    """ACP mode id for a bridge mode: unset, legacy or invalid → ``"auto"``."""
-    return ACP_MODE_IDS[normalize_mode(mode) or "auto"]
-
-
 # --- Durations (`--print-timeout`) -------------------------------------------
 
 DEFAULT_PRINT_TIMEOUT = "15m"
 # ACP approval buttons auto-deny after this long without a tap.
 DEFAULT_PERMISSION_TIMEOUT = "5m"
-# agy exits 3 on its own print timeout; the asyncio backstop fires this much later.
-OUTER_TIMEOUT_GRACE_S = 30.0
 
 _BARE_INT_RE = re.compile(r"^[0-9]+$")
 _GO_DURATION_RE = re.compile(r"^(?:(?P<h>[0-9]+)h)?(?:(?P<m>[0-9]+)m)?(?:(?P<s>[0-9]+)s)?$")
@@ -134,27 +93,6 @@ def parse_duration_seconds(val: str) -> float | None:
     return None if total == 0 else float(total)
 
 
-def normalize_duration_flag(val: str) -> str:
-    """Value safe for ``agy --print-timeout``: bare ``"100"`` → ``"100s"``, ``"0"`` → ``"0s"``.
-
-    agy's Go duration parser rejects unitless positive integers (exit 2).
-    Raises ValueError for malformed input.
-    """
-    h, m, s = _duration_parts(val)
-    text = val.strip().lower()
-    if _BARE_INT_RE.match(text):
-        return f"{s}s"
-    if h == m == s == 0:
-        return "0s"
-    return text
-
-
-def outer_timeout_seconds(print_timeout: str) -> float | None:
-    """Hard asyncio backstop for a turn: ``None`` when unlimited, else flag + grace."""
-    dur = parse_duration_seconds(print_timeout)
-    return None if dur is None else dur + OUTER_TIMEOUT_GRACE_S
-
-
 # --- Conversation IDs ---------------------------------------------------------
 
 _CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$")
@@ -163,3 +101,41 @@ _CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$")
 def is_valid_conversation_id(raw: object) -> bool:
     """argv-safe agy conversation ID (UUID-like; never starts with ``-``)."""
     return isinstance(raw, str) and bool(_CONVERSATION_ID_RE.match(raw))
+
+
+# --- Workspace paths ----------------------------------------------------------
+
+_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:")
+_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![\\/])")
+_DRIVE_HOST_RE = re.compile(r"^[A-Za-z]:$")
+
+
+def _normalize_workspace_uri(uri: str) -> str:
+    """Local filesystem path for a workspace URI or path; "" when unusable."""
+    if not uri or not isinstance(uri, str):
+        return ""
+    if uri[:5].lower() == "file:":
+        parsed = urllib.parse.urlsplit(uri)
+        host = parsed.netloc
+        path = urllib.parse.unquote(parsed.path)
+        if _DRIVE_HOST_RE.match(host):
+            # Malformed "file://E:/foo" puts the drive in the authority.
+            path = host + path
+        elif host and host.lower() != "localhost":
+            # UNC share: file://server/share/path → //server/share/path.
+            return os.path.normpath(f"//{host}{path}")
+    else:
+        path = urllib.parse.unquote(uri)
+    if _DRIVE_PREFIX_RE.match(path):
+        path = path[1:]
+    # "C:foo" is relative to the drive's current directory: never a stable workspace.
+    if _DRIVE_RELATIVE_RE.match(path):
+        return ""
+    if not path:
+        return ""
+    return os.path.normpath(path)
+
+
+def dir_hash(path: str) -> str:
+    clean_path = _normalize_workspace_uri(path).replace("\\", "/").lower()
+    return hashlib.md5(clean_path.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]

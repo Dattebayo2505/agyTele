@@ -14,30 +14,31 @@ from typing import Any
 
 import pytest
 
-from src import acp_client, acp_permissions
-from src.acp_client import AcpClient, AcpStartError, SessionRecord
-from src.acp_runner import (
-    REPLY_SEPARATOR,
+from src.acp import client as acp_client, permissions as acp_permissions
+from src.acp.client import AcpClient, AcpStartError, SessionRecord
+from src.acp.turn import REPLY_SEPARATOR, join_replies, map_usage
+from src.agents.agy.acp import (
     UnknownModelError,
     is_subagent_call,
-    join_replies,
-    map_usage,
     plan_model,
     run_agy_acp,
     translate_update,
 )
-from src.agy_runner import AgyResult
-from src.commands import handle_callback
-from src.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
-from src.state import ChatState
-from src.telegram import CallbackQuery
-from src.turn import (
-    StatusUpdater,
+from src.agents.base import TurnResult
+from src.core.commands import handle_callback
+from src.core.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
+from src.core.state import ChatState
+from src.core.telegram import CallbackQuery
+from src.agents.agy.agent import AgyAgent
+from src.agents.agy.errors import (
     _is_conversation_not_found,
     _is_invalid_model,
     _is_retryable_failure,
-    _run_agy_with_retry,
-    execute_agy,
+)
+from src.core.turn import (
+    StatusUpdater,
+    _run_with_retry,
+    execute_turn,
 )
 
 FAKE_AGENT = str(Path(__file__).with_name("fake_acp_agent.py"))
@@ -48,7 +49,7 @@ def _no_real_agy_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_usage(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr("src.agy_usage.fetch_usage", fake_fetch_usage)
+    monkeypatch.setattr("src.agents.agy.usage.fetch_usage", fake_fetch_usage)
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def _methods(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").split() if path.exists() else []
 
 
-async def _run(client: AcpClient, prompt: str, chat_dir: str, **kw: Any) -> tuple[AgyResult, list[dict]]:
+async def _run(client: AcpClient, prompt: str, chat_dir: str, **kw: Any) -> tuple[TurnResult, list[dict]]:
     events: list[dict] = []
 
     async def on_event(ev: dict) -> None:
@@ -442,7 +443,7 @@ def test_plan_model_rules() -> None:
 
 
 def test_print_mode_ask_drops_permission_bypass() -> None:
-    from src.agy_runner import _build_args
+    from src.agents.agy.print_runner import _build_args
     args = _build_args(agy_path="agy", prompt="p", has_session=False, model="", mode="ask",
                        print_timeout="15m")
     assert args[args.index("--mode") + 1] == "auto"
@@ -560,7 +561,7 @@ async def test_tap_from_other_chat_is_ignored() -> None:
     tg = _TG()
     task = asyncio.create_task(acp_permissions.ask(_PARAMS, tg=tg, chat_id=42, updater=None, timeout_s=0.3))
     buttons = await _button_data(tg)
-    from src.strings import t
+    from src.core.strings import t
     assert acp_permissions.resolve_callback(buttons[0], 99) == t("toast_permission_expired")
     # Unanswered, so it times out and auto-denies.
     assert await task == {"outcome": {"outcome": "selected", "optionId": "r1"}}
@@ -575,7 +576,7 @@ async def test_timeout_auto_denies() -> None:
 
 async def test_stale_tap_gets_expired_toast() -> None:
     reply = await handle_callback(_cq("perm:deadbeef:0"), ChatState(chat_dir="/tmp"), _cfg())
-    from src.strings import t
+    from src.core.strings import t
     assert reply.toast == t("toast_permission_expired")
 
 
@@ -629,7 +630,7 @@ async def test_overlay_path_also_sends_notification_with_keyboard() -> None:
     (-1, "r1", "permission_denied"),
 ])
 async def test_notification_edited_to_decision(idx: int, option_id: str, key: str) -> None:
-    from src.strings import t
+    from src.core.strings import t
     tg = _TG()
     updater, task = _start_overlay_ask(tg)
     try:
@@ -642,7 +643,7 @@ async def test_notification_edited_to_decision(idx: int, option_id: str, key: st
 
 
 async def test_notification_edited_on_timeout() -> None:
-    from src.strings import t
+    from src.core.strings import t
     tg = _TG()
     updater, task = _start_overlay_ask(tg, timeout_s=0.05)
     try:
@@ -653,7 +654,7 @@ async def test_notification_edited_on_timeout() -> None:
 
 
 async def test_notification_edited_on_cancel() -> None:
-    from src.strings import t
+    from src.core.strings import t
     tg = _TG()
     updater, task = _start_overlay_ask(tg)
     try:
@@ -691,7 +692,7 @@ async def test_no_updater_path_sends_single_message() -> None:
 
 
 async def test_tap_on_notification_resolves_request() -> None:
-    from src.strings import t
+    from src.core.strings import t
     tg = _TG()
     updater, task = _start_overlay_ask(tg)
     try:
@@ -707,7 +708,7 @@ async def test_tap_on_notification_resolves_request() -> None:
 
 
 async def test_concurrent_requests_get_own_notifications() -> None:
-    from src.strings import t
+    from src.core.strings import t
     tg = _TG()
     updater = StatusUpdater(tg, 42, 5, min_interval=0.0)
     try:
@@ -765,7 +766,7 @@ class _Msg:
 async def test_execute_agy_over_acp_end_to_end(client: AcpClient, tmp_path: Path) -> None:
     acp_client.set_active_client(client)
     cs = ChatState(chat_dir=str(tmp_path))
-    text, code = await execute_agy(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"), "agy")
+    text, code = await execute_turn(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"))
     assert code == 0
     assert text.startswith("Hello world")
     assert "In: 100" in text  # usage footer from mapped ACP usage
@@ -776,30 +777,30 @@ async def test_print_backend_ignores_active_client(client: AcpClient, tmp_path: 
     acp_client.set_active_client(client)
     calls: list[str] = []
 
-    async def fake_run_agy(prompt: str, **kw: Any) -> AgyResult:
+    async def fake_run_agy(prompt: str, **kw: Any) -> TurnResult:
         calls.append(prompt)
-        return AgyResult(text="print reply", exit_code=0, stderr="")
+        return TurnResult(text="print reply", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     cs = ChatState(chat_dir=str(tmp_path))
-    result = await _run_agy_with_retry("hi", cs=cs, cfg=_cfg(backend="print"), agy_path="agy",
+    result = await _run_with_retry("hi", cs=cs, cfg=_cfg(backend="print"), agent=AgyAgent("agy"),
                                        stop_event=asyncio.Event(), on_event=None, updater=None)
     assert result.text == "print reply" and calls == ["hi"]
 
 
 async def test_acp_start_failure_falls_back_to_print(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def broken(*a: Any, **kw: Any) -> AgyResult:
+    async def broken(*a: Any, **kw: Any) -> TurnResult:
         raise AcpStartError("nope")
 
-    async def fake_run_agy(prompt: str, **kw: Any) -> AgyResult:
-        return AgyResult(text="print reply", exit_code=0, stderr="")
+    async def fake_run_agy(prompt: str, **kw: Any) -> TurnResult:
+        return TurnResult(text="print reply", exit_code=0, stderr="")
 
     acp_client.set_active_client(AcpClient("agy"))
-    monkeypatch.setattr("src.turn.run_agy_acp", broken)
-    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy_acp", broken)
+    monkeypatch.setattr("src.agents.agy.agent.run_agy", fake_run_agy)
     try:
-        result = await _run_agy_with_retry("hi", cs=ChatState(chat_dir=str(tmp_path)), cfg=_cfg(),
-                                           agy_path="agy", stop_event=asyncio.Event(),
+        result = await _run_with_retry("hi", cs=ChatState(chat_dir=str(tmp_path)), cfg=_cfg(),
+                                           agent=AgyAgent("agy"), stop_event=asyncio.Event(),
                                            on_event=None, updater=None)
     finally:
         acp_client.set_active_client(None)
@@ -809,7 +810,7 @@ async def test_acp_start_failure_falls_back_to_print(tmp_path: Path, monkeypatch
 async def test_stale_model_heals_over_acp(client: AcpClient, tmp_path: Path) -> None:
     acp_client.set_active_client(client)
     cs = ChatState(chat_dir=str(tmp_path), model="retired-model")
-    result = await _run_agy_with_retry("settings", cs=cs, cfg=_cfg(), agy_path="agy",
+    result = await _run_with_retry("settings", cs=cs, cfg=_cfg(), agent=AgyAgent("agy"),
                                        stop_event=asyncio.Event(), on_event=None, updater=None)
     assert result.exit_code == 0
     assert result.text.startswith("model=fake-model-high")
@@ -817,8 +818,23 @@ async def test_stale_model_heals_over_acp(client: AcpClient, tmp_path: Path) -> 
 
 
 async def test_daemon_start_helper_falls_back(tmp_path: Path) -> None:
-    from src.daemon import _start_acp_backend, _stop_acp_backend
-    assert await _start_acp_backend(_cfg(backend="print"), "agy", tmp_path) is None
-    assert await _start_acp_backend(_cfg(backend="acp"), str(tmp_path / "missing-agy"), tmp_path) is None
+    printing = AgyAgent("agy", chats_root=tmp_path)
+    await printing.start(_cfg(backend="print"))
+    assert printing._acp is None
+    broken = AgyAgent(str(tmp_path / "missing-agy"), chats_root=tmp_path)
+    await broken.start(_cfg(backend="acp"))
+    assert broken._acp is None
     assert acp_client.get_active_client() is None
-    await _stop_acp_backend(None)
+    await broken.close()
+
+
+async def test_client_uses_injected_command_and_label(tmp_path: Path) -> None:
+    client = AcpClient(sys.executable, args=[FAKE_AGENT], label="fake agent", cwd=str(tmp_path))
+    await client.start()
+    assert client.command == sys.executable
+    await client.close()
+    # An agent that exits before the handshake: the start failure names the label.
+    bad = AcpClient(sys.executable, args=["-c", "pass"], label="fake agent", cwd=str(tmp_path), max_starts=1)
+    with pytest.raises(AcpStartError, match="fake agent"):
+        await bad.start()
+    await bad.close()

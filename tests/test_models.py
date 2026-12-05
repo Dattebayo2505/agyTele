@@ -1,4 +1,4 @@
-"""Tests for dynamic model discovery in src.models."""
+"""Tests for dynamic model discovery in src.agents.agy.models."""
 from __future__ import annotations
 
 import subprocess
@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import src.models
-from src.models import (
+import src.agents.agy.models
+from src.agents.agy.models import (
     DEFAULT_MODEL,
     FALLBACK_MODELS,
     clear_cache,
@@ -143,8 +143,8 @@ def test_get_available_models_decodes_utf8_without_window(monkeypatch: pytest.Mo
         return subprocess.CompletedProcess(cmd, 0, stdout="gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(src.models.shutil, "which", lambda name: r"C:\agy\agy.exe" if name == "agy" else None)
-    monkeypatch.setattr(src.models.compat, "no_window_kwargs", lambda: {"creationflags": 0x08000000})
+    monkeypatch.setattr(src.agents.agy.models.shutil, "which", lambda name: r"C:\agy\agy.exe" if name == "agy" else None)
+    monkeypatch.setattr(src.agents.agy.models.compat, "no_window_kwargs", lambda: {"creationflags": 0x08000000})
 
     assert get_available_models("agy", force_refresh=True) == [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)")]
     assert seen["cmd"] == [r"C:\agy\agy.exe", "models"]
@@ -162,7 +162,7 @@ def test_get_available_models_cache_is_per_agy_path(monkeypatch: pytest.MonkeyPa
         return subprocess.CompletedProcess(cmd, 0, stdout=f"{slug}\t{slug.upper()}\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(src.models.shutil, "which", lambda name: None)
+    monkeypatch.setattr(src.agents.agy.models.shutil, "which", lambda name: None)
 
     assert get_available_models("/opt/agy-a") == [("model-a", "MODEL-A")]
     assert get_available_models("/opt/agy-b") == [("model-b", "MODEL-B")]
@@ -180,9 +180,9 @@ def test_cache_stamp_taken_after_subprocess(monkeypatch: pytest.MonkeyPatch) -> 
         return subprocess.CompletedProcess(cmd, 0, stdout="slow-model\tSlow\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(src.models.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(src.agents.agy.models.time, "monotonic", lambda: clock["now"])
     get_available_models("agy", force_refresh=True)
-    stamp, _ = src.models._cache["agy"]
+    stamp, _ = src.agents.agy.models._cache["agy"]
     assert stamp == 1299.0
 
 

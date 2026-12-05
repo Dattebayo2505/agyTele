@@ -21,11 +21,11 @@ import secrets
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.daemon import _TelegramLike
-    from src.turn import StatusUpdater
+    from src.core.daemon import _TelegramLike
+    from src.core.turn import StatusUpdater
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 

@@ -19,7 +19,7 @@ In scope:
 
 - The Python source under `src/`.
 - The systemd unit and logrotate templates under `systemd/`, and the Scheduled Task template under `windows/`.
-- The agy plugin (`plugin.json`, `skills/telegram-bridge/SKILL.md`, the `bin/agy-telegram-bridge*` wrappers) and the control entry point they call (`src/control.py`).
+- The agy plugin (`plugin.json`, `skills/telegram-bridge/SKILL.md`, the `bin/agy-telegram-bridge*` wrappers) and the control entry point they call (`python -m src.control`, a shim for `src/core/control.py`).
 - The installers and service scripts (`install.sh`, `install.ps1`, `stop.*`, `restart.*`).
 
 Out of scope (report upstream):

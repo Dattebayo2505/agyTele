@@ -1,45 +1,35 @@
-"""Turn execution — one agy turn over the ACP or print backend, with inline status."""
+"""Turn execution — one agent turn (via the agent registry) with inline status."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import posixpath
 import re
 import time
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import acp_client, acp_permissions, agy_usage
-from src.acp_client import AcpStartError
-from src.acp_runner import run_agy_acp
-from src.agy_options import (
+from src.acp import permissions as acp_permissions
+import src.agents.registry as registry
+from src.agents.base import TurnHooks, TurnRequest, TurnResult
+from src.core.options import (
     DEFAULT_PERMISSION_TIMEOUT,
-    DEFAULT_PRINT_TIMEOUT,
     is_valid_conversation_id,
-    normalize_duration_flag,
-    outer_timeout_seconds,
     parse_duration_seconds,
 )
-from src.agy_runner import AgyResult, run_agy
-from src.skills_gate import gate_prompt
-from src.strings import t
+from src.core.skills_gate import gate_prompt
+from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.agy_usage import UsageBucket
-    from src.config import Config
-    from src.daemon import _TelegramLike
-    from src.state import ChatState
-    from src.telegram import InboundMessage
+    from src.agents.base import Agent
+    from src.core.config import Config
+    from src.core.daemon import _TelegramLike
+    from src.core.state import ChatState
+    from src.core.telegram import InboundMessage
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 # Legacy fixed cap, kept for importers; turns now derive their hard timeout
-# from the chat's --print-timeout (see _run_agy_with_retry).
+# from the chat's --print-timeout (see AgyAgent.run_turn).
 AGY_TIMEOUT_S = 900.0
-# A slow `agy usage` must never delay the reply; the fetch keeps running to warm the cache.
-_USAGE_FETCH_TIMEOUT_S = 2.0
-_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 def _format_tokens(n: int) -> str:
@@ -53,34 +43,6 @@ def _format_tokens(n: int) -> str:
         val = round(n / 1_000, 1)
         return f"{int(val)}k" if val.is_integer() else f"{val:.1f}k"
     return str(n)
-
-
-def _format_reset_countdown(reset_time_str: str, fallback_refreshes_in: str = "") -> str:
-    """Compute remaining time until quota reset (e.g. '4h33m', '50m', '1d2h')."""
-    if reset_time_str and isinstance(reset_time_str, str):
-        try:
-            dt = datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                # agy reports UTC; a naive timestamp can't be subtracted from an aware one.
-                dt = dt.replace(tzinfo=timezone.utc)
-            diff_s = int((dt - datetime.now(timezone.utc)).total_seconds())
-            if diff_s <= 0:
-                return ""
-            minutes = (diff_s + 59) // 60
-            if minutes < 60:
-                return f"{minutes}m"
-            hours = minutes // 60
-            mins = minutes % 60
-            if hours >= 24:
-                days = hours // 24
-                rem_hours = hours % 24
-                return f"{days}d{rem_hours}h" if rem_hours else f"{days}d"
-            return f"{hours}h{mins}m" if mins else f"{hours}h"
-        except Exception:
-            pass
-    if fallback_refreshes_in and isinstance(fallback_refreshes_in, str):
-        return fallback_refreshes_in.replace(" ", "")
-    return ""
 
 
 def _normalize_key(name: str) -> str:
@@ -97,15 +59,6 @@ def get_context_window_size(model_name: str) -> int:
     return 1_048_576
 
 
-_MODEL_FAMILIES = ("claude", "gpt", "gemini")
-
-
-def _model_family(model_name: str) -> str:
-    """Quota family for a model; unset/unknown models follow agy's Gemini default."""
-    norm = _normalize_key(model_name)
-    return next((f for f in _MODEL_FAMILIES if f in norm), "gemini")
-
-
 def _int_field(usage: dict, key: str) -> int:
     val = usage.get(key)
     if isinstance(val, bool) or not isinstance(val, (int, float)):
@@ -113,82 +66,11 @@ def _int_field(usage: dict, key: str) -> int:
     return max(0, int(val))
 
 
-def _quota_text(used_pct: int, countdown: str) -> str:
-    if countdown:
-        return f"{used_pct}% used (Reset in {countdown})"
-    return f"{used_pct}% used"
-
-
-def _quota_from_buckets(buckets: list[UsageBucket], model_name: str) -> str:
-    """Most constraining `agy usage` bucket for the model's family, as footer text."""
-    family = _model_family(model_name)
-    matching = [
-        b for b in buckets
-        if b.remaining_fraction is not None
-        and family in _normalize_key(f"{b.group} {b.group_description} {b.id}")
-    ]
-    if not matching:
-        return ""
-    bucket = min(matching, key=lambda b: b.remaining_fraction)
-    used_pct = max(0, min(100, round((1.0 - bucket.remaining_fraction) * 100)))
-    return _quota_text(used_pct, _format_reset_countdown(bucket.reset_time))
-
-
-def _remaining_pct(entry: object) -> float | None:
-    if not isinstance(entry, dict):
-        return None
-    rem = entry.get("remaining_percentage")
-    if isinstance(rem, bool) or not isinstance(rem, (int, float)):
-        return None
-    return float(rem)
-
-
-def _quota_from_cache_file(cache_path: Path, model_name: str) -> str:
-    """Fallback: third-party `real_quota_cache.json`, matched within the model's family only."""
-    if not cache_path.exists():
-        return ""
-    data = json.loads(cache_path.read_text(encoding="utf-8"))
-    raw_models = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(raw_models, dict):
-        return ""
-    models = {
-        _normalize_key(str(k)): v for k, v in raw_models.items() if _remaining_pct(v) is not None
-    }
-    if not models:
-        return ""
-    norm_model = _normalize_key(model_name)
-    quota_info = None
-    if norm_model:
-        # 1. Exact match
-        quota_info = models.get(norm_model)
-        # 2. Substring match
-        if not quota_info:
-            for k, v in models.items():
-                if k and (norm_model in k or k in norm_model):
-                    quota_info = v
-                    break
-    # 3. Family match (no cross-family fallback: another model's quota is misleading)
-    if not quota_info:
-        family = _model_family(model_name)
-        family_matches = [v for k, v in models.items() if family in k]
-        if family_matches:
-            quota_info = min(family_matches, key=_remaining_pct)
-    if not quota_info:
-        return ""
-    used_pct = max(0, min(100, round(100 - _remaining_pct(quota_info))))
-    countdown = _format_reset_countdown(
-        quota_info.get("reset_time", ""), quota_info.get("refreshes_in", "")
-    )
-    return _quota_text(used_pct, countdown)
-
-
 def format_usage_footer(
     usage: dict[str, int] | None,
-    model_name: str = "",
     *,
-    quota_cache_path: Path | None = None,
     llm_calls: int = 1,
-    usage_buckets: list[UsageBucket] | None = None,
+    quota_text: str = "",
 ) -> str:
     """Format token and live quota usage footer for Telegram messages.
 
@@ -197,8 +79,7 @@ def format_usage_footer(
     tool calls share round trips. So the footer shows the raw input, cached,
     output and thinking counters agy reports, never a derived "context" size.
 
-    Quota comes from `usage_buckets` (`agy usage --json`); the legacy
-    `real_quota_cache.json` is read only when no buckets were fetched.
+    `quota_text` is the agent's quota summary for the turn's model ("" for none).
 
     Example output:
       📊 `In: 129.9k • Cache: 16k • Out: 1.5k • Think: 300 • Calls: 2` • `14% used (Reset in 4h33m)`
@@ -228,36 +109,9 @@ def format_usage_footer(
         parts.append(f"Calls: {llm_calls}")
     token_str = " • ".join(parts)
 
-    quota_str = ""
-    try:
-        if usage_buckets is not None:
-            quota_str = _quota_from_buckets(usage_buckets, model_name)
-        else:
-            cache_path = quota_cache_path or (
-                Path.home() / ".gemini" / "tmp" / "real_quota_cache.json"
-            )
-            quota_str = _quota_from_cache_file(cache_path, model_name)
-    except Exception as e:
-        LOG.debug("Failed reading quota for footer: %s", e)
-
-    if quota_str:
-        return f"📊 `{token_str}` • `{quota_str}`"
+    if quota_text:
+        return f"📊 `{token_str}` • `{quota_text}`"
     return f"📊 `{token_str}`"
-
-
-async def _fetch_usage_buckets(agy_path: str) -> list[UsageBucket] | None:
-    """`agy usage --json` buckets, or None if unavailable within a short budget."""
-    task = asyncio.ensure_future(agy_usage.fetch_usage(agy_path))
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=_USAGE_FETCH_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
-        task.add_done_callback(lambda tk: tk.cancelled() or tk.exception())
-        return None
-    except Exception as exc:  # noqa: BLE001 - quota is decoration, never fail a turn
-        LOG.debug("agy usage fetch failed: %s", exc)
-        return None
 
 
 class _StopSet(set[asyncio.Event]):
@@ -482,7 +336,7 @@ def _sanitize_error_line(line: str) -> str:
     return line
 
 
-def _error_detail(result: AgyResult) -> str:
+def _error_detail(result: TurnResult) -> str:
     """Sanitized API error, else the first meaningful stderr error line."""
     if result.error:
         detail = _sanitize_error_line(result.error)
@@ -511,11 +365,12 @@ def _record_conversation(cs: "ChatState", cid: str, prompt: str) -> None:
     cs.projects = projects[:10]
 
 
-async def execute_agy(
+async def execute_turn(
     tg: "_TelegramLike", chat_id: int, prompt: str, msg: "InboundMessage",
-    cs: "ChatState", cfg: "Config", agy_path: str,
+    cs: "ChatState", cfg: "Config",
 ) -> tuple[str, int]:
-    """Run one agy turn with inline status."""
+    """Run one agent turn with inline status."""
+    agent = registry.agent_for(cs, cfg)
     # The skills directive goes to agy only; project snippets keep the user's prompt.
     raw_prompt = prompt
     gated_prompt = gate_prompt(prompt, getattr(msg, "text", "") or "")
@@ -624,11 +479,11 @@ async def execute_agy(
     turn_start = time.perf_counter()
     model_before = cs.model
     try:
-        result = await _run_agy_with_retry(
+        result = await _run_with_retry(
             prompt=gated_prompt,
             cs=cs,
             cfg=cfg,
-            agy_path=agy_path,
+            agent=agent,
             stop_event=stop_event,
             on_event=handle_event,
             updater=updater,
@@ -673,10 +528,8 @@ async def execute_agy(
 
     if result.exit_code == 0 and reply_text and result.usage:
         model_name = cs.model or cfg.agy.model or ""
-        buckets = await _fetch_usage_buckets(agy_path)
-        footer = format_usage_footer(
-            result.usage, model_name, llm_calls=tool_calls + 1, usage_buckets=buckets
-        )
+        quota = await agent.footer_quota(model_name)
+        footer = format_usage_footer(result.usage, llm_calls=tool_calls + 1, quota_text=quota)
         if footer:
             reply_text = f"{reply_text.rstrip()}\n\n{footer}"
 
@@ -697,53 +550,6 @@ _DELAYED_RETRIES = 7
 _MAX_RETRIES = _INSTANT_RETRIES + _DELAYED_RETRIES
 _RETRY_DELAY_S = 5.0
 
-# Permanent errors that should NOT be retried (e.g. quota/credit exhaustion).
-_QUOTA_PHRASES = (
-    "quota reached",
-    "quota exceeded",
-    "quota_exceeded",
-    "exceeded your quota",
-    "exhausted your quota",
-    "quota exhausted",
-    "insufficient_quota",
-    "insufficient quota",
-    "out of credits",
-    "credit balance is too low",
-    "prepaid balance is insufficient",
-    "insufficient balance",
-    "usage limit reached",
-    "free tier limit",
-    "billing not enabled",
-    "check your quota",
-)
-
-# Request/auth failures that fail identically on every attempt.
-_PERMANENT_PHRASES = (
-    "invalid_argument",
-    "unauthenticated",
-    "permission_denied",
-    "not logged in",
-)
-
-# agy >= 1.5.20 fails upfront when --conversation names an unknown ID.
-_CONVERSATION_NOT_FOUND_RE = re.compile(
-    r"(?i)\bconversation\b[^\n]{0,80}?\b(?:not found|does not exist|doesn't exist|unknown|no such)\b"
-    r"|\b(?:unknown|invalid|no such)\s+conversation\b"
-)
-
-# agy validates --model upfront against the account's list; retired slugs fail every attempt.
-_INVALID_MODEL_RE = re.compile(
-    r"(?i)invalid model selection|is not recognized as a known model"
-)
-
-# 2 = agy usage/flag error, 3 = agy's own --print-timeout, 124 = our timeout, 130 = user stop.
-_NON_RETRYABLE_EXIT_CODES = (0, 2, 3, 124, 130)
-
-
-def _backend(cfg: "Config") -> str:
-    return getattr(cfg.agy, "backend", "print")
-
-
 def _permission_timeout_seconds(cfg: "Config") -> float | None:
     """Auto-deny delay for approval buttons; None (``0``) waits for the turn timeout."""
     raw = getattr(cfg.agy, "permission_timeout", "") or DEFAULT_PERMISSION_TIMEOUT
@@ -753,55 +559,11 @@ def _permission_timeout_seconds(cfg: "Config") -> float | None:
         return parse_duration_seconds(DEFAULT_PERMISSION_TIMEOUT)
 
 
-def _error_haystack(result: "AgyResult") -> str:
-    return f"{result.error or ''} {result.stderr or ''} {result.text or ''}".lower()
-
-
-def _is_quota_error(result: "AgyResult") -> bool:
-    """Return True when error indicates permanent quota/credits exhaustion."""
-    haystack = _error_haystack(result)
-    return any(p in haystack for p in _QUOTA_PHRASES)
-
-
-def _is_permanent_error(result: "AgyResult") -> bool:
-    haystack = _error_haystack(result)
-    return any(p in haystack for p in _PERMANENT_PHRASES)
-
-
-def _is_conversation_not_found(result: "AgyResult") -> bool:
-    if result.exit_code == 0:
-        return False
-    return bool(_CONVERSATION_NOT_FOUND_RE.search(f"{result.error or ''}\n{result.stderr or ''}"))
-
-
-def _is_invalid_model(result: "AgyResult") -> bool:
-    if result.exit_code == 0:
-        return False
-    return bool(_INVALID_MODEL_RE.search(f"{result.error or ''}\n{result.stderr or ''}"))
-
-
-def _is_retryable_failure(result: "AgyResult") -> bool:
-    """Check if the agy result is a failure that should be retried."""
-    # Success, CLI usage errors, timeouts and user stops — never retried.
-    if result.exit_code in _NON_RETRYABLE_EXIT_CODES:
-        return False
-    if result.finished_reason == "print_timeout":
-        return False
-    # Quota exhaustion, bad requests and stale conversation IDs — do not retry.
-    if (
-        _is_quota_error(result) or _is_permanent_error(result)
-        or _is_conversation_not_found(result) or _is_invalid_model(result)
-    ):
-        return False
-    # Nonzero exit codes due to transient issues (servers busy, overload, etc.) are retryable.
-    return True
-
-
-def _as_stopped(result: "AgyResult") -> "AgyResult":
+def _as_stopped(result: "TurnResult") -> "TurnResult":
     """Report a user stop as exit 130 even if the last attempt failed differently."""
     if result.exit_code == 130:
         return result
-    return AgyResult(
+    return TurnResult(
         text=(result.text + "\n\n" if result.text else "") + t("stopped_by_user"),
         exit_code=130,
         stderr=(result.stderr + "\n" if result.stderr else "") + "[stopped by user]",
@@ -812,18 +574,18 @@ def _as_stopped(result: "AgyResult") -> "AgyResult":
     )
 
 
-async def _run_agy_with_retry(
+async def _run_with_retry(
     prompt: str,
     *,
     cs: "ChatState",
     cfg: "Config",
-    agy_path: str,
+    agent: "Agent",
     stop_event: asyncio.Event,
     on_event: object,
     updater: object,
     on_permission: object = None,
-) -> "AgyResult":
-    """Run agy, retrying on transient errors and server busy.
+) -> "TurnResult":
+    """Run the agent, retrying on transient errors and server busy.
 
     Retry schedule:
     - 3 attempts immediately (0s delay)
@@ -833,61 +595,33 @@ async def _run_agy_with_retry(
     - An unknown model (e.g. a retired slug persisted in state) falls back
       once per level: chat override (cleared) -> config model -> agy default.
     """
-    try:
-        print_timeout = normalize_duration_flag(cs.print_timeout or DEFAULT_PRINT_TIMEOUT)
-    except ValueError:
-        print_timeout = DEFAULT_PRINT_TIMEOUT
-    # agy exits 3 on its own timeout first; the asyncio timeout is only a hard backstop.
-    outer_timeout = outer_timeout_seconds(print_timeout)
     attempt = 0
     model = cs.model or cfg.agy.model
+    hooks = TurnHooks(stop_event=stop_event, on_event=on_event, on_permission=on_permission)
 
     while True:
-        result = None
-        client = acp_client.get_active_client() if _backend(cfg) == "acp" else None
-        if client is not None:
-            try:
-                result = await run_agy_acp(
-                    client,
-                    prompt,
-                    chat_dir=cs.chat_dir,
-                    has_session=cs.has_session,
-                    model=model,
-                    mode=cs.mode or cfg.agy.mode,
-                    effort=cs.effort,
-                    conversation_id=cs.conversation_id if cs.has_session else "",
-                    # The chat's /timeout is the turn limit itself; ACP cancels cleanly on expiry.
-                    timeout=parse_duration_seconds(print_timeout),
-                    on_event=on_event,
-                    stop_event=stop_event,
-                    on_permission=on_permission,
-                )
-            except AcpStartError as exc:
-                LOG.error("agy acp unavailable (%s); using print mode for this turn", exc)
-        if result is None:
-            result = await run_agy(
-                prompt=prompt,
-                chat_dir=cs.chat_dir,
-                has_session=cs.has_session,
-                model=model,
-                mode=cs.mode or cfg.agy.mode,
-                agy_path=agy_path,
-                timeout=outer_timeout,
-                effort=cs.effort,
-                print_timeout=print_timeout,
-                conversation_id=cs.conversation_id if cs.has_session else "",
-                on_event=on_event,
-                stop_event=stop_event,
-            )
+        req = TurnRequest(
+            prompt=prompt,
+            chat_dir=cs.chat_dir,
+            has_session=cs.has_session,
+            session_id=cs.conversation_id if cs.has_session else "",
+            model=model,
+            mode=cs.mode or cfg.agy.mode,
+            effort=cs.effort,
+            timeout=cs.print_timeout,
+            cfg=cfg,
+        )
+        result = await agent.run_turn(req, hooks)
 
-        if cs.has_session and _is_conversation_not_found(result):
+        kind = agent.classify(result)
+        if kind == "session_not_found" and cs.has_session:
             # Forget the stale ID so the next message starts a fresh session.
             LOG.warning("agy conversation not found; clearing session for chat_dir=%s", cs.chat_dir)
             cs.conversation_id = ""
             cs.has_session = False
             return result
 
-        if model and _is_invalid_model(result) and not stop_event.is_set():
+        if model and kind == "invalid_model" and not stop_event.is_set():
             # Clearing the chat override persists the heal; config is operator-owned, so only skip it.
             if cs.model and model == cs.model:
                 LOG.warning("agy rejected chat model %r; clearing override, using default", model)
@@ -899,7 +633,7 @@ async def _run_agy_with_retry(
             continue
 
         # Success, user cancellation, quota reached, timeouts
-        if not _is_retryable_failure(result):
+        if kind != "retryable":
             return result
         if stop_event.is_set():
             return _as_stopped(result)

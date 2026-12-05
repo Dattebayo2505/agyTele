@@ -1,4 +1,4 @@
-"""Tests for src.agy_runner — subprocess spawn and argv construction."""
+"""Tests for src.agents.agy.print_runner — subprocess spawn and argv construction."""
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from src.agy_runner import AgyResult, run_agy
+from src.agents.agy.print_runner import run_agy
+from src.agents.base import TurnResult
 
 
 def make_stub(tmp_path: Path, name: str, body: str) -> Path:
@@ -55,7 +56,7 @@ async def test_run_agy_returns_stdout_text(fake_agy: Path, tmp_path: Path) -> No
         mode="code",
         agy_path=str(fake_agy),
     )
-    assert isinstance(result, AgyResult)
+    assert isinstance(result, TurnResult)
     assert result.exit_code == 0
     assert result.text.strip() == "fake reply"
 
@@ -178,7 +179,7 @@ def test_build_args_plan_mode_has_no_os_level_sandbox(monkeypatch) -> None:
     does not provide OS-level isolation. Guard against silently
     reintroducing a broken/partial sandbox wrapper."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    from src.agy_runner import _build_args
+    from src.agents.agy.print_runner import _build_args
 
     args = _build_args(
         agy_path="/usr/bin/agy",
@@ -270,7 +271,7 @@ async def test_run_agy_timeout_with_stop_event_preserves_partial_stdout(tmp_path
 # --- BUG-RUN-01 / BUG-MOD-01: argv mode & effort handling -------------------
 
 def _argv(**overrides: object) -> list[str]:
-    from src.agy_runner import _build_args
+    from src.agents.agy.print_runner import _build_args
 
     kwargs: dict[str, object] = dict(
         agy_path="agy", prompt="hi", has_session=False, model="",
@@ -358,7 +359,7 @@ def _json_stub(tmp_path: Path, name: str, lines_code: str) -> Path:
     )
 
 
-async def _run_stream(script: Path, tmp_path: Path, **kw: object) -> AgyResult:
+async def _run_stream(script: Path, tmp_path: Path, **kw: object) -> TurnResult:
     kw.setdefault("on_event", _noop_event)
     return await run_agy(
         prompt="x", chat_dir=str(tmp_path), has_session=False, model="",
@@ -381,12 +382,12 @@ async def test_run_agy_survives_3mib_json_line(tmp_path: Path) -> None:
 
 
 async def test_iter_lines_drops_oversized_line_and_continues() -> None:
-    from src.agy_runner import _iter_lines
+    from src.acp.proc import iter_lines
 
     reader = asyncio.StreamReader()
     reader.feed_data(b"short\n" + b"y" * 5000 + b"\nafter\ntail")
     reader.feed_eof()
-    lines = [line async for line in _iter_lines(reader, max_line_bytes=1000)]
+    lines = [line async for line in iter_lines(reader, max_line_bytes=1000)]
     assert lines == [b"short\n", b"after\n", b"tail"]
 
 
@@ -457,7 +458,7 @@ async def test_run_agy_timeout_preserves_text_delta(tmp_path: Path) -> None:
 # --- BUG-RUN-05: bounded plain-text capture -----------------------------------
 
 async def test_run_agy_caps_plain_stdout_on_utf8_boundary(tmp_path: Path) -> None:
-    from src.agy_runner import _STDOUT_CAP_BYTES
+    from src.agents.agy.print_runner import _STDOUT_CAP_BYTES
 
     # 3-byte chars so the byte cap falls mid-character; ~2 MiB in total.
     script = make_stub(
@@ -583,7 +584,7 @@ async def test_run_agy_stop_event_drains_stderr_and_leaks_no_tasks(tmp_path: Pat
 
 
 async def test_run_agy_resolves_agy_path_via_which(monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.agy_runner as runner
+    import src.agents.agy.print_runner as runner
 
     seen: list[str] = []
 

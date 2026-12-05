@@ -8,10 +8,10 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
-    from src.telegram import InboundMessage
+    from src.core.telegram import InboundMessage
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 MAX_QUEUE_DEPTH = 5

@@ -8,13 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.agy_options import (
+from src.core.options import (
     ACCEPTED_MODES,
     DEFAULT_PERMISSION_TIMEOUT,
     is_valid_duration,
     normalize_mode,
 )
-from src.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
+from src.core.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
 
 
 class ConfigError(Exception):

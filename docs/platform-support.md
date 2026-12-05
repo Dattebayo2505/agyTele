@@ -24,7 +24,7 @@ to unblock documentation work.
 
 ### Changes that are literal moves (low risk)
 
-The refactor moved all OS-specific logic behind `src/platform_compat/`. The POSIX backend
+The refactor moved all OS-specific logic behind `src/core/platform_compat/`. The POSIX backend
 contains the same calls the code used before the split:
 
 | Concern | Before | After (`_posix.py`) |
@@ -46,7 +46,7 @@ though their *execution* is not.
    `antigravity-extension.json` was replaced by `plugin.json` plus a `telegram-bridge` skill whose
    `bin/agy-telegram-bridge*` wrappers prefer `.venv`'s Python and only fall back to `uv run`.)*
    At the time, `uv` moved from an install-time to a runtime `PATH` requirement;
-   `src/control.py`'s `setup` action still reports a missing `uv`.
+   `src/core/control.py`'s `setup` action still reports a missing `uv`.
 2. **`_fetch_updates` now races the long-poll against the stop event.** This changes shutdown
    timing on Linux too — intended as an improvement (`SIGTERM` no longer waits out a 30s
    poll), but it is new control flow on a hot path.
@@ -96,11 +96,11 @@ Design limitations, not bugs — recorded so they are not rediscovered:
 
 ## Keeping the two platforms in step
 
-`src/platform_compat/` holds two sibling backends, `_posix.py` and `_windows.py`. Nothing
+`src/core/platform_compat/` holds two sibling backends, `_posix.py` and `_windows.py`. Nothing
 outside that package branches on the operating system:
 
 ```sh
-grep -rn "sys.platform" src/    # hits only inside src/platform_compat/
+grep -rn "sys.platform" src/    # hits only inside src/core/platform_compat/
 ```
 
 `tests/test_platform_compat.py` asserts both backends expose identical public names with

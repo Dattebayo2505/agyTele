@@ -1,4 +1,4 @@
-"""Tests for src.control — plugin tool entry point."""
+"""Tests for src.core.control — plugin tool entry point."""
 from __future__ import annotations
 
 import subprocess
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.control import handle
+from src.core.control import handle
 
 
 def _run_handle(action: str, **extra: object) -> dict:
@@ -29,7 +29,7 @@ def _fake_run(calls: list[list[str]], stdout: str = "", rc: int = 0):
 
 
 def test_posix_start_invokes_systemctl_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(calls, "active\n"))
@@ -39,7 +39,7 @@ def test_posix_start_invokes_systemctl_start(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_posix_stop_invokes_systemctl_stop(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(calls))
@@ -49,7 +49,7 @@ def test_posix_stop_invokes_systemctl_stop(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_posix_status_returns_systemctl_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -63,7 +63,7 @@ def test_posix_status_treats_inactive_exit_3_as_a_valid_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """systemctl exits 3 for 'unit not active' — an answer, not an error."""
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(calls, "inactive\n", rc=3))
@@ -72,7 +72,7 @@ def test_posix_status_treats_inactive_exit_3_as_a_valid_answer(
 
 
 def test_windows_start_invokes_schtasks_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(calls))
@@ -85,7 +85,7 @@ def test_windows_start_invokes_schtasks_run(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_windows_stop_invokes_schtasks_end(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(calls))
@@ -101,7 +101,7 @@ def test_handle_start_delegates_to_the_active_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """handle() must not carry platform logic of its own."""
-    from src import control
+    from src.core import control
 
     monkeypatch.setattr(control.compat, "service_start", lambda: (True, "started"))
     assert _run_handle("start") == {"ok": True, "output": "started"}
@@ -111,7 +111,7 @@ def test_logs_tails_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     log_file = tmp_path / "bridge.log"
     log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
     monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
-    monkeypatch.setattr("src.control.LOG_FILE", log_file)
+    monkeypatch.setattr("src.core.control.LOG_FILE", log_file)
     result = _run_handle("logs", lines=5)
     assert result["ok"] is True
     out_lines = result["output"].splitlines()
@@ -122,7 +122,7 @@ def test_logs_tails_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 def test_posix_logs_fallback_to_journalctl_when_file_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     captured: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", _fake_run(captured, "from journal\n"))
@@ -136,7 +136,7 @@ def test_windows_logs_report_missing_file_without_a_journal_fallback(
     tmp_path: Path,
 ) -> None:
     """Windows has no journalctl — the log file is the only source."""
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     ok, out = _windows.service_logs(10, tmp_path / "missing.log")
     assert ok is False
@@ -153,7 +153,7 @@ def test_setup_reports_missing_agy_binary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """When `agy` is not on PATH, setup reports it gracefully (no crash)."""
-    import src.control as control_mod
+    import src.core.control as control_mod
 
     tmp_cfg = tmp_path / "config.json"
     tmp_cfg.write_text(
@@ -186,7 +186,7 @@ def test_setup_reports_missing_agy_binary(
 def test_setup_report_includes_uv_check() -> None:
     """The extension manifest invokes the tool via `uv run`, so a missing
     uv is a real failure mode the self-test must name."""
-    from src import control
+    from src.core import control
 
     report: list[str] = []
     control._check_uv(report)
@@ -199,7 +199,7 @@ def test_check_telegram_redacts_token_on_connect_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
-    from src import control
+    from src.core import control
 
     token = "123456:SUPER_SECRET_TOKEN_VALUE"
 
@@ -229,7 +229,7 @@ def test_logs_negative_lines_clamps_to_one(
     log_file = tmp_path / "bridge.log"
     log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
     monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
-    monkeypatch.setattr("src.control.LOG_FILE", log_file)
+    monkeypatch.setattr("src.core.control.LOG_FILE", log_file)
     result = handle({"action": "logs", "lines": -5})
     assert result["ok"] is True
     assert result["output"].splitlines() == ["line 99"]
@@ -241,14 +241,14 @@ def test_logs_non_numeric_lines_uses_default(
     log_file = tmp_path / "bridge.log"
     log_file.write_text("\n".join(f"line {i}" for i in range(100)) + "\n")
     monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
-    monkeypatch.setattr("src.control.LOG_FILE", log_file)
+    monkeypatch.setattr("src.core.control.LOG_FILE", log_file)
     result = handle({"action": "logs", "lines": "bad"})
     assert result["ok"] is True
     assert len(result["output"].splitlines()) == 50
 
 
 def test_parse_lines_clamps_upper_bound_and_rejects_bool() -> None:
-    from src.control import MAX_LOG_LINES, _parse_lines
+    from src.core.control import MAX_LOG_LINES, _parse_lines
 
     assert _parse_lines(10**9) == MAX_LOG_LINES
     assert _parse_lines(True) == 50
@@ -261,7 +261,7 @@ def test_logs_honors_log_file_env_override(
 ) -> None:
     custom = tmp_path / "custom.log"
     custom.write_text("from env override\n")
-    monkeypatch.setattr("src.control.LOG_FILE", tmp_path / "missing.log")
+    monkeypatch.setattr("src.core.control.LOG_FILE", tmp_path / "missing.log")
     monkeypatch.setenv("AGY_BRIDGE_LOG_FILE", str(custom))
     result = handle({"action": "logs", "lines": 5})
     assert result["ok"] is True
@@ -271,7 +271,7 @@ def test_logs_honors_log_file_env_override(
 def test_check_agy_honors_agy_bin_and_bounds_subprocess(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src import control
+    from src.core import control
 
     seen: list[tuple[list[str], dict]] = []
 
@@ -292,7 +292,7 @@ def test_check_agy_honors_agy_bin_and_bounds_subprocess(
 
 
 def test_check_agy_reports_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src import control
+    from src.core import control
 
     def slow(cmd: list[str], **kw: object) -> subprocess.CompletedProcess:
         raise subprocess.TimeoutExpired(cmd, 10)
@@ -309,7 +309,7 @@ def test_setup_output_never_contains_token(
 ) -> None:
     import httpx
     import json
-    import src.control as control_mod
+    import src.core.control as control_mod
 
     token = "987654:SETUP_SECRET_TOKEN"
     tmp_cfg = tmp_path / "config.json"

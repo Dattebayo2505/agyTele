@@ -1,4 +1,4 @@
-"""Tests for src.daemon logging setup.
+"""Tests for src.core.daemon logging setup.
 
 Separate from test_daemon.py because that module sets a file-level
 pytest.mark.asyncio; these cases are synchronous.
@@ -12,7 +12,7 @@ def test_logging_adds_rotating_handler_when_env_set(tmp_path, monkeypatch) -> No
     import logging
     from logging.handlers import RotatingFileHandler
 
-    from src.daemon import _configure_logging
+    from src.core.daemon import _configure_logging
 
     log_path = tmp_path / "bridge.log"
     monkeypatch.setenv("AGY_BRIDGE_LOG_FILE", str(log_path))
@@ -37,7 +37,7 @@ def test_logging_leaves_stdout_alone_when_env_unset(monkeypatch) -> None:
     import logging
     from logging.handlers import RotatingFileHandler
 
-    from src.daemon import _configure_logging
+    from src.core.daemon import _configure_logging
 
     monkeypatch.delenv("AGY_BRIDGE_LOG_FILE", raising=False)
     root = logging.getLogger()

@@ -2,42 +2,38 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
-import json
 import logging
 import os
 import re
-import shutil
-import sqlite3
-import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import acp_permissions, agy_usage
-from src import platform_compat as compat
-from src.agy_options import (
+from src.acp import permissions as acp_permissions
+import src.agents.registry as registry
+from src.core.options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
     is_valid_conversation_id,
     is_valid_duration,
+    dir_hash as _dir_hash,
     normalize_mode,
 )
-from src.media import clean_inbox, list_inbox
-from src.models import DEFAULT_MODEL, FALLBACK_MODELS, get_available_models, get_available_models_async
-from src.state import is_valid_model
-from src.strings import t
-from src.telegram import InlineKeyboard
+from src.core.media import clean_inbox, list_inbox
+from src.core.state import is_valid_model
+from src.core.strings import t
+from src.core.telegram import InlineKeyboard
 
 if TYPE_CHECKING:
-    from src.config import Config
-    from src.daemon import _TelegramLike
-    from src.state import ChatState
-    from src.telegram import CallbackQuery, InboundMessage
+    from src.agents.base import Agent, QuotaWindow
+    from src.core.config import Config
+    from src.core.daemon import _TelegramLike
+    from src.core.state import ChatState
+    from src.core.telegram import CallbackQuery, InboundMessage
 
-__all__ = ["DEFAULT_MODEL", "EFFORT_CHOICES", "MODE_CHOICES", "BridgeReply",
+__all__ = ["EFFORT_CHOICES", "MODE_CHOICES", "BridgeReply",
            "handle_text_command", "handle_callback", "render_status"]
 
 EFFORT_CHOICES: tuple[str, ...] = EFFORT_LEVELS
@@ -49,11 +45,9 @@ MODE_CHOICES: tuple[tuple[str, str], ...] = (
 )
 _DEFAULT_TOKEN = "_DEFAULT"
 _MAX_TIMEOUT_LEN = 16
-_COMPACT_TIMEOUT_S = 120.0
 _CALLBACK_MAX_BYTES = 64
 _DIR_HASH_RE = re.compile(r"^[0-9a-f]{8}$")
 _MAX_PROJECT_OFFSET = 10_000
-_DB_PATH = "~/.gemini/antigravity-cli/conversation_summaries.db"
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -81,7 +75,7 @@ def _effective_model(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
         return cs.model, "chat"
     if cfg.agy.model:
         return cfg.agy.model, "config"
-    return DEFAULT_MODEL, "default"
+    return registry.agent_for(cs, cfg).default_model, "default"
 
 
 def _effective_mode(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
@@ -170,9 +164,7 @@ def _conversation_callback_data(cid: str) -> str:
     return f"Ph:{h}"
 
 
-def _model_keyboard(current_per_chat: str, models: list[tuple[str, str]] | None = None) -> InlineKeyboard:
-    if models is None:
-        models = get_available_models()
+def _model_keyboard(current_per_chat: str, models: list[tuple[str, str]]) -> InlineKeyboard:
     rows: InlineKeyboard = []
     for model_id, display_name in models:
         marker = "● " if model_id == current_per_chat else "○ "
@@ -224,42 +216,6 @@ def _render_effort_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
     )
 
 
-_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:")
-_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![\\/])")
-_DRIVE_HOST_RE = re.compile(r"^[A-Za-z]:$")
-
-
-def _normalize_workspace_uri(uri: str) -> str:
-    """Local filesystem path for a workspace URI or path; "" when unusable."""
-    if not uri or not isinstance(uri, str):
-        return ""
-    if uri[:5].lower() == "file:":
-        parsed = urllib.parse.urlsplit(uri)
-        host = parsed.netloc
-        path = urllib.parse.unquote(parsed.path)
-        if _DRIVE_HOST_RE.match(host):
-            # Malformed "file://E:/foo" puts the drive in the authority.
-            path = host + path
-        elif host and host.lower() != "localhost":
-            # UNC share: file://server/share/path → //server/share/path.
-            return os.path.normpath(f"//{host}{path}")
-    else:
-        path = urllib.parse.unquote(uri)
-    if _DRIVE_PREFIX_RE.match(path):
-        path = path[1:]
-    # "C:foo" is relative to the drive's current directory: never a stable workspace.
-    if _DRIVE_RELATIVE_RE.match(path):
-        return ""
-    if not path:
-        return ""
-    return os.path.normpath(path)
-
-
-def _dir_hash(path: str) -> str:
-    clean_path = _normalize_workspace_uri(path).replace("\\", "/").lower()
-    return hashlib.md5(clean_path.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
-
-
 def _is_existing_dir(path: str) -> bool:
     try:
         return bool(path) and Path(path).is_dir()
@@ -267,188 +223,9 @@ def _is_existing_dir(path: str) -> bool:
         return False
 
 
-def _extract_workspace_paths(workspace_uris_raw: object) -> list[str]:
-    if not workspace_uris_raw or not isinstance(workspace_uris_raw, str):
-        return []
-    paths: list[str] = []
-    try:
-        parsed = json.loads(workspace_uris_raw)
-        if isinstance(parsed, list):
-            for item in parsed:
-                norm = _normalize_workspace_uri(str(item))
-                if norm:
-                    paths.append(norm)
-        elif isinstance(parsed, str):
-            norm = _normalize_workspace_uri(parsed)
-            if norm:
-                paths.append(norm)
-    except Exception:
-        for part in workspace_uris_raw.split(","):
-            part = part.strip()
-            norm = _normalize_workspace_uri(part)
-            if norm:
-                paths.append(norm)
-    return paths
-
-
-def _default_db_path() -> str:
-    return os.path.expanduser(_DB_PATH)
-
-
-def _open_db_readonly(db_path: str) -> contextlib.closing[sqlite3.Connection]:
-    """Read-only connection that is always closed (sqlite3's context manager only commits)."""
-    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
-    return contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0))
-
-
-def _top_level_where(conn: sqlite3.Connection) -> str:
-    """WHERE clause hiding subagent child runs and killed sessions (agy >= 1.5 schema).
-
-    Older/minimal schemas lack these columns, so each filter is applied only
-    when its column exists.
-    """
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
-    clauses = []
-    if "parent_conversation_id" in cols:
-        clauses.append("COALESCE(parent_conversation_id, '') = ''")
-    if "nesting_depth" in cols:
-        clauses.append("COALESCE(nesting_depth, 0) = 0")
-    if "killed" in cols:
-        clauses.append("COALESCE(killed, 0) = 0")
-    return (" WHERE " + " AND ".join(clauses)) if clauses else ""
-
-
-def _query_summaries(db_path: str) -> list[tuple[object, object, object, object, str]]:
-    with _open_db_readonly(db_path) as conn:
-        where = _top_level_where(conn)
-        cursor = conn.execute(
-            "SELECT conversation_id, preview, title, workspace_uris, last_modified_time "
-            f"FROM conversation_summaries{where} ORDER BY last_modified_time DESC"
-        )
-        # agy stores datetimes as text, but a numeric/NULL value must not abort iteration.
-        return [(cid, preview, title, wsuris, str(mod or "")) for cid, preview, title, wsuris, mod in cursor]
-
-
-def _get_recent_projects_from_db(db_path: str | None = None) -> list[dict]:
-    if db_path is None:
-        db_path = _default_db_path()
-    if not os.path.exists(db_path):
-        return []
-
-    projects_by_key: dict[str, dict] = {}
-    try:
-        for _cid, _preview, _title, wsuris, mod_time in _query_summaries(db_path):
-            for p in _extract_workspace_paths(wsuris):
-                key = p.replace("\\", "/").lower()
-                folder_name = os.path.basename(os.path.normpath(p)) or p
-                if key not in projects_by_key:
-                    projects_by_key[key] = {
-                        "dir_path": p,
-                        "folder_name": folder_name,
-                        "dir_hash": _dir_hash(p),
-                        "last_modified_time": mod_time,
-                    }
-                elif mod_time > projects_by_key[key]["last_modified_time"]:
-                    projects_by_key[key]["last_modified_time"] = mod_time
-    except (sqlite3.Error, OSError, ValueError):
-        pass
-
-    return sorted(
-        projects_by_key.values(),
-        key=lambda x: x["last_modified_time"],
-        reverse=True,
-    )
-
-
-def _get_project_conversations_from_db(
-    target_dir: str,
-    db_path: str | None = None,
-    limit: int = 5,
-) -> list[dict]:
-    if db_path is None:
-        db_path = _default_db_path()
-    if not os.path.exists(db_path):
-        return []
-
-    target_hash = _dir_hash(target_dir)
-    conversations: list[dict] = []
-    try:
-        for cid, preview, title, wsuris, mod_time in _query_summaries(db_path):
-            # IDs are interpolated into agy argv later, so never offer unsafe ones.
-            if not is_valid_conversation_id(cid):
-                continue
-            paths = _extract_workspace_paths(wsuris)
-            if not any(_dir_hash(p) == target_hash for p in paths):
-                continue
-            title = title if isinstance(title, str) else ""
-            preview = preview if isinstance(preview, str) else ""
-
-            date_str = ""
-            if len(mod_time) >= 16:
-                date_str = f"{mod_time[8:10]}.{mod_time[5:7]} {mod_time[11:16]}"
-
-            if title and preview and title != preview:
-                name_core = f"{title}: {preview}"
-            elif title:
-                name_core = title
-            elif preview:
-                name_core = preview
-            else:
-                name_core = cid
-
-            snippet = f"[{date_str}] {name_core}" if date_str else name_core
-            conversations.append({
-                "conversation_id": cid,
-                "title": title,
-                "preview": preview,
-                "snippet": snippet,
-                "last_modified_time": mod_time,
-                "workspace_uris": wsuris,
-            })
-            if len(conversations) >= limit:
-                break
-    except (sqlite3.Error, OSError, ValueError):
-        pass
-
-    return conversations
-
-
-def _get_conversation_workspace(cid: str, db_path: str | None = None) -> tuple[bool, list[str]]:
-    """(found, workspace paths) for a conversation ID in agy's summaries DB."""
-    if db_path is None:
-        db_path = _default_db_path()
-    if not os.path.exists(db_path):
-        return False, []
-    try:
-        with _open_db_readonly(db_path) as conn:
-            row = conn.execute(
-                "SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?", (cid,)
-            ).fetchone()
-    except (sqlite3.Error, OSError, ValueError):
-        return False, []
-    if row is None:
-        return False, []
-    return True, _extract_workspace_paths(row[0])
-
-
-def _find_conversation_by_hash(target_hash: str, db_path: str | None = None) -> str | None:
-    if db_path is None:
-        db_path = _default_db_path()
-    if not os.path.exists(db_path):
-        return None
-    try:
-        with _open_db_readonly(db_path) as conn:
-            for (cid,) in conn.execute("SELECT conversation_id FROM conversation_summaries"):
-                if is_valid_conversation_id(cid) and _short_hash(cid) == target_hash:
-                    return cid
-    except (sqlite3.Error, OSError, ValueError):
-        pass
-    return None
-
-
-def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
+def _render_projects_picker(cs: "ChatState", offset: int = 0, *, agent: "Agent") -> BridgeReply:
     rows: InlineKeyboard = []
-    all_projects = _get_recent_projects_from_db()
+    all_projects = agent.list_projects()
     offset = max(0, offset)
 
     projects = all_projects[offset : offset + 10]
@@ -477,9 +254,9 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0) -> BridgeReply:
     return BridgeReply(text=t("projects_title"), keyboard=rows)
 
 
-def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
+def _render_project_chats_picker(cs: "ChatState", dir_hash: str, *, agent: "Agent") -> BridgeReply:
     rows: InlineKeyboard = []
-    all_projects = _get_recent_projects_from_db()
+    all_projects = agent.list_projects()
     target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
     if target_proj:
         target_dir = target_proj["dir_path"]
@@ -494,7 +271,7 @@ def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
     # Topmost button: ➕ New chat
     rows.append([{"text": t("btn_new_chat"), "callback_data": f"newchat:{dir_hash}"}])
 
-    chats = _get_project_conversations_from_db(target_dir, limit=5) if target_dir else []
+    chats = agent.list_sessions(target_dir, limit=5) if target_dir else []
     for c in chats:
         marker = "● " if c["conversation_id"] == cs.conversation_id else "○ "
         text = marker + c["snippet"]
@@ -512,7 +289,7 @@ def _render_project_chats_picker(cs: "ChatState", dir_hash: str) -> BridgeReply:
     return BridgeReply(text=title_text, keyboard=rows)
 
 
-def _render_model_picker(cs: "ChatState", cfg: "Config", models: list[tuple[str, str]] | None = None) -> BridgeReply:
+def _render_model_picker(cs: "ChatState", cfg: "Config", models: list[tuple[str, str]]) -> BridgeReply:
     cur, src = _effective_model(cs, cfg)
     return BridgeReply(
         text=t("model_picker", current=cur, src=src),
@@ -550,14 +327,14 @@ def _format_countdown(reset_time: str, now: datetime | None = None) -> str:
     return f"{minutes}m"
 
 
-def _render_usage(buckets: list["agy_usage.UsageBucket"] | None, now: datetime | None = None) -> str:
-    if buckets is None:
+def _render_usage(windows: list["QuotaWindow"] | None, now: datetime | None = None) -> str:
+    if windows is None:
         return t("usage_unavailable")
-    if not buckets:
+    if not windows:
         return t("usage_empty")
     lines = [t("usage_title")]
     last_group: str | None = None
-    for b in buckets:
+    for b in windows:
         if b.group != last_group:
             last_group = b.group
             if b.group:
@@ -566,45 +343,15 @@ def _render_usage(buckets: list["agy_usage.UsageBucket"] | None, now: datetime |
         percent = "?" if b.remaining_fraction is None else f"{round(b.remaining_fraction * 100)}%"
         countdown = _format_countdown(b.reset_time, now)
         reset = t("usage_reset_in", countdown=countdown) if countdown else ""
-        lines.append(t("usage_bucket", name=b.name or b.id or "?", percent=percent, reset=reset))
+        lines.append(t("usage_bucket", name=b.name, percent=percent, reset=reset))
     return "\n".join(lines)
 
 
-async def _run_compact(agy_path: str, conversation_id: str, cwd: str | None) -> tuple[str, int | None]:
-    """Run `agy conversations compact --yes <id>`; returns (outcome, exit code)."""
-    exe = shutil.which(agy_path) or agy_path
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            exe, "conversations", "compact", "--yes", conversation_id,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            **compat.no_window_kwargs(),
-        )
-    except (OSError, ValueError):
-        return "spawn_failed", None
-    try:
-        _out, err = await asyncio.wait_for(proc.communicate(), timeout=_COMPACT_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
-        return "timeout", None
-    if proc.returncode != 0:
-        # Only the size is logged: agy's stderr can echo conversation content.
-        stderr_text = (err or b"").decode("utf-8", errors="replace")
-        LOG.warning("agy conversations compact exited %s (%d bytes stderr)", proc.returncode, len(stderr_text))
-        return "failed", proc.returncode
-    return "ok", 0
-
-
-async def _handle_compact(cs: "ChatState", agy_path: str) -> BridgeReply:
+async def _handle_compact(cs: "ChatState", agent: "Agent") -> BridgeReply:
     if not is_valid_conversation_id(cs.conversation_id):
         return BridgeReply(t("compact_no_conversation"))
     cwd = cs.chat_dir if _is_existing_dir(cs.chat_dir) else None
-    outcome, code = await _run_compact(agy_path, cs.conversation_id, cwd)
+    outcome, code = await agent.compact(cs.conversation_id, cwd)
     if outcome == "ok":
         return BridgeReply(t("compact_done"))
     if outcome == "timeout":
@@ -635,7 +382,7 @@ async def _handle_files(cs: "ChatState", cfg: "Config", args: str) -> BridgeRepl
 
 
 def _queue_status() -> BridgeReply:
-    import src.daemon as _daemon  # lazy: daemon imports this module
+    import src.core.daemon as _daemon  # lazy: daemon imports this module
 
     q = getattr(_daemon, "_QUEUE", None)
     if q is None:
@@ -645,9 +392,9 @@ def _queue_status() -> BridgeReply:
 
 
 def _stop(chat_id: int) -> bool:
-    import src.turn  # lazy: turn imports heavy runner modules
+    import src.core.turn  # lazy: turn imports heavy runner modules
 
-    return src.turn.stop_chat(chat_id)
+    return src.core.turn.stop_chat(chat_id)
 
 
 async def handle_text_command(
@@ -655,7 +402,6 @@ async def handle_text_command(
     cs: "ChatState",
     cfg: "Config",
     bot_username: str = "",
-    agy_path: str = "agy",
 ) -> BridgeReply | None:
     """Return a reply for a slash command, else None (forward to agy)."""
     stripped = msg.text.strip()
@@ -682,6 +428,8 @@ async def handle_text_command(
     # 2. In group chats, require explicit @bot_username to prevent multi-bot collision
     if is_group and not target_bot:
         return None
+
+    agent = registry.agent_for(cs, cfg)
 
     if cmd == "/start":
         return BridgeReply(t("welcome"))
@@ -715,7 +463,7 @@ async def handle_text_command(
                 cs.model = args
                 return BridgeReply(t("model_changed", value=args))
             return BridgeReply(t("model_unsupported", value=args))
-        models = await get_available_models_async(agy_path)
+        models = await agent.list_models()
         return _render_model_picker(cs, cfg, models=models)
     if cmd == "/mode":
         if args:
@@ -745,10 +493,9 @@ async def handle_text_command(
             return BridgeReply(t("thinking_already_hidden"))
         return BridgeReply(t("thinking_unsupported"))
     if cmd == "/compact":
-        return await _handle_compact(cs, agy_path)
+        return await _handle_compact(cs, agent)
     if cmd == "/usage":
-        buckets = await agy_usage.fetch_usage(agy_path)
-        return BridgeReply(_render_usage(buckets))
+        return BridgeReply(_render_usage(await agent.usage_report()))
     if cmd == "/image":
         mode = args.lower()
         if mode in ("on", "true", "1"):
@@ -771,20 +518,20 @@ def _parse_offset(raw: str) -> int:
     return min(int(raw), _MAX_PROJECT_OFFSET)
 
 
-async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", agy_path: str) -> str | None:
+async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", agent: "Agent") -> str | None:
     known = _MODEL_HASHES.get(target_hash)
     if known:
         return known
     # After a restart the map is empty: re-derive from agy's list and known defaults.
-    candidates = [m[0] for m in await get_available_models_async(agy_path)]
-    candidates += [m[0] for m in FALLBACK_MODELS] + [cs.model, cfg.agy.model]
+    candidates = [m[0] for m in await agent.list_models()]
+    candidates += [m[0] for m in agent.fallback_models] + [cs.model, cfg.agy.model]
     return next((m for m in candidates if m and _model_hash(m) == target_hash), None)
 
 
-async def _select_conversation(cs: "ChatState", cfg: "Config", cid: str) -> BridgeReply:
+async def _select_conversation(cs: "ChatState", cfg: "Config", cid: str, agent: "Agent") -> BridgeReply:
     if not is_valid_conversation_id(cid):
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
-    found, paths = await asyncio.to_thread(_get_conversation_workspace, cid)
+    found, paths = await asyncio.to_thread(agent.session_workspace, cid)
     if not found:
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
     if paths:
@@ -800,17 +547,17 @@ async def handle_callback(
     cq: "CallbackQuery",
     cs: "ChatState",
     cfg: "Config",
-    agy_path: str = "agy",
 ) -> BridgeReply:
     """Handle inline-keyboard button taps. Always returns a reply to render."""
     data = cq.data
+    agent = registry.agent_for(cs, cfg)
 
     if data == "nav:status":
         return BridgeReply(render_status(cs, cfg))
     if data == "nav:settings":
         return _render_settings(cs, cfg)
     if data == "nav:model":
-        models = await get_available_models_async(agy_path)
+        models = await agent.list_models()
         return _render_model_picker(cs, cfg, models=models)
     if data == "nav:mode":
         return _render_mode_picker(cs, cfg)
@@ -818,15 +565,15 @@ async def handle_callback(
         return _render_effort_picker(cs, cfg)
     if data == "nav:projects" or data.startswith("nav:projects:"):
         offset = _parse_offset(data[len("nav:projects:"):]) if data.startswith("nav:projects:") else 0
-        return await asyncio.to_thread(_render_projects_picker, cs, offset)
+        return await asyncio.to_thread(_render_projects_picker, cs, offset, agent=agent)
     if data.startswith("proj:"):
         dir_hash = data[5:]
         if not _DIR_HASH_RE.match(dir_hash):
             return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
-        return await asyncio.to_thread(_render_project_chats_picker, cs, dir_hash)
+        return await asyncio.to_thread(_render_project_chats_picker, cs, dir_hash, agent=agent)
     if data.startswith("newchat:"):
         dir_hash = data[8:]
-        all_projects = await asyncio.to_thread(_get_recent_projects_from_db)
+        all_projects = await asyncio.to_thread(agent.list_projects)
         target_proj = next((p for p in all_projects if p["dir_hash"] == dir_hash), None)
         if target_proj:
             if not _is_existing_dir(target_proj["dir_path"]):
@@ -857,10 +604,10 @@ async def handle_callback(
 
     if data.startswith("Ph:"):
         target_hash = data[3:]
-        cid = _CONV_HASHES.get(target_hash) or await asyncio.to_thread(_find_conversation_by_hash, target_hash)
-        return await _select_conversation(cs, cfg, cid or "")
+        cid = _CONV_HASHES.get(target_hash) or await asyncio.to_thread(agent.find_session_by_hash, target_hash)
+        return await _select_conversation(cs, cfg, cid or "", agent)
     if data.startswith("P:"):
-        return await _select_conversation(cs, cfg, data[2:])
+        return await _select_conversation(cs, cfg, data[2:], agent)
 
     if data.startswith("m:") or data.startswith("mh:"):
         if data.startswith("m:"):
@@ -874,7 +621,7 @@ async def handle_callback(
             else:
                 toast = t("toast_unknown_choice")
         else:
-            matched_model = await _resolve_model_hash(data[3:], cs, cfg, agy_path)
+            matched_model = await _resolve_model_hash(data[3:], cs, cfg, agent)
             if matched_model and is_valid_model(matched_model):
                 cs.model = matched_model
                 toast = t("toast_model", value=matched_model)
