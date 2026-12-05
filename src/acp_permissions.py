@@ -7,6 +7,10 @@ Taps arrive as ``perm:<token>:<index>`` callbacks, which the daemon has
 already checked against ``telegram.allowed_user_ids``; the token must also
 belong to the chat the tap came from. Unanswered requests are auto-denied
 after ``agy.permission_timeout``.
+
+Edits don't notify, so on the status-message path a separate notifying copy
+of the request (same buttons, replying to the status message) is sent too;
+it is edited to the outcome when the request resolves.
 """
 from __future__ import annotations
 
@@ -125,10 +129,18 @@ async def ask(
     text = t("permission_request", action=action)
     rows = build_keyboard(token, options)
     own_msg: int | None = None
+    notify_msg: int | None = None
     note = ""
     try:
         if updater is not None:
             await updater.set_overlay(token, text, rows)
+            try:
+                notify_msg = await tg.send_message(
+                    chat_id, text, keyboard=rows, message_thread_id=message_thread_id,
+                    reply_to_message_id=updater.message_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - the overlay alone still works
+                LOG.warning("cannot send permission notification: %s", type(exc).__name__)
         else:
             try:
                 own_msg = await tg.send_message(chat_id, text, keyboard=rows,
@@ -157,7 +169,12 @@ async def ask(
         if updater is not None:
             with contextlib.suppress(Exception):
                 await updater.clear_overlay(token, note)
-        elif own_msg:
+        if notify_msg:
+            try:
+                await tg.edit_message_text(chat_id, notify_msg, note or t("permission_cancelled", action=action))
+            except Exception as exc:  # noqa: BLE001 - cleanup must not mask the outcome
+                LOG.warning("cannot update permission notification: %s", type(exc).__name__)
+        if updater is None and own_msg:
             with contextlib.suppress(Exception):
                 await tg.edit_message_text(chat_id, own_msg, note or t("permission_cancelled", action=action))
 

@@ -97,7 +97,7 @@ With conda, point the service at the env's interpreter (`$CONDA_PREFIX/bin/pytho
 The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/agy-telegram-bridge` (`.ps1` / `.cmd` on Windows). The wrapper prefers `.venv`'s Python and only falls back to `uv run`, so uv is not required at runtime if `.venv` exists.
 
 ### Modes, effort and timeouts
-* `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message; unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
+* `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message and also sends them in a separate message that notifies you (tap either one; the separate message then shows the outcome); unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
 * `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
@@ -250,7 +250,7 @@ pip install -e .
 Плагин agy (`plugin.json`) добавляет навык `telegram-bridge`, который запускает `bin/agy-telegram-bridge` (`.ps1` / `.cmd` в Windows). Обертка использует Python из `.venv` и лишь при его отсутствии — `uv run`, так что при наличии `.venv` uv во время работы не нужен.
 
 ### Режимы, effort и таймауты
-* `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` и `ask` никогда не одобряют действия автоматически. С бэкендом ACP режим `ask` (и всё, что `auto` не решает сам) показывает кнопки **Разрешить один раз / Разрешать всегда / Отклонить** на статусном сообщении; без ответа запрос отклоняется через `agy.permission_timeout` (по умолчанию `5m`). В режиме print `ask` просто убирает `--dangerously-skip-permissions`.
+* `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` и `ask` никогда не одобряют действия автоматически. С бэкендом ACP режим `ask` (и всё, что `auto` не решает сам) показывает кнопки **Разрешить один раз / Разрешать всегда / Отклонить** на статусном сообщении и дублирует их отдельным сообщением с уведомлением (можно нажать любую; затем в отдельном сообщении появляется итог); без ответа запрос отклоняется через `agy.permission_timeout` (по умолчанию `5m`). В режиме print `ask` просто убирает `--dangerously-skip-permissions`.
 * `/effort low|medium|high|xhigh|max` (поддержка зависит от модели; модель по умолчанию — `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
