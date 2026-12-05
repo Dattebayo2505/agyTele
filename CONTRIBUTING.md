@@ -33,27 +33,31 @@ Patches and pull requests are welcome.
 
    The suite runs in seconds and is the gate for CI. If you touch the plugin files, also run `agy plugin validate . --strict --json`; it must exit 0.
 
-2. Keep new code under the existing module split. Each file in `src/` has one job:
+2. Keep new code under the existing module split (see "Code layout" in `docs/design.md`). `src/core/` is the agent-neutral bridge, `src/acp/` the protocol client, and `src/agents/` the coding agents. Core must not import `src.agents.agy` directly; it goes through `src.agents.registry`, and `tests/test_layout.py` enforces this. Each file has one job:
 
    | File | Responsibility |
    |---|---|
-   | `config.py` | Parse and validate `config.json`. |
-   | `state.py` | Atomic JSON state. |
-   | `agy_options.py` | Allowed values for modes, efforts, durations and conversation IDs. |
-   | `telegram.py` | Telegram update parsing, authorization, Markdown→HTML, UTF-16 chunking, async HTTP client. |
-   | `agy_runner.py` | Spawn `agy -p --output-format stream-json` and parse its events. |
-   | `turn.py` | One user turn: retries, status updates, usage footer. |
-   | `agy_usage.py` | TTL-cached `agy usage --json` reader. |
-   | `models.py` | Model discovery from `agy models`. |
-   | `skills_gate.py` | Suppress agent-skill expansion unless asked for. |
-   | `commands.py` / `strings.py` | Slash commands, inline keyboards, and en/ru strings. |
-   | `queue.py` | FIFO turn queue and rate limiting. |
-   | `media.py` | Telegram file download, inbox, and output-file detection. |
-   | `okf_*.py` | Per-chat OKF memory bundles. |
-   | `health.py` / `webhook.py` | Health/metrics server and webhook receiver. |
-   | `daemon.py` | Orchestrate the long-poll / webhook loop. |
-   | `control.py` | Plugin-tool entry point (start/stop/status/logs/setup). |
-   | `platform_compat/` | Every OS-specific call (POSIX and Windows backends). |
+   | `core/config.py` | Parse and validate `config.json`. |
+   | `core/state.py` | Atomic JSON state. |
+   | `core/options.py` | Allowed values for modes, efforts, durations and conversation IDs. |
+   | `core/telegram.py` | Telegram update parsing, authorization, Markdown→HTML, UTF-16 chunking, async HTTP client. |
+   | `core/turn.py` | One user turn: retries, status updates, usage footer. |
+   | `core/skills_gate.py` | Suppress agent-skill expansion unless asked for. |
+   | `core/commands.py` / `core/strings.py` | Slash commands, inline keyboards, and en/ru strings. |
+   | `core/queue.py` | FIFO turn queue and rate limiting. |
+   | `core/media.py` | Telegram file download, inbox, and output-file detection. |
+   | `core/okf_*.py` | Per-chat OKF memory bundles. |
+   | `core/health.py` / `core/webhook.py` | Health/metrics server and webhook receiver. |
+   | `core/daemon.py` | Orchestrate the long-poll / webhook loop. |
+   | `core/control.py` | Plugin-tool entry point (start/stop/status/logs/setup). |
+   | `core/platform_compat/` | Every OS-specific call (POSIX and Windows backends). |
+   | `acp/` | ACP JSON-RPC client, permission buttons, subprocess helpers. |
+   | `agents/base.py` / `agents/registry.py` | The `Agent` protocol and the installed-agent registry. |
+   | `agents/agy/agent.py` | `AgyAgent`: picks the ACP or print backend and serves pickers, `/usage`, `/compact`. |
+   | `agents/agy/print_runner.py` | Spawn `agy -p --output-format stream-json` and parse its events. |
+   | `agents/agy/acp.py` | One agy turn over ACP. |
+   | `agents/agy/{errors,sessions,usage,models,options}.py` | Failure classification, conversation DB, `agy usage`, `agy models`, argv flags. |
+
 
    If a change naturally crosses a module, that's fine — but please keep each module focused rather than growing a catch-all file.
 
