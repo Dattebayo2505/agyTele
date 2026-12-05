@@ -38,7 +38,8 @@ _SKILL_ID = re.compile(
     r"|finishing-a-development-branch|receiving-code-review|requesting-code-review"
     r"|subagent-driven-development|systematic-debugging|test-driven-development"
     r"|using-git-worktrees|using-superpowers|verification-before-completion"
-    r"|writing-plans|writing-skills)\b"
+    r"|writing-plans|writing-skills|diagnosing-bugs|codebase-design|domain-modeling"
+    r"|code-review|security-review|find-skills|skill-creator|tdd)\b"
 )
 
 
@@ -50,7 +51,8 @@ def wants_skills(user_text: str) -> bool:
         return True
     # A bare "brainstorming" is prose; "/brainstorming" or the hyphenated id is intent.
     for m in _SKILL_ID.finditer(user_text):
-        token = m.group(0).lstrip(" \t([")
+        # Strip all whitespace (incl. \r\n), so "text\n/skill" still counts as slashed.
+        token = m.group(0).lstrip().lstrip("([")
         if token.startswith("/") or "-" in m.group(1):
             return True
     return False
