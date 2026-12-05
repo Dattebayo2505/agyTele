@@ -1,4 +1,4 @@
-"""Unit tests for src.commands — bridge command handlers."""
+"""Unit tests for src.core.commands — bridge command handlers."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from src.commands import (
+from src.core.commands import (
     _dir_hash,
     _get_project_conversations_from_db,
     _get_recent_projects_from_db,
@@ -16,9 +16,9 @@ from src.commands import (
     handle_callback,
     handle_text_command,
 )
-from src.config import AgyConfig, Config, TelegramConfig
-from src.state import ChatState
-from src.telegram import CallbackQuery
+from src.core.config import AgyConfig, Config, TelegramConfig
+from src.core.state import ChatState
+from src.core.telegram import CallbackQuery
 
 
 def _cfg(model: str = "", mode: str = "code") -> Config:
@@ -163,8 +163,8 @@ async def test_private_chat_command_scoping() -> None:
 @pytest.fixture
 def dirs_exist(monkeypatch):
     """Fixture DB paths are Windows-style (E:/Projects/...); pretend they exist on any OS."""
-    import src.commands
-    monkeypatch.setattr(src.commands, "_is_existing_dir", lambda p: bool(p))
+    import src.core.commands
+    monkeypatch.setattr(src.core.commands, "_is_existing_dir", lambda p: bool(p))
 
 
 def _init_test_db(db_path: str) -> None:
@@ -453,14 +453,14 @@ async def test_files_command_uses_chat_dir(tmp_path) -> None:
 
 
 async def test_model_keyboard_and_callback_long_identifier(monkeypatch) -> None:
-    import src.commands
+    import src.core.commands
 
     long_model_id = "gemini-ultra-extended-preview-specialized-reasoning-benchmark-edition-v2-test"
     assert len(f"m:{long_model_id}") > 64
 
-    monkeypatch.setattr(src.commands, "get_available_models", lambda: [(long_model_id, "Long Model")])
+    monkeypatch.setattr(src.core.commands, "get_available_models", lambda: [(long_model_id, "Long Model")])
 
-    keyboard = src.commands._model_keyboard("")
+    keyboard = src.core.commands._model_keyboard("")
     btn = keyboard[0][0]
     cb_data = btn["callback_data"]
 
@@ -626,7 +626,7 @@ async def test_select_conversation_invalid_rejected(tmp_path, monkeypatch, dirs_
 
 
 async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, dirs_exist) -> None:
-    import src.commands
+    import src.core.commands
 
     long_cid = "c" * 90
     db_file = tmp_path / "conversation_summaries.db"
@@ -641,7 +641,7 @@ async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, di
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
     hashed = next(cb for cb in cbs if cb.startswith("Ph:"))
     # Survives a restart: the in-memory map is gone, the DB lookup re-derives it.
-    src.commands._CONV_HASHES.clear()
+    src.core.commands._CONV_HASHES.clear()
     cs = _state()
     await handle_callback(_cq(hashed), cs, _cfg())
     assert cs.conversation_id == long_cid and cs.has_session is True
@@ -672,7 +672,7 @@ async def test_mode_command_rejects_unknown() -> None:
 
 
 async def test_mode_callback_accept_edits_and_choices() -> None:
-    from src.commands import MODE_CHOICES
+    from src.core.commands import MODE_CHOICES
 
     assert [v for v, _ in MODE_CHOICES] == ["auto", "accept-edits", "plan", "ask"]
     cs = _state()
@@ -728,13 +728,13 @@ async def test_files_without_workdir() -> None:
 
 
 async def test_queue_command_uses_daemon_queue(monkeypatch) -> None:
-    import src.daemon
+    import src.core.daemon
 
     class _Q:
         def status(self) -> list[str]:
             return ["Active: yes", "Queue: empty"]
 
-    monkeypatch.setattr(src.daemon, "_QUEUE", _Q())
+    monkeypatch.setattr(src.core.daemon, "_QUEUE", _Q())
     reply = await handle_text_command(_FakeMsg("/queue"), _state(), _cfg())
     assert "Active: yes" in reply.text and "Queue: empty" in reply.text
 
@@ -747,10 +747,10 @@ async def test_reset_clears_conversation_id() -> None:
 
 
 async def test_stop_uses_stop_chat(monkeypatch) -> None:
-    import src.turn
+    import src.core.turn
 
     calls: list[int] = []
-    monkeypatch.setattr(src.turn, "stop_chat", lambda cid: calls.append(cid) or True)
+    monkeypatch.setattr(src.core.turn, "stop_chat", lambda cid: calls.append(cid) or True)
     reply = await handle_text_command(_FakeMsg("/stop", chat_id=7), _state(), _cfg())
     assert calls == [7] and "Stopping" in reply.text
 
@@ -758,7 +758,7 @@ async def test_stop_uses_stop_chat(monkeypatch) -> None:
     assert calls == [7, 8]
     assert reply.edit_message is False and reply.toast
 
-    monkeypatch.setattr(src.turn, "stop_chat", lambda cid: False)
+    monkeypatch.setattr(src.core.turn, "stop_chat", lambda cid: False)
     reply = await handle_callback(_cq("stop_turn"), _state(), _cfg())
     assert reply.edit_message is False
 
@@ -799,7 +799,7 @@ async def test_usage_command_unavailable(monkeypatch) -> None:
 
 def test_format_countdown() -> None:
     from datetime import datetime, timezone
-    from src.commands import _format_countdown
+    from src.core.commands import _format_countdown
 
     now = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
     assert _format_countdown("2026-12-08T12:55:30Z", now) == "3d 0h"
@@ -830,7 +830,7 @@ class _FakeProc:
 
 async def test_compact_runs_agy_with_valid_conversation(monkeypatch) -> None:
     import asyncio
-    import src.commands
+    import src.core.commands
 
     seen: dict = {}
 
@@ -839,7 +839,7 @@ async def test_compact_runs_agy_with_valid_conversation(monkeypatch) -> None:
         return _FakeProc(0)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(src.commands.shutil, "which", lambda p: None)
+    monkeypatch.setattr(src.core.commands.shutil, "which", lambda p: None)
     cs = _state()
     cs.conversation_id = "0b7e2c3a-1111-4c2d-9e8f-123456789abc"
     reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg(), agy_path="/opt/agy")
@@ -850,7 +850,7 @@ async def test_compact_runs_agy_with_valid_conversation(monkeypatch) -> None:
 
 async def test_compact_failure_and_timeout(monkeypatch) -> None:
     import asyncio
-    import src.commands
+    import src.core.commands
 
     cs = _state()
     cs.conversation_id = "cid-1"
@@ -869,7 +869,7 @@ async def test_compact_failure_and_timeout(monkeypatch) -> None:
         return procs[-1]
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", hang_exec)
-    monkeypatch.setattr(src.commands, "_COMPACT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(src.core.commands, "_COMPACT_TIMEOUT_S", 0.05)
     reply = await handle_text_command(_FakeMsg("/compact"), cs, _cfg())
     assert procs[-1].killed is True
     assert "timed out" in reply.text.lower()
@@ -891,7 +891,7 @@ async def test_compact_without_conversation_does_not_spawn(monkeypatch) -> None:
 
 async def test_effort_new_levels() -> None:
     from src.agy_options import EFFORT_LEVELS
-    from src.commands import EFFORT_CHOICES
+    from src.core.commands import EFFORT_CHOICES
 
     assert EFFORT_CHOICES == EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")
     cs = _state()
@@ -913,7 +913,7 @@ async def test_timeout_accepts_unlimited_and_hours_rejects_flags() -> None:
 
 
 async def test_model_picker_uses_agy_path(monkeypatch) -> None:
-    import src.commands
+    import src.core.commands
 
     seen: list[str] = []
 
@@ -921,7 +921,7 @@ async def test_model_picker_uses_agy_path(monkeypatch) -> None:
         seen.append(agy_path)
         return [("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)")]
 
-    monkeypatch.setattr(src.commands, "get_available_models_async", fake_models)
+    monkeypatch.setattr(src.core.commands, "get_available_models_async", fake_models)
     reply = await handle_callback(_cq("nav:model"), _state(), _cfg(), agy_path="/opt/agy")
     assert "Gemini 4 Hydrogen" in reply.keyboard[0][0]["text"]
     await handle_text_command(_FakeMsg("/model"), _state(), _cfg(), agy_path="/opt/agy2")
@@ -929,22 +929,22 @@ async def test_model_picker_uses_agy_path(monkeypatch) -> None:
 
 
 async def test_mh_callback_survives_restart(monkeypatch) -> None:
-    import src.commands
+    import src.core.commands
 
     long_id = "gemini-4-hydrogen-extended-preview-specialized-reasoning-benchmark-xhigh"
 
     async def fake_models(agy_path: str = "agy", force_refresh: bool = False):
         return [(long_id, "Long")]
 
-    monkeypatch.setattr(src.commands, "get_available_models_async", fake_models)
-    src.commands._MODEL_HASHES.clear()
+    monkeypatch.setattr(src.core.commands, "get_available_models_async", fake_models)
+    src.core.commands._MODEL_HASHES.clear()
     cs = _state()
-    await handle_callback(_cq(f"mh:{src.commands._model_hash(long_id)}"), cs, _cfg())
+    await handle_callback(_cq(f"mh:{src.core.commands._model_hash(long_id)}"), cs, _cfg())
     assert cs.model == long_id
 
 
 def test_default_model_is_gemini_4_hydrogen() -> None:
-    from src.commands import DEFAULT_MODEL
+    from src.core.commands import DEFAULT_MODEL
 
     assert DEFAULT_MODEL == "gemini-4-hydrogen"
 
@@ -952,7 +952,7 @@ def test_default_model_is_gemini_4_hydrogen() -> None:
 def test_display_path_home_collapsing(monkeypatch) -> None:
     import os
     from pathlib import Path
-    from src.commands import _display_path
+    from src.core.commands import _display_path
 
     home = Path.home()
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(home) if p == "~" else p)

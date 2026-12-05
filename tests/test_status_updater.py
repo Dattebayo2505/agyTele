@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.turn import StatusUpdater
+from src.core.turn import StatusUpdater
 
 @pytest.mark.asyncio
 async def test_status_updater_throttling():

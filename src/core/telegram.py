@@ -12,7 +12,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
-from src.config import TelegramConfig
+from src.core.config import TelegramConfig
 
 LOG = logging.getLogger("antigravity_telegram_bridge.telegram")
 

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from src.media import (
+from src.core.media import (
     ALLOWED_DOC_MIMES,
     INBOX_DIR_NAME,
     MAX_FILE_SIZE,
@@ -294,7 +294,7 @@ async def test_prompt_both_text_and_media(tmp_path: Path) -> None:
 )
 def test_save_to_inbox_blocks_path_traversal(tmp_path, hostile: str) -> None:
     """file_name comes straight from Telegram — it must not escape the inbox."""
-    from src.media import INBOX_DIR_NAME, save_to_inbox
+    from src.core.media import INBOX_DIR_NAME, save_to_inbox
 
     workdir = tmp_path / "chat"
     workdir.mkdir()
@@ -310,7 +310,7 @@ def test_save_to_inbox_blocks_path_traversal(tmp_path, hostile: str) -> None:
 
 
 def test_save_to_inbox_strips_directory_separators(tmp_path) -> None:
-    from src.media import INBOX_DIR_NAME, save_to_inbox
+    from src.core.media import INBOX_DIR_NAME, save_to_inbox
 
     dest = save_to_inbox(str(tmp_path), "a/b\\c.txt", b"x")
     assert dest.resolve().parent == (tmp_path / INBOX_DIR_NAME).resolve()
@@ -319,7 +319,7 @@ def test_save_to_inbox_strips_directory_separators(tmp_path) -> None:
 
 def test_save_to_inbox_rewrites_windows_reserved_names(tmp_path) -> None:
     """CON, NUL, COM1... are device names on Windows and cannot be files."""
-    from src.media import save_to_inbox
+    from src.core.media import save_to_inbox
 
     dest = save_to_inbox(str(tmp_path), "NUL.txt", b"x")
     assert dest.exists()
@@ -327,7 +327,7 @@ def test_save_to_inbox_rewrites_windows_reserved_names(tmp_path) -> None:
 
 
 def test_save_to_inbox_strips_illegal_windows_characters(tmp_path) -> None:
-    from src.media import save_to_inbox
+    from src.core.media import save_to_inbox
 
     dest = save_to_inbox(str(tmp_path), 'we:ir"d<na>me|?.txt', b"x")
     assert dest.exists()
@@ -336,7 +336,7 @@ def test_save_to_inbox_strips_illegal_windows_characters(tmp_path) -> None:
 
 
 def test_save_to_inbox_handles_empty_and_dot_names(tmp_path) -> None:
-    from src.media import save_to_inbox
+    from src.core.media import save_to_inbox
 
     for name in ("", ".", "..", "   ", "..."):
         dest = save_to_inbox(str(tmp_path), name, b"x")
@@ -347,7 +347,7 @@ def test_save_to_inbox_handles_empty_and_dot_names(tmp_path) -> None:
 # ── Output file detection & URI normalization tests ────────────────
 
 def test_normalize_file_uri_decodes_percent_encoding(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     target = tmp_path / "my document with spaces.pdf"
     target.write_bytes(b"content")
@@ -360,7 +360,7 @@ def test_normalize_file_uri_decodes_percent_encoding(tmp_path: Path) -> None:
 
 
 def test_normalize_file_uri_strips_fragments(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     target = tmp_path / "code.py"
     target.write_text("print(1)", encoding="utf-8")
@@ -372,7 +372,7 @@ def test_normalize_file_uri_strips_fragments(tmp_path: Path) -> None:
 
 
 def test_normalize_file_uri_relative_path(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     target = tmp_path / "sub" / "output.png"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -384,7 +384,7 @@ def test_normalize_file_uri_relative_path(tmp_path: Path) -> None:
 
 
 def test_detect_output_files_markdown_images_and_links(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     img = tmp_path / "chart.png"
     img.write_bytes(b"image")
@@ -400,7 +400,7 @@ def test_detect_output_files_markdown_images_and_links(tmp_path: Path) -> None:
 
 
 def test_detect_output_files_raw_paths(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     f1 = tmp_path / "data.csv"
     f1.write_text("a,b,c", encoding="utf-8")
@@ -413,7 +413,7 @@ def test_detect_output_files_raw_paths(tmp_path: Path) -> None:
 
 
 def test_detect_output_files_filters_nonexistent_and_oversized(tmp_path: Path, monkeypatch) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     valid = tmp_path / "valid.txt"
     valid.write_text("small", encoding="utf-8")
@@ -445,7 +445,7 @@ def test_detect_output_files_filters_nonexistent_and_oversized(tmp_path: Path, m
 
 
 def test_detect_output_files_deduplicates_preserving_order(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     f1 = tmp_path / "first.png"
     f1.write_bytes(b"1")
@@ -461,7 +461,7 @@ def test_detect_output_files_deduplicates_preserving_order(tmp_path: Path) -> No
 
 
 def test_detect_output_files_ignores_http_urls(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     text = "Visit https://example.com/image.png or http://test.org/doc.pdf"
     detected = detect_output_files(text, workdir=tmp_path)
@@ -469,7 +469,7 @@ def test_detect_output_files_ignores_http_urls(tmp_path: Path) -> None:
 
 
 def test_detect_output_files_with_parentheses_and_spaces(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     complex_file = tmp_path / "SS_2026-08-20-(15-44)-3842 (copy) [1].png"
     complex_file.write_bytes(b"screenshot data")
@@ -482,7 +482,7 @@ def test_detect_output_files_with_parentheses_and_spaces(tmp_path: Path) -> None
 
 
 def test_detect_output_files_sandboxing_blocks_traversal(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     workdir = tmp_path / "workspace"
     workdir.mkdir()
@@ -500,7 +500,7 @@ def test_detect_output_files_sandboxing_blocks_traversal(tmp_path: Path) -> None
 
 
 def test_detect_output_files_requires_workdir(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     f = tmp_path / "result.txt"
     f.write_text("data", encoding="utf-8")
@@ -522,7 +522,7 @@ def test_detect_output_files_requires_workdir(tmp_path: Path) -> None:
     "Memory: [m](okf_memory/index.md)",
 ])
 def test_detect_output_files_blocks_sensitive_paths(tmp_path: Path, text_fmt: str) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     for rel in ("config.json", ".env", ".env.local", ".git/config", "server.pem",
                 "deploy.key", "state.json", ".bridge-inbox/upload.png", "okf_memory/index.md"):
@@ -534,7 +534,7 @@ def test_detect_output_files_blocks_sensitive_paths(tmp_path: Path, text_fmt: st
 
 
 def test_detect_output_files_skips_zero_byte_files(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     (tmp_path / "__init__.py").write_bytes(b"")
     (tmp_path / "empty.png").write_bytes(b"")
@@ -543,7 +543,7 @@ def test_detect_output_files_skips_zero_byte_files(tmp_path: Path) -> None:
 
 
 def test_detect_output_files_backticks_need_artifact_extension(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     (tmp_path / "helpers.py").write_text("x = 1", encoding="utf-8")
     (tmp_path / "chart.png").write_bytes(b"png")
@@ -553,7 +553,7 @@ def test_detect_output_files_backticks_need_artifact_extension(tmp_path: Path) -
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows filesystems are case-insensitive")
 def test_detect_output_files_case_sensitive_on_posix(tmp_path: Path) -> None:
-    from src.media import detect_output_files
+    from src.core.media import detect_output_files
 
     upper = tmp_path / "Report.png"
     lower = tmp_path / "report.png"
@@ -567,7 +567,7 @@ def test_detect_output_files_case_sensitive_on_posix(tmp_path: Path) -> None:
 
 
 def test_normalize_rejects_drive_relative_path(tmp_path: Path) -> None:
-    from src.media import detect_output_files, normalize_file_uri
+    from src.core.media import detect_output_files, normalize_file_uri
 
     assert normalize_file_uri("E:relative.txt", workdir=tmp_path) is None
     assert normalize_file_uri("C:rel.txt", workdir=tmp_path) is None
@@ -575,7 +575,7 @@ def test_normalize_rejects_drive_relative_path(tmp_path: Path) -> None:
 
 
 def test_normalize_file_uri_localhost_case_insensitive(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     target = tmp_path / "out.txt"
     target.write_text("x", encoding="utf-8")
@@ -587,7 +587,7 @@ def test_normalize_file_uri_localhost_case_insensitive(tmp_path: Path) -> None:
 
 
 def test_raw_path_keeps_hash_and_question_mark(tmp_path: Path) -> None:
-    from src.media import detect_output_files, normalize_file_uri
+    from src.core.media import detect_output_files, normalize_file_uri
 
     target = tmp_path / "issue#1.txt"
     target.write_text("x", encoding="utf-8")
@@ -597,7 +597,7 @@ def test_raw_path_keeps_hash_and_question_mark(tmp_path: Path) -> None:
 
 
 def test_file_uri_tries_exact_name_before_fragment_strip(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     hashed = tmp_path / "notes#2.md"
     hashed.write_text("x", encoding="utf-8")
@@ -610,7 +610,7 @@ def test_file_uri_tries_exact_name_before_fragment_strip(tmp_path: Path) -> None
 
 
 def test_raw_path_preserves_balanced_trailing_paren(tmp_path: Path) -> None:
-    from src.media import normalize_file_uri
+    from src.core.media import normalize_file_uri
 
     target = tmp_path / "report_(1).pdf"
     target.write_bytes(b"%PDF")
@@ -620,7 +620,7 @@ def test_raw_path_preserves_balanced_trailing_paren(tmp_path: Path) -> None:
 
 
 def test_posix_regex_covers_more_roots() -> None:
-    from src.media import _POSIX_PATH_RE
+    from src.core.media import _POSIX_PATH_RE
 
     for root in ("/root/x.png", "/srv/a.csv", "/mnt/d/b.pdf", "/Volumes/USB/c.mp4"):
         assert _POSIX_PATH_RE.search(f"saved to {root}"), root
@@ -630,7 +630,7 @@ def test_posix_regex_covers_more_roots() -> None:
 
 
 def test_save_to_inbox_same_tick_does_not_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.media as media
+    import src.core.media as media
 
     monkeypatch.setattr(media.time, "time_ns", lambda: 1_700_000_000_000_000_000)
     a = save_to_inbox(str(tmp_path), "same.txt", b"first")
@@ -655,7 +655,7 @@ def test_list_inbox_skips_subdirs_and_broken_symlinks(tmp_path: Path) -> None:
 
 
 def test_safe_filename_reserved_name_with_space_and_truncation() -> None:
-    from src.media import _safe_filename
+    from src.core.media import _safe_filename
 
     assert _safe_filename("CON .txt").startswith("_")
     assert _safe_filename("nul.tar.gz").startswith("_")
@@ -702,7 +702,7 @@ async def test_photo_with_null_file_size_is_downloaded(tmp_path: Path) -> None:
 
 
 async def test_oversized_download_rejected_after_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.media as media
+    import src.core.media as media
 
     monkeypatch.setattr(media, "MAX_FILE_SIZE", 10)
     monkeypatch.setattr(media, "MAX_PHOTO_SIZE", 10)
@@ -752,7 +752,7 @@ async def test_av_media_too_large_rejected_before_download(tmp_path: Path) -> No
 
 
 async def test_reply_context_quoted_and_truncated(tmp_path: Path) -> None:
-    from src.media import MAX_REPLY_CONTEXT_CHARS
+    from src.core.media import MAX_REPLY_CONTEXT_CHARS
 
     msg = _AVMsg(text="what about this?", reply_to_text="line one\nline two " + "z" * 2000)
     result = await build_media_prompt(msg, _FakeTG(), _FakeState(str(tmp_path)), _FakeCfg())

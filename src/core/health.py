@@ -7,7 +7,7 @@ import logging
 import os
 import time
 
-from src import platform_compat as compat
+from src.core import platform_compat as compat
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 

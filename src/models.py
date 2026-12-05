@@ -9,8 +9,8 @@ import subprocess
 import threading
 import time
 
-from src import platform_compat as compat
-from src.state import is_valid_model
+from src.core import platform_compat as compat
+from src.core.state import is_valid_model
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 

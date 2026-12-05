@@ -1,4 +1,4 @@
-"""Tests for src.daemon — orchestration with all I/O mocked."""
+"""Tests for src.core.daemon — orchestration with all I/O mocked."""
 from __future__ import annotations
 
 import asyncio
@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 
 from src.agy_runner import AgyResult
-from src.config import AgyConfig, Config, TelegramConfig
-from src.daemon import DaemonInfo, run
-from src.state import load_state
+from src.core.config import AgyConfig, Config, TelegramConfig
+from src.core.daemon import DaemonInfo, run
+from src.core.state import load_state
 
 
 pytestmark = pytest.mark.asyncio
@@ -104,7 +104,7 @@ async def test_run_replies_to_authorized_message(tmp_path: Path, monkeypatch: py
     stop = asyncio.Event()
     asyncio.get_running_loop().call_later(0.2, stop.set)
 
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
 
     await run(
         cfg=_cfg(),
@@ -135,7 +135,7 @@ async def test_run_drops_unauthorized_message(tmp_path: Path, monkeypatch: pytes
     stop = asyncio.Event()
     asyncio.get_running_loop().call_later(0.2, stop.set)
 
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
 
     await run(
         cfg=_cfg(),
@@ -154,7 +154,7 @@ async def test_run_replies_with_error_when_agy_fails(tmp_path: Path, monkeypatch
     async def failing_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return "", 2
 
-    monkeypatch.setattr("src.daemon.execute_agy", failing_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", failing_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("hi", update_id=300)]],
@@ -185,7 +185,7 @@ async def test_run_uses_continue_after_first_successful_turn(tmp_path: Path, mon
         calls.append(cs.has_session)
         return "ok", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", recording_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", recording_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[
@@ -230,7 +230,7 @@ async def test_run_logs_one_line_per_turn(
     async def fake_run_agy(**kwargs: Any) -> AgyResult:
         return AgyResult(text=f"echo:{kwargs['prompt']}", exit_code=0, stderr="")
 
-    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
     captured: list[logging.LogRecord] = []
 
@@ -238,8 +238,8 @@ async def test_run_logs_one_line_per_turn(
         def emit(self, record: logging.LogRecord) -> None:
             captured.append(record)
 
-    import src.daemon as daemon_mod
-    import src.turn as turn_mod
+    import src.core.daemon as daemon_mod
+    import src.core.turn as turn_mod
 
     handler = _Capture()
     handler.setLevel(logging.INFO)
@@ -279,8 +279,8 @@ async def test_run_returns_promptly_when_stop_event_is_set(tmp_path: Path) -> No
     import asyncio
     import time
 
-    from src.config import AgyConfig, Config, TelegramConfig
-    from src.daemon import DaemonInfo, run
+    from src.core.config import AgyConfig, Config, TelegramConfig
+    from src.core.daemon import DaemonInfo, run
 
     class HangingTelegram:
         async def __aenter__(self):
@@ -321,7 +321,7 @@ async def test_run_returns_promptly_when_stop_event_is_set(tmp_path: Path) -> No
 
 
 async def test_run_group_message_scoping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[
@@ -369,7 +369,7 @@ async def test_do_turn_sends_output_file(tmp_path: Path, monkeypatch: pytest.Mon
     async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", output_file_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", output_file_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("generate chart", update_id=601)]],
@@ -407,7 +407,7 @@ async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytes
     async def multi_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return f"Generated [First](file:///{f1.as_posix()}) and [Second](file:///{f2.as_posix()})", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", multi_file_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", multi_file_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("generate both", update_id=602)]],
@@ -441,7 +441,7 @@ async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, mo
     async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", output_file_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", output_file_agy)
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("generate chart", update_id=603)]],
@@ -468,8 +468,8 @@ async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, mo
 
 
 async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _QUEUE, _process_text, InboundMessage
-    from src.state import State
+    from src.core.daemon import _QUEUE, _process_text, InboundMessage
+    from src.core.state import State
 
     _QUEUE.active = False
     _QUEUE.pending.clear()
@@ -481,7 +481,7 @@ async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatc
         calls.append("called")
         raise RuntimeError("simulated crash inside _do_turn")
 
-    monkeypatch.setattr("src.daemon._do_turn", fail_turn)
+    monkeypatch.setattr("src.core.daemon._do_turn", fail_turn)
 
     tg = _FakeTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
     state = State()
@@ -504,7 +504,7 @@ async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatc
     async def succeed_turn(*args: Any, **kwargs: Any) -> None:
         calls.append("succeeded")
 
-    monkeypatch.setattr("src.daemon._do_turn", succeed_turn)
+    monkeypatch.setattr("src.core.daemon._do_turn", succeed_turn)
     msg2 = InboundMessage(update_id=2, chat_id=10, user_id=42, message_id=2, text="msg2")
     await _process_text(msg2, tg, state, state_path, chats_root, cfg, "/bin/true", info)
 
@@ -513,13 +513,13 @@ async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatc
 
 
 async def test_background_task_tracked_and_cancelled_on_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _background_tasks
+    from src.core.daemon import _background_tasks
 
     async def long_turn(*args: Any, **kwargs: Any) -> tuple[str, int]:
         await asyncio.sleep(5)
         return "done", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", long_turn)
+    monkeypatch.setattr("src.core.daemon.execute_agy", long_turn)
 
     tg = _FakeTelegram(
         updates_to_serve=[[_msg("long task", update_id=701)]],
@@ -587,12 +587,12 @@ def _tg(*batches: list[dict[str, Any]]) -> _FakeTelegram:
 async def test_timeout_exit_codes_reply_turn_timed_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
 ) -> None:
-    from src.strings import t
+    from src.core.strings import t
 
     async def timed_out(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return "", code
 
-    monkeypatch.setattr("src.daemon.execute_agy", timed_out)
+    monkeypatch.setattr("src.core.daemon.execute_agy", timed_out)
     tg = _tg([_msg("slow", update_id=800)])
     await _run_for(tg, tmp_path, 0.2)
     assert tg.sent_messages == [(10, t("turn_timed_out"))]
@@ -613,8 +613,8 @@ async def test_failure_surfaces_error_text_and_skips_output_files(
     async def failing(*args: Any, **kwargs: Any) -> tuple[str, int]:
         return "API error: quota exhausted (see chart.png)", 1
 
-    monkeypatch.setattr("src.daemon.execute_agy", failing)
-    monkeypatch.setattr("src.daemon.detect_output_files", spy_detect)
+    monkeypatch.setattr("src.core.daemon.execute_agy", failing)
+    monkeypatch.setattr("src.core.daemon.detect_output_files", spy_detect)
     tg = _tg([_msg("hi", update_id=801)])
     await _run_for(tg, tmp_path, 0.2)
     assert len(tg.sent_messages) == 1
@@ -635,7 +635,7 @@ async def test_cancelled_turn_does_not_advance_last_update_id(
         await asyncio.sleep(30)
         return "done", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", turn)
+    monkeypatch.setattr("src.core.daemon.execute_agy", turn)
     tg = _tg([_msg("first", update_id=900)], [_msg("long", update_id=901)])
     await _run_for(tg, tmp_path, 0.3)
     assert started.is_set()
@@ -645,7 +645,7 @@ async def test_cancelled_turn_does_not_advance_last_update_id(
 
 
 async def test_malformed_updates_do_not_crash_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
     junk: list[Any] = ["junk", None, 5, {"update_id": "x"}, {"update_id": True},
                        {"no_id": 1}, {"update_id": -3}, {"update_id": 950, "message": "not-a-dict"}]
     tg = _tg(junk + [_msg("hello", update_id=951)])  # type: ignore[list-item]
@@ -657,7 +657,7 @@ async def test_malformed_updates_do_not_crash_run(tmp_path: Path, monkeypatch: p
 async def test_webhook_mode_skips_get_updates_and_wakes_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src import webhook
+    from src.core import webhook
 
     replied = asyncio.Event()
 
@@ -669,7 +669,7 @@ async def test_webhook_mode_skips_get_updates_and_wakes_immediately(
             replied.set()
             return await super().send_message(chat_id, text, **kwargs)
 
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
     webhook._webhook_updates.clear()
     tg = _NoPollTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
     stop = asyncio.Event()
@@ -704,7 +704,7 @@ async def test_group_mention_requires_exact_bot_name(tmp_path: Path, monkeypatch
         calls.append(prompt)
         return "ok", 0
 
-    monkeypatch.setattr("src.daemon.execute_agy", recording)
+    monkeypatch.setattr("src.core.daemon.execute_agy", recording)
     tg = _tg(
         [_msg("hello @my_bot_2 do it", update_id=1001, chat_id=-1001)],
         [_msg("hi @My_Bot, please", update_id=1002, chat_id=-1001)],
@@ -716,7 +716,7 @@ async def test_group_mention_requires_exact_bot_name(tmp_path: Path, monkeypatch
 
 
 async def test_ignored_group_chatter_creates_no_chat_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
     tg = _tg(
         [_msg("random chatter", update_id=1101, chat_id=-1001)],
         [_msg("/start", update_id=1102, chat_id=-1001)],
@@ -731,10 +731,10 @@ async def test_ignored_group_chatter_creates_no_chat_dir(tmp_path: Path, monkeyp
 
 
 async def test_unauthorized_callback_answer_failure_is_not_internal_error(tmp_path: Path) -> None:
-    from src.daemon import _safe_process_callback
-    from src.state import State
-    from src.strings import t
-    from src.telegram import CallbackQuery
+    from src.core.daemon import _safe_process_callback
+    from src.core.state import State
+    from src.core.strings import t
+    from src.core.telegram import CallbackQuery
 
     answers: list[str] = []
 
@@ -758,15 +758,15 @@ async def test_unauthorized_callback_answer_failure_is_not_internal_error(tmp_pa
 async def test_callback_with_edit_message_false_only_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.commands import BridgeReply
-    from src.daemon import _process_callback
-    from src.state import State
-    from src.telegram import CallbackQuery
+    from src.core.commands import BridgeReply
+    from src.core.daemon import _process_callback
+    from src.core.state import State
+    from src.core.telegram import CallbackQuery
 
     async def stop_reply(*args: Any, **kwargs: Any) -> BridgeReply:
         return BridgeReply("Stopping", toast="Stopping…", edit_message=False)
 
-    monkeypatch.setattr("src.daemon.handle_callback", stop_reply)
+    monkeypatch.setattr("src.core.daemon.handle_callback", stop_reply)
     answers: list[str] = []
 
     class _Recorder(_FakeTelegram):
@@ -785,24 +785,24 @@ async def test_callback_with_edit_message_false_only_answers(
 
 
 def _fresh_queue(monkeypatch: pytest.MonkeyPatch, owner: int | None = None) -> Any:
-    from src.queue import TurnQueue
+    from src.core.queue import TurnQueue
 
     q = TurnQueue(owner_chat_id=owner)
-    monkeypatch.setattr("src.daemon._QUEUE", q)
+    monkeypatch.setattr("src.core.daemon._QUEUE", q)
     return q
 
 
 def _inbound(user_id: int, chat_id: int, text: str, update_id: int = 1) -> Any:
-    from src.daemon import InboundMessage
+    from src.core.daemon import InboundMessage
 
     return InboundMessage(update_id=update_id, chat_id=chat_id, user_id=user_id,
                           message_id=update_id, text=text)
 
 
 async def test_turn_exception_still_drains_queued_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _safe_process_text
-    from src.state import State
-    from src.strings import t
+    from src.core.daemon import _safe_process_text
+    from src.core.state import State
+    from src.core.strings import t
 
     q = _fresh_queue(monkeypatch)
     release = asyncio.Event()
@@ -814,7 +814,7 @@ async def test_turn_exception_still_drains_queued_turn(tmp_path: Path, monkeypat
             await release.wait()
             raise RuntimeError("turn N failed")
 
-    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    monkeypatch.setattr("src.core.daemon._do_turn", fake_turn)
     tg = _tg()
     state = State()
     args = (tg, state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(1, 2), "/bin/true",
@@ -833,8 +833,8 @@ async def test_turn_exception_still_drains_queued_turn(tmp_path: Path, monkeypat
 
 
 async def test_owner_turn_does_not_clobber_active_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _process_text
-    from src.state import State
+    from src.core.daemon import _process_text
+    from src.core.state import State
 
     q = _fresh_queue(monkeypatch, owner=42)
     release = asyncio.Event()
@@ -843,7 +843,7 @@ async def test_owner_turn_does_not_clobber_active_slot(tmp_path: Path, monkeypat
         if msg.user_id == 7:
             await release.wait()
 
-    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    monkeypatch.setattr("src.core.daemon._do_turn", fake_turn)
     state = State()
     args = (_tg(), state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(42, 7), "/bin/true",
             DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
@@ -858,8 +858,8 @@ async def test_owner_turn_does_not_clobber_active_slot(tmp_path: Path, monkeypat
 
 
 async def test_concurrent_owner_messages_same_chat_serialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _process_text
-    from src.state import State
+    from src.core.daemon import _process_text
+    from src.core.state import State
 
     _fresh_queue(monkeypatch, owner=42)
     active = 0
@@ -875,7 +875,7 @@ async def test_concurrent_owner_messages_same_chat_serialize(tmp_path: Path, mon
         order.append(f"end:{msg.text}")
         active -= 1
 
-    monkeypatch.setattr("src.daemon._do_turn", fake_turn)
+    monkeypatch.setattr("src.core.daemon._do_turn", fake_turn)
     state = State()
     args = (_tg(), state, tmp_path / "state.json", tmp_path / "chats", _cfg_users(42), "/bin/true",
             DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
@@ -886,7 +886,7 @@ async def test_concurrent_owner_messages_same_chat_serialize(tmp_path: Path, mon
     assert peak == 1
     assert order == ["start:a", "end:a", "start:b", "end:b"]
 
-    from src.daemon import _CHAT_LOCKS
+    from src.core.daemon import _CHAT_LOCKS
     assert _CHAT_LOCKS == {}
 
 
@@ -901,7 +901,7 @@ async def test_rate_limit_notice_failure_does_not_crash_run(tmp_path: Path, monk
         async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int | None:
             raise RuntimeError("telegram down")
 
-    monkeypatch.setattr("src.daemon.execute_agy", recording)
+    monkeypatch.setattr("src.core.daemon.execute_agy", recording)
     tg = _SendFails(
         updates_to_serve=[[_msg("one", update_id=1300, user_id=7), _msg("two", update_id=1301, user_id=7)]],
         sent_messages=[], chat_actions=[],
@@ -914,9 +914,9 @@ async def test_rate_limit_notice_failure_does_not_crash_run(tmp_path: Path, monk
 async def test_info_log_has_no_message_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import logging
 
-    import src.daemon as daemon_mod
+    import src.core.daemon as daemon_mod
 
-    monkeypatch.setattr("src.daemon.execute_agy", _fake_execute_agy)
+    monkeypatch.setattr("src.core.daemon.execute_agy", _fake_execute_agy)
     records: list[logging.LogRecord] = []
 
     class _Capture(logging.Handler):
@@ -945,18 +945,18 @@ async def test_memory_check_runs_on_interval_not_per_poll(tmp_path: Path, monkey
         checks.append(1)
         return True
 
-    monkeypatch.setattr("src.daemon.memory_healthy", fake_healthy)
+    monkeypatch.setattr("src.core.daemon.memory_healthy", fake_healthy)
     await _run_for(_tg(), tmp_path, 0.2)
     assert checks == []
 
-    monkeypatch.setattr("src.daemon.MEMORY_CHECK_INTERVAL_S", 0.0)
-    monkeypatch.setattr("src.daemon.memory_healthy", lambda: False)
+    monkeypatch.setattr("src.core.daemon.MEMORY_CHECK_INTERVAL_S", 0.0)
+    monkeypatch.setattr("src.core.daemon.memory_healthy", lambda: False)
     stop = await _run_for(_tg(), tmp_path, 5.0)
     assert stop.is_set()
 
 
 async def test_fetch_updates_failure_backoff_honours_stop(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.daemon import _fetch_updates
+    from src.core.daemon import _fetch_updates
 
     class _Failing:
         async def get_updates(self, offset: int, timeout: int = 30) -> list[dict[str, Any]]:
@@ -982,8 +982,8 @@ async def test_bot_username_retried_when_unknown(tmp_path: Path, monkeypatch: py
         async def get_me(self) -> dict[str, Any]:
             return {"username": "my_bot"}
 
-    monkeypatch.setattr("src.daemon.execute_agy", recording)
-    monkeypatch.setattr("src.daemon.BOT_USERNAME_RETRY_S", 0.0)
+    monkeypatch.setattr("src.core.daemon.execute_agy", recording)
+    monkeypatch.setattr("src.core.daemon.BOT_USERNAME_RETRY_S", 0.0)
     tg = _WithMe(updates_to_serve=[[], [_msg("@my_bot ping", update_id=1500, chat_id=-1001)]],
                  sent_messages=[], chat_actions=[])
     await _run_for(tg, tmp_path, 0.3, bot="?")

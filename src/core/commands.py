@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src import acp_permissions, agy_usage
-from src import platform_compat as compat
+from src.core import platform_compat as compat
 from src.agy_options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
@@ -25,17 +25,17 @@ from src.agy_options import (
     is_valid_duration,
     normalize_mode,
 )
-from src.media import clean_inbox, list_inbox
+from src.core.media import clean_inbox, list_inbox
 from src.models import DEFAULT_MODEL, FALLBACK_MODELS, get_available_models, get_available_models_async
-from src.state import is_valid_model
-from src.strings import t
-from src.telegram import InlineKeyboard
+from src.core.state import is_valid_model
+from src.core.strings import t
+from src.core.telegram import InlineKeyboard
 
 if TYPE_CHECKING:
-    from src.config import Config
-    from src.daemon import _TelegramLike
-    from src.state import ChatState
-    from src.telegram import CallbackQuery, InboundMessage
+    from src.core.config import Config
+    from src.core.daemon import _TelegramLike
+    from src.core.state import ChatState
+    from src.core.telegram import CallbackQuery, InboundMessage
 
 __all__ = ["DEFAULT_MODEL", "EFFORT_CHOICES", "MODE_CHOICES", "BridgeReply",
            "handle_text_command", "handle_callback", "render_status"]
@@ -635,7 +635,7 @@ async def _handle_files(cs: "ChatState", cfg: "Config", args: str) -> BridgeRepl
 
 
 def _queue_status() -> BridgeReply:
-    import src.daemon as _daemon  # lazy: daemon imports this module
+    import src.core.daemon as _daemon  # lazy: daemon imports this module
 
     q = getattr(_daemon, "_QUEUE", None)
     if q is None:
@@ -645,9 +645,9 @@ def _queue_status() -> BridgeReply:
 
 
 def _stop(chat_id: int) -> bool:
-    import src.turn  # lazy: turn imports heavy runner modules
+    import src.core.turn  # lazy: turn imports heavy runner modules
 
-    return src.turn.stop_chat(chat_id)
+    return src.core.turn.stop_chat(chat_id)
 
 
 async def handle_text_command(

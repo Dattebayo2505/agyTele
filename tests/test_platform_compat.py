@@ -1,4 +1,4 @@
-"""Contract tests for src.platform_compat.
+"""Contract tests for src.core.platform_compat.
 
 The two backends must stay in lockstep. A function added to _posix.py
 turns this file red until _windows.py matches, which is what stops
@@ -30,7 +30,7 @@ PUBLIC_API = [
 
 
 def _backend(name: str):
-    return importlib.import_module(f"src.platform_compat.{name}")
+    return importlib.import_module(f"src.core.platform_compat.{name}")
 
 
 def test_both_backends_import_on_this_platform() -> None:
@@ -53,26 +53,26 @@ def test_backends_expose_identical_signatures(fname: str) -> None:
 
 @pytest.mark.parametrize("fname", PUBLIC_API)
 def test_facade_reexports_public_api(fname: str) -> None:
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     assert hasattr(compat, fname), f"facade does not re-export {fname}"
 
 
 def test_spawn_kwargs_is_a_dict() -> None:
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     assert isinstance(compat.spawn_kwargs(), dict)
 
 
 def test_reap_children_is_safe_to_call() -> None:
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     compat.reap_children()  # must never raise
 
 
 def test_read_rss_bytes_returns_plausible_value() -> None:
     """A live Python process holds at least 1 MiB resident."""
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     rss = compat.read_rss_bytes()
     assert isinstance(rss, int)
@@ -81,7 +81,7 @@ def test_read_rss_bytes_returns_plausible_value() -> None:
 def test_install_stop_handlers_is_callable_on_a_running_loop() -> None:
     import asyncio
 
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     async def _go() -> None:
         loop = asyncio.get_running_loop()
@@ -90,7 +90,7 @@ def test_install_stop_handlers_is_callable_on_a_running_loop() -> None:
     asyncio.run(_go())  # must not raise NotImplementedError
 
 def test_service_logs_reads_the_log_file_when_present(tmp_path) -> None:
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     log = tmp_path / "bridge.log"
     log.write_text("line1\nline2\nline3\n", encoding="utf-8")
@@ -101,7 +101,7 @@ def test_service_logs_reads_the_log_file_when_present(tmp_path) -> None:
 
 def test_service_logs_handles_cyrillic(tmp_path) -> None:
     """bridge.log is full of Cyrillic; a locale-default read mangles it."""
-    import src.platform_compat as compat
+    import src.core.platform_compat as compat
 
     log = tmp_path / "bridge.log"
     log.write_text("Остановлено пользователем\n", encoding="utf-8")
@@ -111,7 +111,7 @@ def test_service_logs_handles_cyrillic(tmp_path) -> None:
 
 
 def test_windows_spawn_kwargs_includes_no_window() -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     kwargs = _windows.spawn_kwargs()
     assert "creationflags" in kwargs
@@ -122,7 +122,7 @@ def test_windows_spawn_kwargs_includes_no_window() -> None:
 
 def test_windows_schtasks_passes_replace_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     captured_kwargs: dict = {}
 
@@ -162,7 +162,7 @@ class _FakeKiller(_FakeProc):
 
 
 def _patch_taskkill(monkeypatch: pytest.MonkeyPatch, killer: _FakeKiller) -> list[tuple]:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     calls: list[tuple] = []
 
@@ -175,7 +175,7 @@ def _patch_taskkill(monkeypatch: pytest.MonkeyPatch, killer: _FakeKiller) -> lis
 
 
 def test_windows_kill_tree_skips_already_exited_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     calls = _patch_taskkill(monkeypatch, _FakeKiller(rc=0))
     proc = _FakeProc(returncode=0)
@@ -185,7 +185,7 @@ def test_windows_kill_tree_skips_already_exited_process(monkeypatch: pytest.Monk
 
 
 def test_windows_kill_tree_success_does_not_fall_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     calls = _patch_taskkill(monkeypatch, _FakeKiller(rc=0))
     proc = _FakeProc()
@@ -195,7 +195,7 @@ def test_windows_kill_tree_success_does_not_fall_back(monkeypatch: pytest.Monkey
 
 
 def test_windows_kill_tree_nonzero_taskkill_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     _patch_taskkill(monkeypatch, _FakeKiller(rc=1))
     proc = _FakeProc()
@@ -204,7 +204,7 @@ def test_windows_kill_tree_nonzero_taskkill_falls_back(monkeypatch: pytest.Monke
 
 
 def test_windows_kill_tree_timeout_kills_killer_and_child(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     killer = _FakeKiller(rc=0, hang=True)
     _patch_taskkill(monkeypatch, killer)
@@ -217,7 +217,7 @@ def test_windows_kill_tree_timeout_kills_killer_and_child(monkeypatch: pytest.Mo
 
 
 def test_windows_kill_tree_missing_taskkill_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     async def fake_exec(*args: object, **kwargs: object) -> object:
         raise FileNotFoundError("taskkill")
@@ -231,7 +231,7 @@ def test_windows_kill_tree_missing_taskkill_falls_back(monkeypatch: pytest.Monke
 def test_windows_stop_handler_survives_closed_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     import signal
 
-    from src.platform_compat import _windows
+    from src.core.platform_compat import _windows
 
     handlers: dict[object, object] = {}
     monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
@@ -244,7 +244,7 @@ def test_windows_stop_handler_survives_closed_loop(monkeypatch: pytest.MonkeyPat
 
 
 def _patch_posix(monkeypatch: pytest.MonkeyPatch, getpgid, killpg) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     monkeypatch.setattr(_posix.os, "getpgid", getpgid, raising=False)
     monkeypatch.setattr(_posix.os, "killpg", killpg, raising=False)
@@ -252,7 +252,7 @@ def _patch_posix(monkeypatch: pytest.MonkeyPatch, getpgid, killpg) -> None:
 
 
 def test_posix_kill_tree_falls_back_to_killpg_pid(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     killed: list[tuple[int, int]] = []
 
@@ -267,7 +267,7 @@ def test_posix_kill_tree_falls_back_to_killpg_pid(monkeypatch: pytest.MonkeyPatc
 
 
 def test_posix_kill_tree_falls_back_to_process_kill(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     def fail(*_: object) -> int:
         raise ProcessLookupError()
@@ -279,7 +279,7 @@ def test_posix_kill_tree_falls_back_to_process_kill(monkeypatch: pytest.MonkeyPa
 
 
 def test_posix_kill_tree_skips_exited_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.platform_compat import _posix
+    from src.core.platform_compat import _posix
 
     killed: list[object] = []
     _patch_posix(monkeypatch, lambda pid: pid, lambda *a: killed.append(a))

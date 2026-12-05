@@ -14,7 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
-from src import platform_compat as compat
+from src.core import platform_compat as compat
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.skills_gate import SKILLS_OFF_DIRECTIVE, gate_prompt, wants_skills
+from src.core.skills_gate import SKILLS_OFF_DIRECTIVE, gate_prompt, wants_skills
 
 
 @pytest.mark.parametrize(

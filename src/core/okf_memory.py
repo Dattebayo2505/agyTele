@@ -29,8 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src import platform_compat as compat
-from src.okf_validator import validate_okf_bundle
+from src.core import platform_compat as compat
+from src.core.okf_validator import validate_okf_bundle
 
 MEMORY_DIR = "okf_memory"
 MEMORY_ROOT_ENV = "AGY_BRIDGE_MEMORY_DIR"
@@ -40,7 +40,7 @@ LOG_FILE = "log.md"
 CONCEPTS_DIR = "concepts"
 MAX_LOG_ENTRIES = 50
 _LOG_HEADER = "# Memory Change Log\n"
-_VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
+_VERSION_FILE = Path(__file__).resolve().parents[2] / "VERSION"
 
 
 def _okf_timestamp() -> str:
@@ -125,8 +125,8 @@ def attach_memory(
     Synchronous file I/O: call it via asyncio.to_thread from the event loop.
     Returns the path to the memory root.
     """
-    from src.health import MEMORY_LIMIT_BYTES
-    from src.queue import DEFAULT_COOLDOWN_SECONDS, DEFAULT_MAX_PER_WINDOW, DEFAULT_WINDOW_SECONDS, MAX_QUEUE_DEPTH
+    from src.core.health import MEMORY_LIMIT_BYTES
+    from src.core.queue import DEFAULT_COOLDOWN_SECONDS, DEFAULT_MAX_PER_WINDOW, DEFAULT_WINDOW_SECONDS, MAX_QUEUE_DEPTH
 
     key = _chat_key(chat_dir, state, chat_id)
     root = memory_root() / key

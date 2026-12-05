@@ -40,7 +40,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from src import platform_compat as compat
+from src.core import platform_compat as compat
 from src.agy_runner import _iter_lines, _kill
 
 if TYPE_CHECKING:

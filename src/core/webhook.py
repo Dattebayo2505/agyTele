@@ -8,7 +8,7 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from src.daemon import _TelegramLike
+    from src.core.daemon import _TelegramLike
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 

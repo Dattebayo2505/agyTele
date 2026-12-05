@@ -23,15 +23,15 @@ from src.agy_options import (
     parse_duration_seconds,
 )
 from src.agy_runner import AgyResult, run_agy
-from src.skills_gate import gate_prompt
-from src.strings import t
+from src.core.skills_gate import gate_prompt
+from src.core.strings import t
 
 if TYPE_CHECKING:
     from src.agy_usage import UsageBucket
-    from src.config import Config
-    from src.daemon import _TelegramLike
-    from src.state import ChatState
-    from src.telegram import InboundMessage
+    from src.core.config import Config
+    from src.core.daemon import _TelegramLike
+    from src.core.state import ChatState
+    from src.core.telegram import InboundMessage
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 # Legacy fixed cap, kept for importers; turns now derive their hard timeout

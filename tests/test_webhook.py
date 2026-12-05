@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.webhook import (
+from src.core.webhook import (
     WEBHOOK_PATH, _verify_secret, drain_webhook_updates,
     webhook_handler, _webhook_updates,
 )
@@ -255,7 +255,7 @@ async def test_missing_or_zero_or_duplicate_content_length_is_400(_clean_queue) 
 
 @pytest.mark.asyncio
 async def test_oversized_content_length_is_413(_clean_queue) -> None:
-    from src.webhook import MAX_BODY_BYTES
+    from src.core.webhook import MAX_BODY_BYTES
 
     out = await _send(_raw(content_length=str(MAX_BODY_BYTES + 1), body=b""))
     assert out.startswith(b"HTTP/1.1 413")
@@ -323,7 +323,7 @@ async def test_transfer_encoding_rejected(_clean_queue) -> None:
 
 @pytest.mark.asyncio
 async def test_queue_is_bounded(_clean_queue, monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.webhook as wh
+    import src.core.webhook as wh
 
     monkeypatch.setattr(wh, "MAX_PENDING_UPDATES", 2)
     for i in range(2):
@@ -334,7 +334,7 @@ async def test_queue_is_bounded(_clean_queue, monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio
 async def test_accepted_update_sets_wakeup_and_closes_connection(_clean_queue) -> None:
-    from src.webhook import webhook_wakeup
+    from src.core.webhook import webhook_wakeup
 
     wake = webhook_wakeup()
     wake.clear()

@@ -6,7 +6,7 @@ sends the prompt and waits for the turn to end, a /stop, or the chat's
 /timeout (both of which send ``session/cancel``).
 
 ACP ``session/update`` notifications are translated into the stream-json
-event shapes `src.turn.execute_agy` already understands, so the status
+event shapes `src.core.turn.execute_agy` already understands, so the status
 message, tool counter and conversation-ID bookkeeping are backend-agnostic:
 
 ==========================  ===============================================
@@ -57,7 +57,7 @@ from src.agy_options import (
     split_effort_suffix,
 )
 from src.agy_runner import AgyResult
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable

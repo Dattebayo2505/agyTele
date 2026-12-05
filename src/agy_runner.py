@@ -21,7 +21,7 @@ from contextlib import aclosing, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from src import platform_compat as compat
+from src.core import platform_compat as compat
 from src.agy_options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
@@ -32,7 +32,7 @@ from src.agy_options import (
     skips_permissions,
     split_effort_suffix,
 )
-from src.strings import t
+from src.core.strings import t
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable

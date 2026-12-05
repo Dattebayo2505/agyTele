@@ -22,8 +22,8 @@ dev = [
 ]
 
 [project.scripts]
-agy-to-tg = "src.daemon:main"
-agy-control = "src.control:main"
+agy-to-tg = "src.core.daemon:main"
+agy-control = "src.core.control:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

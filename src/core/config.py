@@ -14,7 +14,7 @@ from src.agy_options import (
     is_valid_duration,
     normalize_mode,
 )
-from src.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
+from src.core.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
 
 
 class ConfigError(Exception):

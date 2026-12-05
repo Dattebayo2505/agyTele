@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import yaml
 
-from src.okf_validator import split_frontmatter
+from src.core.okf_validator import split_frontmatter
 
 _RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}

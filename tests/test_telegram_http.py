@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from pytest_httpx import HTTPXMock
 
-from src.telegram import TelegramClient
+from src.core.telegram import TelegramClient
 
 
 pytestmark = pytest.mark.asyncio
@@ -312,7 +312,7 @@ async def test_telegram_client_redacts_token_on_network_error(httpx_mock: HTTPXM
 
 
 async def test_send_message_splits_expanded_html_into_multiple_requests(httpx_mock: HTTPXMock) -> None:
-    from src.telegram import prepare_message_chunks
+    from src.core.telegram import prepare_message_chunks
     text = ("<item> & " * 400).strip()
     expected_chunks = prepare_message_chunks(text, parse_mode="HTML")
     assert len(expected_chunks) > 1
@@ -599,7 +599,7 @@ async def test_send_document_does_not_caption_fallback_on_chat_not_found(
 
 async def test_send_message_chunks_emoji_by_utf16(httpx_mock: HTTPXMock) -> None:
     import json
-    from src.telegram import _utf16_len
+    from src.core.telegram import _utf16_len
     for _ in range(4):
         httpx_mock.add_response(
             url="https://api.telegram.org/botTOKEN/sendMessage",
@@ -633,7 +633,7 @@ async def test_media_caption_truncated_by_utf16(httpx_mock: HTTPXMock, tmp_path)
 
 
 async def test_aexit_removes_token_filter() -> None:
-    from src.telegram import LOG
+    from src.core.telegram import LOG
 
     before = list(LOG.filters)
     tg = TelegramClient("TOKEN")
@@ -645,7 +645,7 @@ async def test_aexit_removes_token_filter() -> None:
 
 async def test_answer_callback_query_truncates_toast(httpx_mock: HTTPXMock) -> None:
     import json
-    from src.telegram import _utf16_len
+    from src.core.telegram import _utf16_len
     httpx_mock.add_response(
         url="https://api.telegram.org/botTOKEN/answerCallbackQuery",
         method="POST",

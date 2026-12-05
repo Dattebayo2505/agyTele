@@ -1,10 +1,10 @@
-"""Tests for src.queue — FIFO turn queue and per-user rate limiting."""
+"""Tests for src.core.queue — FIFO turn queue and per-user rate limiting."""
 from __future__ import annotations
 
 import pytest
 
-from src.queue import TurnQueue
-from src.telegram import InboundMessage
+from src.core.queue import TurnQueue
+from src.core.telegram import InboundMessage
 
 
 pytestmark = pytest.mark.asyncio
@@ -124,7 +124,7 @@ async def test_rate_limit_wait_is_never_shown_as_zero() -> None:
 
 
 async def test_rate_limit_evicts_stale_users(monkeypatch: pytest.MonkeyPatch) -> None:
-    import src.queue as queue_mod
+    import src.core.queue as queue_mod
 
     clock = [1000.0]
     monkeypatch.setattr(queue_mod.time, "monotonic", lambda: clock[0])
