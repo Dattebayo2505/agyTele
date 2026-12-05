@@ -106,10 +106,10 @@ The bridge is **default-deny**.
 
 ### Configuration Reference
 
-Location: `~/.gemini/extensions/antigravity-telegram-bridge/config.json`
+Location: `~/agyTele/config.json`
 
 ```sh
-cd ~/.gemini/extensions/antigravity-telegram-bridge
+cd ~/agyTele
 cp config.example.json config.json
 chmod 600 config.json
 $EDITOR config.json
@@ -128,7 +128,9 @@ Example `config.json`:
     "chats_root": "",
     "default_workdir": "",
     "model": "",
-    "mode": "code"
+    "mode": "auto",
+    "backend": "acp",
+    "permission_timeout": "5m"
   }
 }
 ```
@@ -142,7 +144,9 @@ Example `config.json`:
 | `agy.chats_root` | Optional | Directory root for per-chat sessions (default: `~/.antigravity/bridge/chats`). **This is what controls where `agy` runs.** |
 | `agy.default_workdir` | Optional | Used only by the `/files` command (`src/commands.py`). Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
 | `agy.model` | Optional | Override model ID (empty string = agy default). |
-| `agy.mode` | Optional | `code` (auto-approve) or `plan` (instructs agent to only plan; no OS-level isolation). |
+| `agy.mode` | Optional | `auto` (alias `code`, default), `accept-edits`, `plan`, or `ask`. ACP: sent as `session/set_mode` (`ask` → agy's `default` mode, which asks via Telegram buttons). Print: passed as `agy --mode`; `plan` and `ask` drop `--dangerously-skip-permissions`. No OS-level isolation. |
+| `agy.backend` | Optional | `acp` (default): persistent `agy acp --process-per-session` client. `print`: one `agy -p` per turn. ACP falls back to print automatically if `agy acp` can't start (log: `agy acp failed to start (...); falling back to print mode`). |
+| `agy.permission_timeout` | Optional | ACP approval buttons auto-deny after this duration (default `5m`; `0` = wait until the turn's `/timeout`). |
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.
@@ -207,17 +211,17 @@ INFO antigravity_telegram_bridge: turn chat=123456789 cwd=/home/user/.antigravit
 > [!NOTE]
 > To have `agy` operate on a real project rather than a scratch directory, point `chats_root`
 > at a parent directory of your work, or symlink/junction the project into the chat directory.
-> Be deliberate about this: `agy` runs with `--dangerously-skip-permissions`, so it can modify
+> Be deliberate about this: in `auto` / `accept-edits` mode `agy` runs with `--dangerously-skip-permissions`, so it can modify
 > anything reachable from its working directory.
 
 ---
 
 ## Installation
 
-Run the idempotent install script from the extension repository:
+Run the idempotent install script from your checkout (any location works):
 
 ```sh
-cd ~/.gemini/extensions/antigravity-telegram-bridge
+cd ~/agyTele
 bash install.sh
 ```
 
@@ -226,16 +230,21 @@ What `install.sh` performs:
 2. Creates `~/.config/systemd/user/` if missing.
 3. Creates a Python 3.11 venv at `.venv/` (if not already present).
 4. Installs the project in editable mode via `uv pip install -e .`.
-5. Renders the systemd user service template with paths to `~/.config/systemd/user/antigravity-telegram-bridge.service`.
-6. Executes `systemctl --user daemon-reload` and enables `antigravity-telegram-bridge.service`.
-7. Installs the `logrotate` config to `/etc/logrotate.d/antigravity-telegram-bridge` (if writable).
+5. Links the checkout into `~/.gemini/config/plugins/telegram-bridge` so agy loads the `telegram-bridge` skill.
+6. Renders the systemd user service template with paths to `~/.config/systemd/user/antigravity-telegram-bridge.service`.
+7. Executes `systemctl --user daemon-reload` and enables `antigravity-telegram-bridge.service`.
+8. Renders the `logrotate` config for your user and installs it to `/etc/logrotate.d/antigravity-telegram-bridge` (if writable).
+
+**Without uv:** create `.venv` yourself first — `python3 -m venv .venv && .venv/bin/pip install -e .` —
+or use a conda/mamba env (`conda create -n agy-bridge python=3.11 && conda activate agy-bridge && pip install -e .`)
+and render the systemd template by hand (`__HOME__`, `__PLUGIN_DIR__`, `__VENV_PYTHON__`).
 
 ### Installation on Windows
 
 Run the PowerShell installer instead. No administrator rights are required:
 
 ```powershell
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+cd $HOME\agyTele
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -244,9 +253,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `install.sh` (Linux) | `install.ps1` (Windows) |
 |---|---|
 | renders the systemd user unit | registers the `AntigravityTelegramBridge` scheduled task from `windows/antigravity-telegram-bridge.task.xml` |
-| `systemctl --user daemon-reload && enable` | `Register-ScheduledTask` (at-logon trigger, restart-on-failure every 5 min) |
+| `systemctl --user daemon-reload && enable` | `Register-ScheduledTask` (at-logon trigger, hidden `pythonw.exe`, restart-on-failure every 1 min) |
 | installs the logrotate config | sets `AGY_BRIDGE_LOG_FILE`; the daemon rotates its own log |
-| `chmod 600 config.json` | `icacls config.json /inheritance:r /grant:r` |
+| `chmod 600 config.json` | `icacls config.json /inheritance:r /grant:r *<your SID>:(R,W)` (exit code checked) |
+| symlink into `~/.gemini/config/plugins/` | directory junction into `~\.gemini\config\plugins\` |
 
 The installer also sets three user-scoped environment variables the daemon reads at startup:
 `AGY_BRIDGE_LOG_FILE`, `AGY_BRIDGE_HEALTH_PORT` (9100), and `PYTHONUNBUFFERED`. Changing them
@@ -305,8 +315,8 @@ systemctl --user stop antigravity-telegram-bridge
 | Action | Command |
 |---|---|
 | **Start** | `Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
-| **Stop** | `Stop-ScheduledTask -TaskName AntigravityTelegramBridge` |
-| **Restart** | `Stop-ScheduledTask -TaskName AntigravityTelegramBridge; Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
+| **Stop** | `.\stop.ps1` (or `stop.bat`) — disables the task and kills the whole daemon process tree |
+| **Restart** | `.\restart.ps1` (or `restart.bat`) — exits non-zero if the task does not reach `Running` |
 | **Status** | `Get-ScheduledTask -TaskName AntigravityTelegramBridge \| Select-Object State` |
 | **Last exit code** | `(Get-ScheduledTaskInfo -TaskName AntigravityTelegramBridge).LastTaskResult` |
 | **Live Logs** | `Get-Content $HOME\.antigravity\bridge\logs\bridge.log -Wait -Tail 50` |
@@ -315,7 +325,9 @@ systemctl --user stop antigravity-telegram-bridge
 | **Prometheus Metrics** | `Invoke-RestMethod http://127.0.0.1:9100/metrics` |
 
 > [!WARNING]
-> `Stop-ScheduledTask` (and `schtasks /End`) terminate the process outright. The daemon's
+> `Stop-ScheduledTask`, `schtasks /End` and `stop.ps1` terminate the process outright.
+> Prefer `stop.ps1`: uv's `.venv\Scripts\python.exe` is a launcher stub, and `Stop-ScheduledTask`
+> alone can leave the real interpreter (and its `agy` children) running. The daemon's
 > shutdown path — deregistering the Telegram webhook and closing the health server — does
 > **not** run. On Linux, `systemctl --user stop` sends `SIGTERM` and the cleanup does run.
 > If you use webhook mode on Windows, deregister manually after stopping.
@@ -329,20 +341,24 @@ systemctl --user stop antigravity-telegram-bridge
 
 ### Control via agy Plugin
 
-You can manage the daemon directly from an interactive `agy` session:
+The installers link the checkout into `~/.gemini/config/plugins/telegram-bridge`, so agy loads
+the `telegram-bridge` skill (`plugin.json` + `skills/telegram-bridge/SKILL.md`). In an `agy`
+session, ask in plain words — "start the telegram bridge", "show the last 200 bridge log lines",
+"run the telegram bridge self-test" — and the agent runs the wrapper for you.
+
+Or call the wrapper / control module directly:
 
 ```sh
-agy -p "use the bridge tool with action=start"
-agy -p "use the bridge tool with action=status"
-agy -p "use the bridge tool with action=logs and lines=200"
-agy -p "use the bridge tool with action=setup"
+bash ~/agyTele/bin/agy-telegram-bridge status
+bash ~/agyTele/bin/agy-telegram-bridge logs 200
+echo '{"action":"status"}' | ~/agyTele/.venv/bin/python -m src.control
 ```
 
-Or via direct tool pipe:
-
-```sh
-echo '{"action":"status"}' | ~/.gemini/extensions/antigravity-telegram-bridge/.venv/bin/python -m src.control
+```powershell
+& $HOME\agyTele\bin\agy-telegram-bridge.ps1 setup
 ```
+
+Check the manifest after edits with `agy plugin validate . --strict --json` (must exit 0).
 
 ### Headless Boot (Lingering)
 
@@ -432,7 +448,7 @@ Verify runtime directories and sensitive files are restricted:
 
 ```sh
 chmod 700 ~/.antigravity/bridge ~/.antigravity/bridge/logs ~/.antigravity/bridge/runtime ~/.antigravity/bridge/chats
-chmod 600 ~/.gemini/extensions/antigravity-telegram-bridge/config.json ~/.antigravity/bridge/state.json ~/.antigravity/bridge/logs/bridge.log 2>/dev/null
+chmod 600 ~/agyTele/config.json ~/.antigravity/bridge/state.json ~/.antigravity/bridge/logs/bridge.log 2>/dev/null
 ```
 
 ### Lock Bot to DM / Single Chat
@@ -471,8 +487,12 @@ Exclude `~/.antigravity/bridge/logs/bridge.log` and `config.json` from unencrypt
 
 The log file at `~/.antigravity/bridge/logs/bridge.log` receives all stdout and stderr. A logrotate configuration is provided at `systemd/antigravity-telegram-bridge.logrotate` and installed to `/etc/logrotate.d/antigravity-telegram-bridge`:
 
+`install.sh` renders the template for your account (`__HOME__`, `__USER__`, `__GROUP__`) into
+`~/.antigravity/bridge/antigravity-telegram-bridge.logrotate` and copies it to `/etc/logrotate.d/`
+when it can (otherwise it prints the `sudo cp` command). The rendered file looks like:
+
 ```
-/home/YOUR_USER/.antigravity/bridge/logs/bridge.log {
+/home/alice/.antigravity/bridge/logs/bridge.log {
     weekly
     rotate 8
     compress
@@ -480,7 +500,8 @@ The log file at `~/.antigravity/bridge/logs/bridge.log` receives all stdout and 
     missingok
     notifempty
     copytruncate
-    create 600 YOUR_USER YOUR_USER
+    su alice alice
+    create 600 alice alice
 }
 ```
 
@@ -585,7 +606,7 @@ Follow the 5-step diagnostic chain:
 
 If running in webhook receiver mode:
 
-1. Verify `CTI_WEBHOOK_URL` and `CTI_WEBHOOK_PORT` are exported in the environment.
+1. Verify `AGY_WEBHOOK_URL` and `AGY_WEBHOOK_PORT` (or the legacy `CTI_WEBHOOK_URL` / `CTI_WEBHOOK_PORT`) are exported in the environment.
 2. Confirm the host port is reachable externally from Telegram IP addresses.
 3. Check `bridge.log` for webhook registration results.
 4. Verify the secret token matches between Telegram registration and local receiver.
@@ -599,22 +620,25 @@ If running in webhook receiver mode:
 | Replies land on the wrong machine, or intermittently vanish | Same cause as above: two instances splitting the update stream between them. | As above. Confirm only one host is live before investigating anything else. |
 | `agy CLI not found on PATH` | `agy` is missing from systemd PATH. | Ensure `agy` is in `~/.local/bin` or update `Environment=PATH=...` in the service file and run `daemon-reload`. |
 | `agy error (exit <code>)` | Backend CLI failed (expired OAuth, invalid model, prompt error). | Check full stderr in `bridge.log`; re-run `agy` interactively or fix model string in `config.json`. |
-| `agy timed out after 900.0s` | Turn ran for >15 minutes and was terminated. | If long turns are expected, adjust `AGY_TIMEOUT_S` in `src/turn.py`. |
+| `agy timed out ...` / print timeout | The turn exceeded the chat's `/timeout` (agy's `--print-timeout` exits 3). | Raise it per chat: `/timeout 30m`, `/timeout 1h30m`, or `/timeout 0` for unlimited. |
+| `agy acp failed to start (...); falling back to print mode` | `agy acp` missing (agy < 1.5), not logged in, or crashing at startup. | Run `agy acp --help` and `agy` interactively; the bridge keeps working in print mode until restarted. Set `agy.backend` to `print` to silence it. |
+| `agy acp exited; restarting` / `agy acp restarted N times ... giving up` | The shared ACP process crashed. In-flight turns fail with a retryable error and resume their conversation on the restarted process; after 3 starts in 60s, turns use print mode. | Check the logged stderr tail; restart the bridge once the cause is fixed. |
+| Turn waits on `🔐 agy asks for permission` | `ask` mode, or an action `auto` mode won't approve on its own (ACP backend). | Tap a button on the status message; unanswered requests are denied after `agy.permission_timeout`. |
 | Bridge replies with `(empty reply)` | `agy` exited 0 without printing text. | Test the command manually in `~/.antigravity/bridge/chats/<chat_id>`. |
-| Telegram replies truncated | Output exceeds Telegram's 4096 character limit. | The bridge auto-splits messages at newlines. Extremely long blocks are hard-chunked. |
+| Telegram replies split | Output exceeds Telegram's 4096 UTF-16 unit limit. | The bridge splits at paragraphs/lines (measured in UTF-16, so emoji count double) and closes/reopens code fences across chunks. |
 | Leaked token in git history | Token was accidentally committed. | Revoke token in BotFather, update `config.json`, and scrub git history with `git filter-repo`. |
 
 ### Windows-Specific Failure Modes
 
 | Symptom / Log Error | Root Cause | Solution |
 |---|---|---|
-| `uv not on PATH — the bridge plugin tool cannot launch` | `antigravity-extension.json` invokes the tool via `uv run`. | Install uv and confirm it is on `PATH` in the shell agy launches from. |
+| `uv not on PATH — the bridge plugin tool cannot launch` | The `bin/agy-telegram-bridge*` wrappers fall back to `uv run` when `.venv` is missing. | Re-run `install.ps1` (creates `.venv`), or install uv and put it on `PATH`. |
 | Task shows `Ready` but the bot is silent | The at-logon trigger has not fired since the last sign-in. | `Start-ScheduledTask -TaskName AntigravityTelegramBridge` |
 | Bridge stops when you sign out | The task runs under an interactive token by design. | Stay signed in, or use a Linux host for unattended operation. |
 | `LastTaskResult` is non-zero immediately after start | The daemon exited at startup — usually a missing or invalid `config.json`. | Run the self-test: `'{"action":"setup"}' \| .venv\Scripts\python.exe -m src.control` |
-| `agy timed out` leaves stray `agy.exe` processes | `taskkill /T` could not reach part of the tree. | `Get-Process agy \| Stop-Process -Force`, then check `bridge.log` for the timeout. |
+| Stray `python.exe` / `agy.exe` after stopping | `Stop-ScheduledTask` only ends the uv launcher stub. | Use `stop.ps1`, which walks the process tree; it exits 1 if anything survives. | `Get-Process agy \| Stop-Process -Force`, then check `bridge.log` for the timeout. |
 | `bash: install.sh: /bin/bash^M: bad interpreter` (on Linux, after a Windows checkout) | Line endings were rewritten to CRLF. | `.gitattributes` pins `*.sh` to LF. Re-clone, or run `git add --renormalize .`. |
-| Webhook stays registered after stopping | `Stop-ScheduledTask` kills the process before cleanup runs. | Deregister manually, or stop via `'{"action":"stop"}'` and accept the same limitation. |
+| Webhook stays registered after stopping | `stop.ps1` / `Stop-ScheduledTask` kill the process before cleanup runs. | Deregister manually (`deleteWebhook`); the next start re-registers or clears it. |
 
 ---
 
@@ -623,7 +647,7 @@ If running in webhook receiver mode:
 To update from the repository:
 
 ```sh
-cd ~/.gemini/extensions/antigravity-telegram-bridge
+cd ~/agyTele
 git pull
 bash install.sh   # Idempotent: updates dependencies and re-renders service unit
 systemctl --user restart antigravity-telegram-bridge.service
@@ -632,7 +656,7 @@ systemctl --user restart antigravity-telegram-bridge.service
 On Windows:
 
 ```powershell
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+cd $HOME\agyTele
 git pull
 powershell -ExecutionPolicy Bypass -File .\install.ps1   # Idempotent: re-registers the task
 Stop-ScheduledTask -TaskName AntigravityTelegramBridge -ErrorAction SilentlyContinue
@@ -652,7 +676,7 @@ rm -f ~/.config/systemd/user/antigravity-telegram-bridge.service
 systemctl --user daemon-reload
 
 # Remove extension code and runtime state
-rm -rf ~/.gemini/extensions/antigravity-telegram-bridge ~/.antigravity/bridge
+rm -rf ~/agyTele ~/.antigravity/bridge
 ```
 
 On Windows:
@@ -668,7 +692,7 @@ foreach ($v in 'AGY_BRIDGE_LOG_FILE','AGY_BRIDGE_HEALTH_PORT','PYTHONUNBUFFERED'
 }
 
 # Remove extension code and runtime state
-Remove-Item -Recurse -Force $HOME\.gemini\extensions\antigravity-telegram-bridge, $HOME\.antigravity\bridge
+Remove-Item -Recurse -Force $HOME\agyTele, $HOME\.antigravity\bridge
 ```
 
 ### Temporary Pause
@@ -715,11 +739,10 @@ systemctl --user enable --now antigravity-telegram-bridge.service
 Assumes `agy` and `uv` are already installed and `agy` is authenticated.
 
 ```powershell
-# 1. Clone anywhere. On Windows the location is NOT fixed - install.ps1 uses
-#    $PSScriptRoot. Use ~\.gemini\extensions\ only if you also want the
-#    in-agy `bridge` tool, which agy discovers by scanning that directory.
-git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+# 1. Clone anywhere - install.ps1 uses $PSScriptRoot and links the checkout
+#    into ~\.gemini\config\plugins\telegram-bridge for the agy skill.
+git clone https://github.com/Dattebayo2505/agyTele.git $HOME\agyTele
+cd $HOME\agyTele
 
 # 2. Install - builds a fresh venv and registers the task with this
 #    machine's paths and user account.
@@ -727,7 +750,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 # 3. Recreate the config (it is gitignored, so the clone does not include it)
 Copy-Item config.example.json config.json
-icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+icacls config.json /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(R,W)"
 notepad config.json
 
 # 4. Sign out and back in, so the task picks up the user-scoped environment
@@ -752,11 +775,11 @@ Start-ScheduledTask -TaskName AntigravityTelegramBridge
 
 ### Setup on a second Linux machine
 
-Identical, except `install.sh` **requires** the canonical location and exits 2 otherwise:
+Identical; `install.sh` also works from any clone location:
 
 ```sh
-git clone https://github.com/DiM3NT0R/agy-to-tg.git ~/.gemini/extensions/antigravity-telegram-bridge
-cd ~/.gemini/extensions/antigravity-telegram-bridge
+git clone https://github.com/Dattebayo2505/agyTele.git ~/agyTele
+cd ~/agyTele
 bash install.sh
 
 cp config.example.json config.json
@@ -771,7 +794,7 @@ loginctl enable-linger $USER    # so it survives logout
 
 1. **Stop the old host first** — this is the step that prevents the `getUpdates` conflict:
    ```powershell
-   Stop-ScheduledTask -TaskName AntigravityTelegramBridge   # Windows
+   .\stop.ps1                                                # Windows (kills the full process tree)
    ```
    ```sh
    systemctl --user stop antigravity-telegram-bridge.service   # Linux
@@ -808,8 +831,8 @@ host to re-process or skip messages. The bridge recreates each chat's entry on f
 ### Publishing
 
 ```sh
-cd ~/.gemini/extensions/antigravity-telegram-bridge
-git remote add origin https://github.com/YOUR_USER/agy-to-im.git
+cd ~/agyTele
+git remote add origin https://github.com/<your-account>/agyTele.git
 git push -u origin main
 ```
 
@@ -834,11 +857,11 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 
 ```
                                ┌─────────────────────────────────────────┐
-                               │  ~/.gemini/extensions/                  │
-                               │   antigravity-telegram-bridge/          │
-                               │   antigravity-extension.json            │   ← agy plugin manifest
-       agy CLI session ───────▶│   src/control.py "bridge"               │     (start/stop/status/logs)
-                               │     tool dispatcher                     │
+                               │  <checkout>  (linked as                 │
+                               │   ~/.gemini/config/plugins/             │
+                               │   telegram-bridge)  plugin.json         │   ← agy plugin manifest
+       agy CLI session ───────▶│   telegram-bridge skill → bin/ wrapper  │     (start/stop/status/logs/setup)
+                               │     → src/control.py dispatcher         │
                                └────────────────────┬────────────────────┘
                                                     │ systemctl --user  (Linux)
                                                     │ schtasks          (Windows)
@@ -849,8 +872,8 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
                                │                                         │
        Telegram Phone ────────▶│  • Polls getUpdates / Webhook receiver  │
                                │  • Authentication & Rate Limiting       │
-                               │  • Spawns agy subprocess                │── agy -p "<prompt>"
-                               │  • Formats & sends replies              │           --continue/--new-project
+                               │  • Spawns agy subprocess                │── agy -p --output-format stream-json
+                               │  • Formats & sends replies              │       --mode … --conversation <id>
                                │                                         │
                                │  State: ~/.antigravity/bridge/          │
                                │    state.json (chat sessions)           │
@@ -865,6 +888,9 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 | `src/state.py` | Atomic JSON state management (`state.json`) |
 | `src/telegram.py` | Telegram HTTP client, message chunking, authorization helpers |
 | `src/agy_runner.py` | Builds argv and spawns `agy` CLI subprocess |
+| `src/acp_client.py` | Persistent `agy acp` JSON-RPC client: process supervision/restart, sessions, agent→client requests |
+| `src/acp_runner.py` | One turn over ACP → `AgyResult` (settings, streaming, cancel/timeout) |
+| `src/acp_permissions.py` | Telegram approval buttons for `session/request_permission` |
 | `src/commands.py` | Slash command dispatching and inline keyboard callbacks |
 | `src/turn.py` | Per-turn execution lifecycle with typing indicator heartbeat |
 | `src/daemon.py` | Main polling/webhook loop and message orchestration |

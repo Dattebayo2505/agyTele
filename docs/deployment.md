@@ -37,12 +37,11 @@ Message [@userinfobot](https://t.me/userinfobot). It replies with your numeric u
 ## Step 3 — Clone
 
 ```sh
-git clone https://github.com/hah23255/agy-to-im.git \
-  ~/.gemini/extensions/antigravity-telegram-bridge
-cd ~/.gemini/extensions/antigravity-telegram-bridge
+git clone https://github.com/Dattebayo2505/agyTele.git ~/agyTele
+cd ~/agyTele
 ```
 
-The clone target matters: `~/.gemini/extensions/` is where `agy` looks for plugins.
+Any clone location works. `install.sh` registers the checkout as an agy plugin by linking it into `~/.gemini/config/plugins/telegram-bridge` (agy's user plugin directory; `~/.gemini/extensions/` is obsolete since agy 1.5). You can check the manifest with `agy plugin validate . --strict --json`.
 
 ## Step 4 — Configure
 
@@ -83,8 +82,11 @@ The installer:
 1. Creates `~/.antigravity/bridge/{logs,runtime,chats}/`.
 2. Builds a Python venv at `.venv/` (skipped if already present).
 3. Installs the project in editable mode via `uv pip install -e .`.
-4. Renders the systemd user unit from the template.
-5. Reloads the user systemd manager and enables the unit.
+4. Links the checkout into `~/.gemini/config/plugins/telegram-bridge` (skipped if something else is already there).
+5. Renders the systemd user unit and the logrotate config (for your user and home) from the templates.
+6. Reloads the user systemd manager and enables the unit.
+
+Without uv, build `.venv` yourself first (`python3 -m venv .venv && .venv/bin/pip install -e .`, or a conda/mamba env plus `pip install -e .`) and render `systemd/antigravity-telegram-bridge.service.template` by hand, replacing `__HOME__`, `__PLUGIN_DIR__` and `__VENV_PYTHON__`.
 
 It does **not** start the service.
 
@@ -94,7 +96,7 @@ It does **not** start the service.
 echo '{"action":"setup"}' | .venv/bin/python -m src.control | python3 -m json.tool
 ```
 
-Expected output includes `✓` lines for config, `agy` CLI, `agy` auth dir, and Telegram token.
+Expected output includes `✓` lines for config, `agy` CLI, `uv`, `agy` auth dir, and Telegram token. `bash bin/agy-telegram-bridge setup` does the same. The token is never printed.
 
 ## Step 7 — Start
 
@@ -150,11 +152,13 @@ holds `agy`'s OAuth token in `%USERPROFILE%\.gemini\antigravity-cli`.
 ### Install
 
 ```powershell
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
+git clone https://github.com/Dattebayo2505/agyTele.git $HOME\agyTele
+cd $HOME\agyTele
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Copy-Item config.example.json config.json
-icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
+# Owner-only ACL by SID (re-running install.ps1 also applies it):
+icacls config.json /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(R,W)"
 notepad config.json
 ```
 
@@ -168,14 +172,19 @@ Get-ScheduledTask -TaskName AntigravityTelegramBridge | Select-Object State
 
 ### What gets registered
 
-`install.ps1` renders `windows/antigravity-telegram-bridge.task.xml` and registers it as
-`AntigravityTelegramBridge`. The task declares:
+`install.ps1` installs the project with `uv pip install -e .` (removing any stale `agytele.pth`
+from older installers), links the checkout into `~/.gemini/config/plugins/telegram-bridge`
+(a junction; no admin rights needed), then renders `windows/antigravity-telegram-bridge.task.xml`
+and registers it as `AntigravityTelegramBridge`. `<RegistrationInfo>` gets `<Author>`
+(`$env:USERDOMAIN\$env:USERNAME`) and `<Date>` (registration time); every substituted value is
+XML-escaped. The task runs `.venv\Scripts\pythonw.exe` with `<Hidden>true</Hidden>`, so no
+console window appears. The task declares:
 
 | Setting | Value | Linux counterpart |
 |---|---|---|
 | Trigger | At logon, current user | `WantedBy=default.target` + `loginctl enable-linger` |
 | `ExecutionTimeLimit` | `PT0S` (none) | no systemd equivalent needed |
-| `RestartOnFailure` | every 5 min, up to 99 times | `Restart=on-failure`, `RestartSec=5s` |
+| `RestartOnFailure` | every 1 min, up to 999 times | `Restart=on-failure`, `RestartSec=5s` |
 | `MultipleInstancesPolicy` | `IgnoreNew` | `Type=simple`, one instance |
 | `RunLevel` | `LeastPrivilege` | user unit, unprivileged |
 
@@ -203,8 +212,10 @@ Changing any of these requires signing out and back in, or re-running `install.p
   `RestrictNamespaces`, …) have no Scheduled Task equivalent. The Windows deployment runs the
   daemon — and therefore `agy --dangerously-skip-permissions` — with the full privileges of
   your user account. Treat `allowed_user_ids` as the only real boundary.
-- **Stopping is not graceful.** `Stop-ScheduledTask` terminates the process outright, so the
-  webhook is not deregistered. See the warning in [`operations.md`](operations.md#windows-scheduled-task-commands).
+- **Stopping is not graceful.** `Stop-ScheduledTask` and `stop.ps1` terminate the process tree
+  outright, so the webhook is not deregistered. Use `stop.ps1` rather than `Stop-ScheduledTask`
+  alone: uv's `.venv\Scripts\python.exe` is a launcher stub, and only `stop.ps1` walks the
+  process tree to kill the real interpreter (and any `agy` children) behind it. See the warning in [`operations.md`](operations.md#windows-scheduled-task-commands).
 
 Day-to-day start/stop/status/logs commands live in [`operations.md`](operations.md#windows-scheduled-task-commands).
 

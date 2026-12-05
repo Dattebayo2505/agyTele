@@ -8,7 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.agy_options import ACCEPTED_MODES, normalize_mode
+from src.agy_options import (
+    ACCEPTED_MODES,
+    DEFAULT_PERMISSION_TIMEOUT,
+    is_valid_duration,
+    normalize_mode,
+)
 from src.strings import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
 
 
@@ -17,6 +22,8 @@ class ConfigError(Exception):
 
 
 _MODEL_RE = re.compile(r"^[a-zA-Z0-9._][a-zA-Z0-9._\-]*$")
+# "acp": persistent `agy acp` client (default); "print": one `agy -p` process per turn.
+BACKENDS: tuple[str, ...] = ("acp", "print")
 
 
 @dataclass(frozen=True)
@@ -31,7 +38,9 @@ class AgyConfig:
     chats_root: str = ""
     default_workdir: str = ""
     model: str = ""
-    mode: str = "auto"  # "auto" | "accept-edits" | "plan" (agy --mode); legacy "code" loads as "auto"
+    mode: str = "auto"  # "auto" | "accept-edits" | "plan" | "ask"; legacy "code" loads as "auto"
+    backend: str = "acp"  # see BACKENDS
+    permission_timeout: str = DEFAULT_PERMISSION_TIMEOUT  # auto-deny unanswered ACP approvals
 
 
 @dataclass(frozen=True)
@@ -134,6 +143,19 @@ def load_config(path: Path) -> Config:
     # "" means "agy default", which the bridge pins to auto for deterministic argv.
     mode = mode or "auto"
 
+    backend = a_raw.get("backend")
+    if backend is None:
+        backend = "acp"
+    if not isinstance(backend, str) or backend.strip().lower() not in BACKENDS:
+        raise ConfigError(f"agy.backend must be one of {list(BACKENDS)}, got {backend!r}")
+    backend = backend.strip().lower()
+
+    permission_timeout = _opt_str(a_raw, "permission_timeout", "agy") or DEFAULT_PERMISSION_TIMEOUT
+    if not is_valid_duration(permission_timeout):
+        raise ConfigError(
+            "agy.permission_timeout must be a duration like 5m, 90s or 0 (wait for the turn timeout)"
+        )
+
     language = raw.get("language")
     if language is None:
         language = DEFAULT_LANGUAGE
@@ -154,5 +176,7 @@ def load_config(path: Path) -> Config:
             default_workdir=_opt_str(a_raw, "default_workdir", "agy"),
             model=model,
             mode=mode,
+            backend=backend,
+            permission_timeout=permission_timeout,
         ),
     )

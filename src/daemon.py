@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from src import platform_compat as compat
 from src.agy_runner import AgyResult
+from src import acp_client
 from src.commands import BridgeReply, handle_callback, handle_text_command
 from src.config import Config, load_config
 from src.health import memory_healthy, record_error, record_latency, record_turn, start_server
@@ -123,6 +124,33 @@ def _detect_agy_version(agy_path: str) -> str:
     except Exception as err:
         LOG.warning("agy --version failed: %s", err)
     return "unknown"
+
+
+async def _start_acp_backend(cfg: Config, agy_path: str, chats_root: Path) -> acp_client.AcpClient | None:
+    """Start the shared `agy acp` process when configured; None means print mode.
+
+    A failed start is logged and the bridge keeps working in print mode.
+    """
+    if cfg.agy.backend != "acp":
+        return None
+    client = acp_client.AcpClient(agy_path, cwd=str(chats_root))
+    try:
+        await client.start()
+    except acp_client.AcpStartError as err:
+        LOG.error("agy acp failed to start (%s); falling back to print mode", err)
+        await client.close()
+        return None
+    acp_client.set_active_client(client)
+    return client
+
+
+async def _stop_acp_backend(client: acp_client.AcpClient | None) -> None:
+    acp_client.set_active_client(None)
+    if client is not None:
+        try:
+            await client.close()
+        except Exception as err:  # noqa: BLE001 - shutdown must continue
+            LOG.warning("agy acp shutdown failed: %s", err)
 
 
 def _peek_chat_state(state: State, chat_id: int, chats_root: Path) -> tuple[ChatState, bool]:
@@ -808,9 +836,9 @@ def main() -> None:
                     agy_path=agy_path,
                 )
                 LOG.info(
-                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s",
+                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s",
                     info.bot_username, info.agy_version, chats_root,
-                    cfg.agy.mode, cfg.agy.model or "(default)",
+                    cfg.agy.mode, cfg.agy.model or "(default)", cfg.agy.backend,
                 )
 
                 if wh_url:
@@ -841,6 +869,8 @@ def main() -> None:
                         except Exception:
                             pass
 
+                await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
+                acp = await _start_acp_backend(cfg, agy_path, chats_root)
                 try:
                     await run(
                         cfg=cfg, state_path=state_path, chats_root=chats_root,
@@ -848,6 +878,8 @@ def main() -> None:
                         webhook_mode=webhook_mode,
                     )
                 finally:
+                    # run() has already cancelled in-flight turns, so no prompt is left mid-flight.
+                    await _stop_acp_backend(acp)
                     if wh_task is not None:
                         await _cancel_and_wait(wh_task)
                     if wh_url and webhook_mode:

@@ -1,4 +1,4 @@
-"""Turn execution — agy print-mode invocation."""
+"""Turn execution — one agy turn over the ACP or print backend, with inline status."""
 from __future__ import annotations
 
 import asyncio
@@ -11,12 +11,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import agy_usage
+from src import acp_client, acp_permissions, agy_usage
+from src.acp_client import AcpStartError
+from src.acp_runner import run_agy_acp
 from src.agy_options import (
+    DEFAULT_PERMISSION_TIMEOUT,
     DEFAULT_PRINT_TIMEOUT,
     is_valid_conversation_id,
     normalize_duration_flag,
     outer_timeout_seconds,
+    parse_duration_seconds,
 )
 from src.agy_runner import AgyResult, run_agy
 from src.skills_gate import gate_prompt
@@ -308,6 +312,8 @@ class StatusUpdater:
         self.start_time = time.perf_counter()
         self.spinner = ["🕛", "🕐", "🕑", "🕒", "🕓", "🕔", "🕕", "🕖", "🕗", "🕘", "🕙", "🕚"]
         self.tick = 0
+        # Permission prompts shown on top of the status, oldest first: key -> (text, button rows).
+        self._overlays: dict[str, tuple[str, list[list[dict]]]] = {}
         self.ticker_task = asyncio.create_task(self._ticker())
 
     async def _ticker(self):
@@ -334,6 +340,21 @@ class StatusUpdater:
                 self._delayed_edit(new_text, self.min_interval - elapsed)
             )
 
+    async def set_overlay(self, key: str, text: str, rows: list[list[dict]]) -> None:
+        """Show `text` and extra buttons above Stop until clear_overlay(key); edits at once."""
+        if self.closed:
+            return
+        self._overlays[key] = (text, rows)
+        await self._edit()
+
+    async def clear_overlay(self, key: str, note: str = "") -> None:
+        """Remove an overlay; `note` (e.g. the decision) becomes the status text."""
+        self._overlays.pop(key, None)
+        if note:
+            self.current_text = note
+        if not self.closed:
+            await self._edit()
+
     async def _delayed_edit(self, text: str, delay: float):
         # `text` is kept for signature compatibility; the newest text is always shown.
         await asyncio.sleep(delay)
@@ -354,12 +375,15 @@ class StatusUpdater:
                 m = elapsed // 60
                 s = elapsed % 60
                 body = self.current_text if text is None else text
+                rows: list[list[dict]] = []
+                if self._overlays:
+                    body, rows = next(iter(self._overlays.values()))
                 display_text = f"{spin} [{m:02d}:{s:02d}] {body}"
                 await self.tg.edit_message_text(
                     self.chat_id,
                     self.message_id,
                     display_text,
-                    keyboard=[[{"text": t("btn_stop"), "callback_data": f"stop_turn:{self.chat_id}"}]]
+                    keyboard=[*rows, [{"text": t("btn_stop"), "callback_data": f"stop_turn:{self.chat_id}"}]]
                 )
             except Exception:
                 pass
@@ -523,9 +547,20 @@ async def execute_agy(
             tool = su.get("tool_name")
             tool = tool if isinstance(tool, str) and tool else "unknown"
             extra = _tool_status_extra(tool, su.get("tool_info"))
-            await updater.update(t("executing_tool", tool=tool, extra=extra))
+            key = "executing_subagent" if su.get("subagent") is True else "executing_tool"
+            await updater.update(t(key, tool=tool, extra=extra))
         elif stype == "agent_response" and state == "ACTIVE":
             await updater.update(t("composing_reply"))
+        elif stype == "thinking" and state == "ACTIVE":
+            await updater.update(t("thinking"))
+
+    permission_timeout = _permission_timeout_seconds(cfg)
+
+    async def on_permission(params: dict) -> dict:
+        return await acp_permissions.ask(
+            params, tg=tg, chat_id=chat_id, updater=updater, timeout_s=permission_timeout,
+            message_thread_id=msg.message_thread_id,
+        )
 
     hb_stop = asyncio.Event()
     hb_task = asyncio.create_task(_heartbeat(tg, chat_id, msg.message_thread_id, hb_stop))
@@ -544,6 +579,7 @@ async def execute_agy(
             stop_event=stop_event,
             on_event=handle_event,
             updater=updater,
+            on_permission=on_permission,
         )
         if result.exit_code != 0:
             LOG.error("agy exited with %d. stderr: %s", result.exit_code,
@@ -651,6 +687,19 @@ _INVALID_MODEL_RE = re.compile(
 _NON_RETRYABLE_EXIT_CODES = (0, 2, 3, 124, 130)
 
 
+def _backend(cfg: "Config") -> str:
+    return getattr(cfg.agy, "backend", "print")
+
+
+def _permission_timeout_seconds(cfg: "Config") -> float | None:
+    """Auto-deny delay for approval buttons; None (``0``) waits for the turn timeout."""
+    raw = getattr(cfg.agy, "permission_timeout", "") or DEFAULT_PERMISSION_TIMEOUT
+    try:
+        return parse_duration_seconds(raw)
+    except ValueError:
+        return parse_duration_seconds(DEFAULT_PERMISSION_TIMEOUT)
+
+
 def _error_haystack(result: "AgyResult") -> str:
     return f"{result.error or ''} {result.stderr or ''} {result.text or ''}".lower()
 
@@ -719,6 +768,7 @@ async def _run_agy_with_retry(
     stop_event: asyncio.Event,
     on_event: object,
     updater: object,
+    on_permission: object = None,
 ) -> "AgyResult":
     """Run agy, retrying on transient errors and server busy.
 
@@ -740,20 +790,42 @@ async def _run_agy_with_retry(
     model = cs.model or cfg.agy.model
 
     while True:
-        result = await run_agy(
-            prompt=prompt,
-            chat_dir=cs.chat_dir,
-            has_session=cs.has_session,
-            model=model,
-            mode=cs.mode or cfg.agy.mode,
-            agy_path=agy_path,
-            timeout=outer_timeout,
-            effort=cs.effort,
-            print_timeout=print_timeout,
-            conversation_id=cs.conversation_id if cs.has_session else "",
-            on_event=on_event,
-            stop_event=stop_event,
-        )
+        result = None
+        client = acp_client.get_active_client() if _backend(cfg) == "acp" else None
+        if client is not None:
+            try:
+                result = await run_agy_acp(
+                    client,
+                    prompt,
+                    chat_dir=cs.chat_dir,
+                    has_session=cs.has_session,
+                    model=model,
+                    mode=cs.mode or cfg.agy.mode,
+                    effort=cs.effort,
+                    conversation_id=cs.conversation_id if cs.has_session else "",
+                    # The chat's /timeout is the turn limit itself; ACP cancels cleanly on expiry.
+                    timeout=parse_duration_seconds(print_timeout),
+                    on_event=on_event,
+                    stop_event=stop_event,
+                    on_permission=on_permission,
+                )
+            except AcpStartError as exc:
+                LOG.error("agy acp unavailable (%s); using print mode for this turn", exc)
+        if result is None:
+            result = await run_agy(
+                prompt=prompt,
+                chat_dir=cs.chat_dir,
+                has_session=cs.has_session,
+                model=model,
+                mode=cs.mode or cfg.agy.mode,
+                agy_path=agy_path,
+                timeout=outer_timeout,
+                effort=cs.effort,
+                print_timeout=print_timeout,
+                conversation_id=cs.conversation_id if cs.has_session else "",
+                on_event=on_event,
+                stop_event=stop_event,
+            )
 
         if cs.has_session and _is_conversation_not_found(result):
             # Forget the stale ID so the next message starts a fresh session.

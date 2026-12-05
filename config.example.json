@@ -9,6 +9,8 @@
     "chats_root": "",
     "default_workdir": "",
     "model": "",
-    "mode": "auto"
+    "mode": "auto",
+    "backend": "acp",
+    "permission_timeout": "5m"
   }
 }

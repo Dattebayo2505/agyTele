@@ -9,7 +9,7 @@
 
 A lightweight Telegram bridge for interacting with the [Antigravity CLI (agy)](https://antigravity.google) directly from your messenger. Tested against `agy` 1.5.25.
 
-Forked and optimized for `agy`. The core feature is strict session isolation. A dedicated working directory and an independent `agy` process are spawned for each chat (or supergroup topic). Sessions do not overlap, and context is preserved across messages.
+Forked and optimized for `agy`. The core feature is strict session isolation. Each chat (or supergroup topic) gets a dedicated working directory and its own agy session, served by an isolated agy worker process. Sessions do not overlap, and context is preserved across messages.
 
 **Stack & Features:** Python 3.11–3.14, systemd `--user` (Linux) or a per-user Scheduled Task (Windows), background FIFO queueing, webhooks.
 
@@ -97,7 +97,7 @@ With conda, point the service at the env's interpreter (`$CONDA_PREFIX/bin/pytho
 The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/agy-telegram-bridge` (`.ps1` / `.cmd` on Windows). The wrapper prefers `.venv`'s Python and only falls back to `uv run`, so uv is not required at runtime if `.venv` exists.
 
 ### Modes, effort and timeouts
-* `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`. `plan` runs without `--dangerously-skip-permissions`.
+* `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message; unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
 * `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
@@ -109,7 +109,7 @@ The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/
 * `/stop` — Stop the running turn.
 * `/reset` — Force terminate the current session and start fresh.
 * `/status` (`/info`) — Session summary, memory usage, and working directory path.
-* `/thinking` — Info on thinking-process display (`agy -p` does not stream thoughts).
+* `/thinking` — Info on thinking-process display.
 * `/image on|off` — Toggle image processing.
 * `/files` — List files in the session's inbox. `/files clean` purges them.
 * `/queue` — Internal message queue statistics.
@@ -125,17 +125,28 @@ The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/
 | `AGY_BRIDGE_MEMORY_DIR` | `~/.antigravity/bridge/memory` | Per-chat OKF memory (kept out of your repos). |
 | `AGY_WEBHOOK_URL` / `AGY_WEBHOOK_PORT` | unset / `8080` | Enable webhook mode. The legacy names `CTI_WEBHOOK_URL` / `CTI_WEBHOOK_PORT` still work. |
 
+### agy backend (`agy.backend`)
+
+| Value | Behavior |
+|---|---|
+| `"acp"` (default) | One persistent `agy acp --process-per-session` process (Agent Client Protocol, JSON-RPC over stdio). Each chat's conversation is an ACP session with `cwd` = the chat folder, served by its own agy worker process. Enables approval buttons, clean `/stop` (`session/cancel`), and streamed tool/subagent status. If `agy acp` can't start, the bridge logs an error and uses print mode instead. |
+| `"print"` | One `agy -p --output-format stream-json` process per turn (the pre-0.2 behavior). |
+
+Conversation IDs are shared between the two backends, so switching keeps each chat's history. Other `agy` keys: `agy.permission_timeout` (duration, default `"5m"`; `"0"` waits until the turn timeout).
+
 ### Architecture
 
 An asynchronous Python daemon maintains a long-polling connection with Telegram (or listens via webhooks).
-Incoming messages are pushed to a FIFO queue. The daemon extracts context (chat_id, topic) and spawns a child `agy -p --output-format stream-json` process. The event stream is parsed and the answer is proxied back to Telegram.
+Incoming messages are pushed to a FIFO queue. The daemon extracts context (chat_id, topic) and sends the prompt to agy: over the shared `agy acp` connection (default) or by spawning `agy -p --output-format stream-json` (print backend). Streamed events drive the status message, and the answer is proxied back to Telegram.
 
 ```mermaid
 flowchart LR
     TG[Telegram API] <-->|long-poll / webhook| Bridge[Daemon]
     Bridge <-->|state.json| State[("Local State")]
-    Bridge -->|subprocess| Agy[agy CLI]
-    Agy -->|stream-json| Bridge
+    Bridge <-->|ACP JSON-RPC, stdio| Acp[agy acp front process]
+    Acp --> W1[worker: chat A]
+    Acp --> W2[worker: chat B]
+    Bridge -.->|print fallback| Agy[agy -p]
 ```
 
 ### Troubleshooting
@@ -239,7 +250,7 @@ pip install -e .
 Плагин agy (`plugin.json`) добавляет навык `telegram-bridge`, который запускает `bin/agy-telegram-bridge` (`.ps1` / `.cmd` в Windows). Обертка использует Python из `.venv` и лишь при его отсутствии — `uv run`, так что при наличии `.venv` uv во время работы не нужен.
 
 ### Режимы, effort и таймауты
-* `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`. `plan` запускается без `--dangerously-skip-permissions`.
+* `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` и `ask` никогда не одобряют действия автоматически. С бэкендом ACP режим `ask` (и всё, что `auto` не решает сам) показывает кнопки **Разрешить один раз / Разрешать всегда / Отклонить** на статусном сообщении; без ответа запрос отклоняется через `agy.permission_timeout` (по умолчанию `5m`). В режиме print `ask` просто убирает `--dangerously-skip-permissions`.
 * `/effort low|medium|high|xhigh|max` (поддержка зависит от модели; модель по умолчанию — `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
@@ -251,7 +262,7 @@ pip install -e .
 * `/stop` — остановить текущий запрос.
 * `/reset` — принудительно завершить текущую сессию и начать новую с чистого листа.
 * `/status` (`/info`) — сводка по сессии, потреблению памяти и пути к рабочей директории.
-* `/thinking` — о показе хода размышлений (`agy -p` не передает мысли).
+* `/thinking` — о показе хода размышлений.
 * `/image on|off` — включить/отключить обработку изображений.
 * `/files` — список файлов во входящей директории сессии. `/files clean` — очистка.
 * `/queue` — статистика внутренней очереди сообщений.
@@ -267,16 +278,27 @@ pip install -e .
 | `AGY_BRIDGE_MEMORY_DIR` | `~/.antigravity/bridge/memory` | OKF-память чатов (вне ваших репозиториев). |
 | `AGY_WEBHOOK_URL` / `AGY_WEBHOOK_PORT` | не задана / `8080` | Режим вебхуков. Старые имена `CTI_WEBHOOK_URL` / `CTI_WEBHOOK_PORT` тоже работают. |
 
+### Бэкенд agy (`agy.backend`)
+
+| Значение | Поведение |
+|---|---|
+| `"acp"` (по умолчанию) | Один постоянный процесс `agy acp --process-per-session` (Agent Client Protocol, JSON-RPC через stdio). Диалог каждого чата — отдельная ACP-сессия с `cwd` = папка чата, которую обслуживает собственный рабочий процесс agy. Дает кнопки подтверждения, чистый `/stop` (`session/cancel`) и статус инструментов/субагентов. Если `agy acp` не запускается, мост пишет ошибку в лог и работает в режиме print. |
+| `"print"` | Отдельный процесс `agy -p --output-format stream-json` на каждый ход (поведение до 0.2). |
+
+ID диалогов общие для обоих бэкендов, поэтому переключение сохраняет историю чатов. Еще один ключ: `agy.permission_timeout` (длительность, по умолчанию `"5m"`; `"0"` — ждать до таймаута хода).
+
 ### Архитектура работы
 Под капотом крутится асинхронный демон на Python, который держит long-polling соединение с Telegram (или слушает вебхуки).
-При получении сообщения демон ставит его в FIFO-очередь, извлекает нужный контекст (chat_id, тему) и спавнит дочерний процесс `agy -p --output-format stream-json`. Поток событий разбирается, и ответ отправляется обратно в Telegram.
+При получении сообщения демон ставит его в FIFO-очередь, извлекает нужный контекст (chat_id, тему) и отправляет промпт в agy: через общее соединение `agy acp` (по умолчанию) или запуская `agy -p --output-format stream-json` (бэкенд print). Поток событий обновляет статусное сообщение, и ответ отправляется обратно в Telegram.
 
 ```mermaid
 flowchart LR
     TG[Telegram API] <-->|long-poll / webhook| Bridge[Daemon]
     Bridge <-->|state.json| State[("Local State")]
-    Bridge -->|subprocess| Agy[agy CLI]
-    Agy -->|stream-json| Bridge
+    Bridge <-->|ACP JSON-RPC, stdio| Acp[agy acp front process]
+    Acp --> W1[worker: chat A]
+    Acp --> W2[worker: chat B]
+    Bridge -.->|print fallback| Agy[agy -p]
 ```
 
 ### Траблшутинг

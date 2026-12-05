@@ -1,0 +1,237 @@
+"""A tiny stand-in for `agy acp`, speaking newline-delimited JSON-RPC 2.0 on stdio.
+
+Message shapes follow real `agy acp` 1.5.25 traffic. Behavior is driven by the
+prompt text (first word):
+
+  hello            stream "Hello " + "world", end_turn with usage
+  tool             tool_call + tool_call_update, then text
+  subagent         a tool call named invoke_subagent
+  slow             one chunk, then wait for session/cancel -> stopReason cancelled
+  permission       session/request_permission round trip; replies with the outcome
+  elicit           unknown agent->client request; replies with the error code it got
+  crash            one chunk, then the process exits
+  error            session/prompt returns a JSON-RPC error
+  settings         reply with the session's current model/mode/thought level
+
+Session ids starting with "missing" can't be resumed or loaded; "loadonly-" ids
+can only be loaded (with replayed history). Every received method is appended
+to $FAKE_ACP_LOG (one per line) when set.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+
+MODELS = ["fake-model-high", "fake-model-low", "fake-model-xhigh", "other-model"]
+MODES = ["default", "accept-edits", "auto", "plan"]
+LEVELS = ["low", "medium", "high", "xhigh"]
+
+_out_lock = threading.Lock()
+_sessions: dict[str, dict] = {}
+_cancelled: dict[str, threading.Event] = {}
+_replies: dict[int, dict] = {}
+_reply_events: dict[int, threading.Event] = {}
+_next_id = [1000]
+LOG_PATH = os.environ.get("FAKE_ACP_LOG")
+
+
+def send(obj: dict) -> None:
+    with _out_lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+
+def log(method: str) -> None:
+    if LOG_PATH:
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(method + "\n")
+
+
+def update(sid: str, upd: dict) -> None:
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": upd}})
+
+
+def reply(rid, result=None, error=None) -> None:
+    msg = {"jsonrpc": "2.0", "id": rid}
+    if error is not None:
+        msg["error"] = error
+    else:
+        msg["result"] = result
+    send(msg)
+
+
+def agent_request(method: str, params: dict, timeout: float = 30.0) -> dict:
+    _next_id[0] += 1
+    rid = _next_id[0]
+    ev = threading.Event()
+    _reply_events[rid] = ev
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    ev.wait(timeout)
+    return _replies.pop(rid, {"error": {"code": 0, "message": "no reply"}})
+
+
+def session_state(sid: str, cwd: str) -> dict:
+    st = {"model": "fake-model-high", "mode": "default", "thought": "high", "cwd": cwd}
+    _sessions[sid] = st
+    return st
+
+
+def session_result(sid: str) -> dict:
+    st = _sessions[sid]
+    return {
+        "sessionId": sid,
+        "models": {"availableModels": [{"modelId": m, "name": m} for m in MODELS],
+                   "currentModelId": st["model"]},
+        "modes": {"currentModeId": st["mode"],
+                  "availableModes": [{"id": m, "name": m} for m in MODES]},
+        "configOptions": [
+            {"id": "thought_level", "type": "select", "currentValue": st["thought"],
+             "options": [{"value": v, "name": v} for v in LEVELS]},
+            {"id": "mode", "type": "select", "currentValue": st["mode"],
+             "options": [{"value": v, "name": v} for v in MODES]},
+        ],
+    }
+
+
+def usage() -> dict:
+    return {"inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 50,
+            "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": 175}
+
+
+def chunk(sid: str, text: str) -> None:
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+
+def handle_prompt(rid, params: dict) -> None:
+    sid = params.get("sessionId")
+    if sid not in _sessions:
+        reply(rid, error={"code": -32002, "message": f"Session not found: {sid}"})
+        return
+    blocks = params.get("prompt") or [{}]
+    text = (blocks[0].get("text") or "").strip()
+    word = text.split()[0] if text else ""
+    cancel = _cancelled.setdefault(sid, threading.Event())
+    cancel.clear()
+    done = {"stopReason": "end_turn", "usage": usage()}
+    if word == "tool" or word == "subagent":
+        name = "invoke_subagent" if word == "subagent" else "run_command"
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": name,
+                     "args": {"CommandLine": "echo hi"}, "status": "in_progress", "kind": "execute",
+                     "title": name, "rawInput": {"CommandLine": "echo hi"}})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "name": name,
+                     "status": "completed", "rawOutput": {}})
+        chunk(sid, "tool done")
+    elif word == "slow":
+        chunk(sid, "partial")
+        cancel.wait(30)
+        done = {"stopReason": "cancelled", "usage": usage()}
+    elif word == "permission":
+        res = agent_request("session/request_permission", {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "call_p", "title": "Write file.txt",
+                         "rawInput": {"Path": "file.txt"}},
+            "options": [
+                {"optionId": "opt-allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "opt-always", "name": "Always", "kind": "allow_always"},
+                {"optionId": "opt-reject", "name": "Reject", "kind": "reject_once"},
+            ],
+        })
+        chunk(sid, "permission: " + json.dumps(res.get("result", res.get("error")), sort_keys=True))
+    elif word == "elicit":
+        res = agent_request("session/elicitation", {"sessionId": sid, "form": {}})
+        chunk(sid, f"elicit-error: {res.get('error', {}).get('code')}")
+    elif word == "crash":
+        chunk(sid, "about to crash")
+        time.sleep(0.1)
+        os._exit(3)
+    elif word == "error":
+        reply(rid, error={"code": -32603, "message": "backend exploded"})
+        return
+    elif word == "settings":
+        st = _sessions[sid]
+        chunk(sid, f"model={st['model']} mode={st['mode']} thought={st['thought']}")
+    else:
+        chunk(sid, "Hello ")
+        chunk(sid, "world")
+    reply(rid, done)
+
+
+def handle(msg: dict) -> None:
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if method is None:  # a reply to one of our agent->client requests
+        _replies[rid] = msg
+        ev = _reply_events.pop(rid, None)
+        if ev:
+            ev.set()
+        return
+    log(method)
+    sid = params.get("sessionId", "")
+    if method == "initialize":
+        reply(rid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
+                    "agentInfo": {"name": "Fake ACP", "version": "0.0.1"}, "authMethods": []})
+    elif method == "session/new":
+        new_sid = str(uuid.uuid4())
+        session_state(new_sid, params.get("cwd", ""))
+        reply(rid, session_result(new_sid))
+    elif method in ("session/resume", "session/load"):
+        if sid.startswith("missing") or (method == "session/resume" and sid.startswith("loadonly-")):
+            reply(rid, error={"code": -32603, "message": f"Failed to read session {sid}"})
+            return
+        session_state(sid, params.get("cwd", ""))
+        if method == "session/load":
+            update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old q"}})
+            chunk(sid, "REPLAYED HISTORY")
+        reply(rid, session_result(sid))
+    elif method == "session/list":
+        items = [{"sessionId": k, "cwd": v["cwd"], "updatedAt": f"2026-12-05T00:00:{i:02d}Z"}
+                 for i, (k, v) in enumerate(_sessions.items()) if v["cwd"] == params.get("cwd")]
+        reply(rid, {"sessions": items})
+    elif method == "session/set_model":
+        model = params.get("modelId")
+        if model not in MODELS:
+            reply(rid, error={"code": -32602, "message": f"Unknown model ID: {model}"})
+            return
+        _sessions[sid]["model"] = model
+        _sessions[sid]["thought"] = model.rsplit("-", 1)[-1] if model.startswith("fake") else "high"
+        reply(rid, {})
+    elif method == "session/set_mode":
+        if params.get("modeId") not in MODES:
+            reply(rid, error={"code": -32602, "message": f"Unknown mode: {params.get('modeId')}"})
+            return
+        _sessions[sid]["mode"] = params["modeId"]
+        update(sid, {"sessionUpdate": "current_mode_update", "currentModeId": params["modeId"]})
+        reply(rid, {})
+    elif method == "session/set_config_option":
+        if params.get("value") not in LEVELS:
+            reply(rid, error={"code": -32602, "message": "Thinking level not offered"})
+            return
+        _sessions[sid]["thought"] = params["value"]
+        reply(rid, {"configOptions": session_result(sid)["configOptions"]})
+    elif method == "session/close":
+        _sessions.pop(sid, None)
+        reply(rid, {})
+    elif method == "session/cancel":
+        _cancelled.setdefault(sid, threading.Event()).set()
+    elif method == "session/prompt":
+        threading.Thread(target=handle_prompt, args=(rid, params), daemon=True).start()
+    elif rid is not None:
+        reply(rid, error={"code": -32601, "message": f"unknown method {method}"})
+
+
+def main() -> None:
+    if os.environ.get("FAKE_ACP_FAIL_INIT"):
+        sys.exit(5)
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if raw:
+            handle(json.loads(raw))
+
+
+if __name__ == "__main__":
+    main()
