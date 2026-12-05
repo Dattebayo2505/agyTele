@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Control the Antigravity Telegram bridge daemon from a shell or an agent.
+# Usage: agy-telegram-bridge <start|stop|status|logs|setup> [lines]
+# Prints one JSON object: {"ok": bool, "output": str}.
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+action="${1:-status}"
+lines="${2:-50}"
+
+case "${action}" in
+    start|stop|status|setup) payload="{\"action\": \"${action}\"}" ;;
+    logs)
+        [[ "${lines}" =~ ^[0-9]+$ ]] || lines=50
+        payload="{\"action\": \"logs\", \"lines\": ${lines}}"
+        ;;
+    *)
+        echo "{\"ok\": false, \"output\": \"usage: agy-telegram-bridge <start|stop|status|logs|setup> [lines]\"}"
+        exit 2
+        ;;
+esac
+
+if [[ -x "${PLUGIN_DIR}/.venv/bin/python" ]]; then
+    exec "${PLUGIN_DIR}/.venv/bin/python" -m src.control <<<"${payload}"
+fi
+cd "${PLUGIN_DIR}"
+exec uv run --no-sync --project "${PLUGIN_DIR}" python -m src.control <<<"${payload}"

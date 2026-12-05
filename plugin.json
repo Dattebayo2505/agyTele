@@ -1,0 +1,13 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "telegram-bridge",
+  "version": "0.1.1",
+  "displayName": "Telegram Bridge",
+  "description": "Bridge Telegram chats to Antigravity CLI (agy) sessions. A long-running daemon, controlled through the telegram-bridge skill (start, stop, status, logs, setup).",
+  "author": {
+    "name": "agyTele contributors"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/Dattebayo2505/agyTele",
+  "keywords": ["telegram", "bridge", "daemon", "remote-control"]
+}

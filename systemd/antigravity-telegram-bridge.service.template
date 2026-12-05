@@ -5,18 +5,19 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=__HOME__/.gemini/extensions/antigravity-telegram-bridge
-ExecStart=__VENV_PYTHON__ -m src.daemon
+WorkingDirectory=__PLUGIN_DIR__
+ExecStart="__VENV_PYTHON__" -m src.daemon
 Environment=PYTHONUNBUFFERED=1
 Environment=AGY_BRIDGE_HEALTH_PORT=9100
 Environment=PATH=__HOME__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Restart=on-failure
 RestartSec=5s
 
-# --- Hardening (mirrors kimi-telegram-bridge) ---
+# --- Hardening ---
 # NOTE: RestrictAddressFamilies, RestrictSUIDSGID, NoNewPrivileges, and
-# SystemCallFilter are intentionally omitted. This bridge spawns `agy`
-# with --dangerously-skip-permissions, which is used for arbitrary
+# SystemCallFilter are intentionally omitted (see SECURITY.md). In the
+# `auto` and `accept-edits` modes this bridge spawns `agy` with
+# --dangerously-skip-permissions, which is used for arbitrary
 # sysadmin/network tasks (apt-get install, nmap scans, etc.) chosen by
 # whatever the Telegram user asks for. A syscall allowlist is
 # fundamentally incompatible with that: it broke on fchown (exit=-31 /
