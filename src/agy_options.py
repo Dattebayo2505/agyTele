@@ -42,34 +42,58 @@ def is_orchestrator_model(model: str) -> bool:
 
 # Values `agy --mode` accepts as of agy 1.5.25.
 CLI_MODES: tuple[str, ...] = ("auto", "accept-edits", "plan")
+# Bridge-only mode: ask before edits/commands. ACP routes those asks to Telegram
+# approval buttons; print mode can't ask, so it just drops the permission bypass.
+ASK_MODE = "ask"
+BRIDGE_MODES: tuple[str, ...] = (*CLI_MODES, ASK_MODE)
 # Legacy bridge values kept for backwards compatibility with old config/state.
 MODE_ALIASES: dict[str, str] = {"code": "auto"}
-ACCEPTED_MODES: frozenset[str] = frozenset({"", *CLI_MODES, *MODE_ALIASES})
+ACCEPTED_MODES: frozenset[str] = frozenset({"", *BRIDGE_MODES, *MODE_ALIASES})
+# Bridge mode -> ACP `session/set_mode` id (agy acp offers default|accept-edits|auto|plan).
+ACP_MODE_IDS: dict[str, str] = {
+    "auto": "auto",
+    "accept-edits": "accept-edits",
+    "plan": "plan",
+    ASK_MODE: "default",
+}
 
 
 def normalize_mode(raw: object) -> str | None:
     """Canonical mode for a user/config/state value.
 
-    Returns "" (use default), a CLI_MODES value, or None when invalid.
+    Returns "" (use default), a BRIDGE_MODES value, or None when invalid.
     Input is stripped and lower-cased; ``"code"`` maps to ``"auto"``.
     """
     if not isinstance(raw, str):
         return None
     val = raw.strip().lower()
     val = MODE_ALIASES.get(val, val)
-    if val == "" or val in CLI_MODES:
+    if val == "" or val in BRIDGE_MODES:
         return val
     return None
 
 
 def resolve_cli_mode(mode: object) -> str:
-    """The value to pass as ``agy --mode``: unset, legacy or invalid → ``"auto"``."""
-    return normalize_mode(mode) or "auto"
+    """The value to pass as ``agy --mode``: unset, legacy, ``ask`` or invalid → ``"auto"``."""
+    val = normalize_mode(mode) or "auto"
+    return val if val in CLI_MODES else "auto"
+
+
+def skips_permissions(mode: object) -> bool:
+    """Whether print mode may pass ``--dangerously-skip-permissions`` for this mode."""
+    return (normalize_mode(mode) or "auto") not in ("plan", ASK_MODE)
+
+
+def resolve_acp_mode(mode: object) -> str:
+    """ACP mode id for a bridge mode: unset, legacy or invalid → ``"auto"``."""
+    return ACP_MODE_IDS[normalize_mode(mode) or "auto"]
 
 
 # --- Durations (`--print-timeout`) -------------------------------------------
 
 DEFAULT_PRINT_TIMEOUT = "15m"
+# ACP approval buttons auto-deny after this long without a tap.
+DEFAULT_PERMISSION_TIMEOUT = "5m"
 # agy exits 3 on its own print timeout; the asyncio backstop fires this much later.
 OUTER_TIMEOUT_GRACE_S = 30.0
 

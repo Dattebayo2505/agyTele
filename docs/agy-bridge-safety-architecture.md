@@ -53,8 +53,8 @@ Agy CLI (process turn)
 {
   "telegram": {
     "bot_token": "<token>",
-    "allowed_user_ids": [8145172607],
-    "allowed_chat_ids": [8145172607]
+    "allowed_user_ids": [123456789],
+    "allowed_chat_ids": [123456789]
   },
   "agy": {
     "chats_root": "",

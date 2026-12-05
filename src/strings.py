@@ -45,7 +45,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/model    — choose a model (overrides the chat's settings)\n"
             "/effort   — choose an effort level (low/medium/high/xhigh/max)\n"
             "/timeout  — agent run timeout (e.g. 30m, 1h, 0 = unlimited)\n"
-            "/mode     — choose a mode (auto, accept-edits or plan)\n"
+            "/mode     — choose a mode (auto, accept-edits, plan or ask)\n"
             "/reset    — start a clean agy session for this chat\n"
             "/stop     — stop the running agent task\n"
             "/queue    — show the message queue\n"
@@ -160,6 +160,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "retry_instant": "🔄 Error / server busy, retrying now ({attempt}/{total})…",
         "retry_delayed": "🌐 Server busy, retrying in {delay}s ({attempt}/{total})…",
         "stopped_by_user": "[Stopped by user]",
+        "executing_subagent": "🤖 Subagent: {tool}{extra}",
+
+        # ── Permission requests (ACP backend) ──────────────────────────
+        "permission_request": "🔐 agy asks for permission:\n{action}",
+        "permission_allowed": "✅ Allowed: {action}",
+        "permission_denied": "⛔ Denied: {action}",
+        "permission_timed_out": "⌛ No answer, denied: {action}",
+        "permission_cancelled": "🚫 Request cancelled: {action}",
+        "btn_perm_allow_once": "✅ Allow once",
+        "btn_perm_allow_always": "♾ Always allow",
+        "btn_perm_reject": "⛔ Deny",
+        "toast_permission_allowed": "Allowed",
+        "toast_permission_denied": "Denied",
+        "toast_permission_expired": "This request is no longer pending",
 
         # ── Queue ──────────────────────────────────────────────────────
         "queue_updated": "⏳ Message updated (queue #{position})",
@@ -211,7 +225,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/model    — выбрать модель (переопределяет настройки для чата)\n"
             "/effort   — выбрать уровень effort (low/medium/high/xhigh/max)\n"
             "/timeout  — таймаут работы агента (напр. 30m, 1h, 0 = без лимита)\n"
-            "/mode     — выбрать режим (auto, accept-edits или plan)\n"
+            "/mode     — выбрать режим (auto, accept-edits, plan или ask)\n"
             "/reset    — начать чистую сессию agy для этого чата\n"
             "/stop     — остановить текущую задачу агента\n"
             "/queue    — показать очередь сообщений\n"
@@ -320,6 +334,19 @@ STRINGS: dict[str, dict[str, str]] = {
         "retry_instant": "🔄 Ошибка / Сервер занят, моментальный повтор ({attempt}/{total})…",
         "retry_delayed": "🌐 Сервер занят, повтор через {delay}с ({attempt}/{total})…",
         "stopped_by_user": "[Остановлено пользователем]",
+        "executing_subagent": "🤖 Субагент: {tool}{extra}",
+
+        "permission_request": "🔐 agy запрашивает разрешение:\n{action}",
+        "permission_allowed": "✅ Разрешено: {action}",
+        "permission_denied": "⛔ Отклонено: {action}",
+        "permission_timed_out": "⌛ Нет ответа, отклонено: {action}",
+        "permission_cancelled": "🚫 Запрос отменен: {action}",
+        "btn_perm_allow_once": "✅ Разрешить один раз",
+        "btn_perm_allow_always": "♾ Разрешать всегда",
+        "btn_perm_reject": "⛔ Отклонить",
+        "toast_permission_allowed": "Разрешено",
+        "toast_permission_denied": "Отклонено",
+        "toast_permission_expired": "Этот запрос уже неактуален",
 
         "queue_updated": "⏳ Сообщение обновлено (очередь #{position})",
         "queue_full": "🚫 Очередь переполнена. Попробуйте чуть позже.",

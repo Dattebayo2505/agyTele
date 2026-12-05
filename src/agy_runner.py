@@ -29,6 +29,7 @@ from src.agy_options import (
     is_valid_conversation_id,
     normalize_duration_flag,
     resolve_cli_mode,
+    skips_permissions,
     split_effort_suffix,
 )
 from src.strings import t
@@ -101,8 +102,8 @@ def _build_args(
 
     cli_mode = resolve_cli_mode(mode)
     args.extend(["--mode", cli_mode])
-    # plan mode must stay read-only, so permission prompts are never bypassed there.
-    if cli_mode != "plan":
+    # plan must stay read-only and ask must not auto-approve, so neither bypasses permissions.
+    if skips_permissions(mode):
         args.append("--dangerously-skip-permissions")
 
     try:

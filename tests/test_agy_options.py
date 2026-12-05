@@ -61,7 +61,9 @@ def test_resolve_cli_mode_defaults_to_auto() -> None:
     assert resolve_cli_mode("code") == "auto"
     assert resolve_cli_mode("plan") == "plan"
     assert resolve_cli_mode("garbage") == "auto"
-    assert ACCEPTED_MODES == {"", "code", "auto", "accept-edits", "plan"}
+    # "ask" is bridge-only: never sent as --mode, and it drops the permission bypass.
+    assert resolve_cli_mode("ask") == "auto"
+    assert ACCEPTED_MODES == {"", "code", "auto", "accept-edits", "plan", "ask"}
 
 
 @pytest.mark.parametrize(

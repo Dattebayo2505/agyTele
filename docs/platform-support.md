@@ -2,7 +2,7 @@
 
 What is supported, and — more importantly — what has actually been *verified*.
 
-Last updated: 2026-08-20 (branch `feat/windows-compatibility`)
+Last updated: 2026-08-20 (branch `feat/windows-compatibility`); status notes refreshed 2026-12-05 for `agy` 1.5.25 / v0.1.1.
 
 ## Summary
 
@@ -15,7 +15,8 @@ Last updated: 2026-08-20 (branch `feat/windows-compatibility`)
 ## ⚠️ Linux is unverified on this branch
 
 The Windows compatibility work was developed and tested on Windows only. The CI matrix in
-`.github/workflows/test.yml` covers `ubuntu-latest` across Python 3.11–3.13, but **it had not
+`.github/workflows/test.yml` covers `ubuntu-latest` and `windows-latest` across Python 3.11–3.14
+(on pushes and PRs to `main` and `develop`), but **it had not
 been run at the time this branch was written** — the verification gate was explicitly waived
 to unblock documentation work.
 
@@ -41,11 +42,11 @@ though their *execution* is not.
 
 ### Changes that are genuinely new Linux behavior (real risk)
 
-1. **`antigravity-extension.json` now invokes the plugin tool via `uv run`.** Previously it ran
-   `.venv/bin/python` directly. `uv` moves from an install-time to a runtime `PATH`
-   requirement. If `uv` is not on `PATH` in the environment agy launches the tool from, the
-   `bridge` tool stops working. `src/control.py`'s `setup` action reports this, but the
-   failure mode is new. **This is the single highest-risk item on the branch.**
+1. **The plugin tool was invoked via `uv run`.** *(Superseded 2026-12-05: the obsolete
+   `antigravity-extension.json` was replaced by `plugin.json` plus a `telegram-bridge` skill whose
+   `bin/agy-telegram-bridge*` wrappers prefer `.venv`'s Python and only fall back to `uv run`.)*
+   At the time, `uv` moved from an install-time to a runtime `PATH` requirement;
+   `src/control.py`'s `setup` action still reports a missing `uv`.
 2. **`_fetch_updates` now races the long-poll against the stop event.** This changes shutdown
    timing on Linux too — intended as an improvement (`SIGTERM` no longer waits out a 30s
    poll), but it is new control flow on a hot path.
@@ -88,7 +89,7 @@ Design limitations, not bugs — recorded so they are not rediscovered:
 
 | Gap | Platform | Detail |
 |---|---|---|
-| No graceful stop | Windows | `Stop-ScheduledTask` / `schtasks /End` terminate the process outright; `delete_webhook()` and the health-server close do not run. |
+| No graceful stop | Windows | `Stop-ScheduledTask` / `schtasks /End` / `stop.ps1` terminate the process outright; `delete_webhook()` and the health-server close do not run. Use `stop.ps1`, which also kills the real interpreter behind uv's `.venv` launcher stub. |
 | No sandboxing | Windows | The systemd hardening directives have no Scheduled Task equivalent. The daemon — and therefore `agy --dangerously-skip-permissions` — runs with the full privileges of the signed-in user. |
 | Stops at sign-out | Windows | The task uses an interactive token by design. Use a Linux host for unattended operation. |
 | OOM-gate inert | macOS | `read_rss_bytes()` returns 0 without `/proc`, so `memory_healthy()` is always true. One reason macOS is out of scope rather than claimed. |

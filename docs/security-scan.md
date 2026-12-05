@@ -1,10 +1,12 @@
 # Security scan report
 
-**Repository:** `kimi-to-im`
+**Repository:** `kimi-to-im` (the upstream project agyTele was forked from)
 **Date scanned:** 2026-04-25
 **Commits in scope:** initial repo (`1f47f51`) through `a12aeeb` (pre-public).
 
 This document records the formal pre-publication security scan, the findings, and the remediation status of each one. Future audits should append a new dated section rather than overwriting this one.
+
+> **Note for agyTele readers (2026-12-05):** this is the upstream audit, kept verbatim as a record. In agyTele, `kimi` → `agy`, `~/.kimi/bridge/` → `~/.antigravity/bridge/`, `~/.kimi/plugins/telegram-bridge/` → your checkout (linked as `~/.gemini/config/plugins/telegram-bridge`), and the unit is `systemd/antigravity-telegram-bridge.service.template`. Some upstream hardening directives listed below were later removed for agyTele; see the template comment and [`SECURITY.md`](../SECURITY.md#hardening-actually-applied). The current compatibility and bug audit is [`agytele-update.md`](agytele-update.md).
 
 ---
 
@@ -159,7 +161,7 @@ Deliberately not enabled, because they break either the daemon or `kimi`:
 - Token in `config.json` is unchanged because the leak window was short (~4 minutes), the file was mode 0644 with parent dir 0750 (group-only), and the disk was not backed up to off-host storage during the window.
 - Plugin-tool entry point also gagged — see F-3.
 
-**Status.** Closed. Verified no token traces remain on disk (`grep -RnE '8693880546' ~/.kimi/` → no matches outside `config.json`) and no traces in git history.
+**Status.** Closed. Verified no token traces remain on disk (`grep -RnE '<bot-id>' ~/.kimi/` → no matches outside `config.json`) and no traces in git history.
 
 ---
 
@@ -182,7 +184,7 @@ To re-run the scan locally:
 git ls-files | xargs grep -nE '/home/i|claude-to-im|/home/YOUR_USER' || echo OK
 
 # History (looking for live token / user ID)
-git log --all -p | grep -nE '8693880546|AAFn6mPj3ulyvdQ48hjB1llrRdRVhYHuAvQ|8145172607' || echo OK
+git log --all -p | grep -nE '<bot-id>|<token-secret-part>|<your-user-id>' || echo OK
 
 # Test suite
 .venv/bin/pytest -v

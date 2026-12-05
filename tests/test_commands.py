@@ -674,7 +674,7 @@ async def test_mode_command_rejects_unknown() -> None:
 async def test_mode_callback_accept_edits_and_choices() -> None:
     from src.commands import MODE_CHOICES
 
-    assert [v for v, _ in MODE_CHOICES] == ["auto", "accept-edits", "plan"]
+    assert [v for v, _ in MODE_CHOICES] == ["auto", "accept-edits", "plan", "ask"]
     cs = _state()
     reply = await handle_callback(_cq("M:accept-edits"), cs, _cfg())
     assert cs.mode == "accept-edits" and "accept-edits" in reply.toast

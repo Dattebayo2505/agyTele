@@ -2,7 +2,7 @@
 ## Incremental Build-Up · One Function Per Step
 
 **Based on:** `docs/agy-bridge-safety-architecture.md`
-**Repo:** `hah23255/agy-to-im`
+**Repo:** `Dattebayo2505/agyTele` (plan originally drafted in an earlier fork)
 **Principle:** Each step delivers exactly one function or activity. Steps are sequential — each builds on the previous. No step depends on a later step.
 
 ---

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import agy_usage
+from src import acp_permissions, agy_usage
 from src import platform_compat as compat
 from src.agy_options import (
     DEFAULT_PRINT_TIMEOUT,
@@ -45,6 +45,7 @@ MODE_CHOICES: tuple[tuple[str, str], ...] = (
     ("auto", "Auto"),
     ("accept-edits", "Accept edits"),
     ("plan", "Plan (read-only)"),
+    ("ask", "Ask (approve via buttons)"),
 )
 _DEFAULT_TOKEN = "_DEFAULT"
 _MAX_TIMEOUT_LEN = 16
@@ -193,7 +194,7 @@ def _mode_keyboard(current_per_chat: str) -> InlineKeyboard:
         cells.append({"text": marker + label, "callback_data": f"M:{value}"})
     default_marker = "● " if not current else "○ "
     return [
-        cells,
+        *(cells[i:i + 2] for i in range(0, len(cells), 2)),
         [{"text": default_marker + t("btn_default_from_config"), "callback_data": f"M:{_DEFAULT_TOKEN}"}],
         [{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}],
     ]
@@ -840,6 +841,10 @@ async def handle_callback(
         cs.conversation_id = ""
         cs.has_session = False
         return _render_settings(cs, cfg, toast=t("toast_new_chat_started", project=folder_name))
+    if data.startswith(acp_permissions.CALLBACK_PREFIX):
+        # The status message re-renders itself once the decision lands; only toast here.
+        toast = acp_permissions.resolve_callback(data, cq.chat_id)
+        return BridgeReply(toast, toast=toast, edit_message=False)
     if data.startswith("stop_turn"):
         # turn.py deletes the status message itself, so only answer with a toast.
         if _stop(cq.chat_id):

@@ -1,8 +1,8 @@
 # antigravity-telegram-bridge — Design
 
 **Date:** 2026-06-26  
-**Status:** Implemented  
-**Target CLI:** `agy` v1.0.12+
+**Status:** Implemented (ACP backend added 2026-12-05)  
+**Target CLI:** `agy` v1.5.25 (originally written against v1.0.12; updated 2026-12-05)
 
 ## Context and motivation
 
@@ -11,8 +11,8 @@ This bridge connects the [Antigravity CLI](https://antigravity.google) (`agy`) t
 Design constraints:
 
 1. **Standalone codebase** — no third-party SDKs beyond `httpx`, single Python runtime.
-2. **Lives within the Antigravity/Google plugin directory** at `~/.gemini/extensions/`.
-3. **Installed as an `agy` plugin** under `~/.gemini/extensions/antigravity-telegram-bridge/` so it shows up in `agy`'s plugin tooling, while the actual daemon runs as a sibling `systemd --user` service.
+2. **Checkout location is free.** The installers work from wherever the repository is cloned.
+3. **Registered as an `agy` plugin** by linking the checkout into `~/.gemini/config/plugins/telegram-bridge` (agy's user plugin directory; the old `~/.gemini/extensions/` is obsolete), while the actual daemon runs as a sibling `systemd --user` service or Windows Scheduled Task.
 
 ## Constraint that shaped the design
 
@@ -22,9 +22,7 @@ Design constraints:
 
 ### Layer 1 — `agy` plugin façade
 
-Lives at `~/.gemini/extensions/antigravity-telegram-bridge/`. Recognized by `agy` plugin tooling.
-
-`antigravity-extension.json` declares one tool, `bridge`, accepting `action: start | stop | status | logs | setup`. The tool's `command` points at `src/control.py`, which talks to `systemd` to manage the daemon. The tool itself is short-lived; it is **not** the daemon.
+The repository root is the plugin root. `plugin.json` (validated with `agy plugin validate . --strict --json`) ships one skill, `skills/telegram-bridge/SKILL.md`, which tells the agent to run `bin/agy-telegram-bridge <start|stop|status|logs|setup>` (`.ps1` / `.cmd` on Windows). The wrapper feeds a JSON payload to `src/control.py`, which talks to `systemd` (or Task Scheduler) to manage the daemon. The tool itself is short-lived; it is **not** the daemon.
 
 ### Layer 2 — The daemon
 
@@ -54,15 +52,82 @@ A separate long-running Python process, run as `python -m src.daemon`, supervise
 6. Capture plain-text stdout. On exit, send the reply to Telegram (chunked if >4096 chars).
 7. Persist `last_update_id` and `chats` map atomically.
 
+   With the default ACP backend (`agy.backend = "acp"`) steps 5–6 go through the shared
+   `agy acp` connection instead; see "ACP backend" below.
+
 **Errors:** non-zero exit from `agy` → reply `⚠️ agy error (exit <code>)` to the chat and log stderr. Network errors talking to Telegram → backoff, never crash the loop.
 
 **Cancellation:** SIGTERM/SIGINT → finish in-flight `agy` run, delete webhook, close health server, then exit.
 
+## ACP backend (`agy acp`, default since 0.2)
+
+`agy acp` speaks the Agent Client Protocol: newline-delimited JSON-RPC 2.0 on stdio. The bridge
+keeps one process alive for the daemon's lifetime instead of spawning `agy -p` per turn.
+
+**Process model.** One front process, `agy acp --process-per-session`, is started at daemon
+startup (`src/daemon.py::_start_acp_backend`) and killed with its whole tree at shutdown. With
+`--process-per-session`, agy serves each session from its own worker process. Chats keep the
+project's strict isolation promise (separate cwd, separate agy process, and a crash in one
+session can't corrupt another), while the bridge supervises a single pipe. Two alternatives were
+rejected. A single shared session process would let one hung or crashing turn take every chat
+down. One `agy acp` process per chat would multiply idle agy processes and startup latency
+without isolating any better than workers do.
+
+**Session mapping.** ACP `sessionId`s *are* agy conversation IDs. ACP-created sessions appear in
+`conversation_summaries.db`, and every ID that `session/list` returns exists there (verified
+live against agy 1.5.25). So `ChatState.conversation_id` works for both backends:
+
+| Chat state | ACP call |
+|---|---|
+| no session (`/reset`, new chat, "New chat" in projects) | `session/new {cwd: chat_dir}` |
+| `has_session` + `conversation_id` | `session/resume`; on error `session/load` (history replay is discarded) |
+| `has_session`, no ID (legacy state) | `session/list {cwd}` → newest, else `session/new` |
+| resume and load both fail | reported as "conversation … not found" → `turn.py` clears the stale ID |
+
+Session settings don't survive a resume (agy reports its defaults). So before every prompt,
+`acp_runner.apply_settings` compares the chat's model/mode/effort with the session's cached
+state and sends only what differs:
+
+- `session/set_model`: agy's ACP model IDs carry the effort as a suffix (e.g.
+  `gemini-4-hydrogen-low`), and an explicit `/effort` picks the matching suffix.
+- `session/set_config_option thought_level`: for unsuffixed models.
+- `session/set_mode`.
+
+Bridge modes map to ACP modes `auto`→`auto`, `accept-edits`→`accept-edits`, `plan`→`plan`,
+`ask`→`default`. An unknown model ID is reported as `invalid model selection`, so the existing
+stale-model fallback in `turn.py` applies unchanged.
+
+**Turn flow.** `src/acp_runner.py::run_agy_acp` returns the same `AgyResult` as print mode. It
+translates `session/update` notifications into the stream-json event shapes `execute_agy`
+already handles (`init`, `step_update` tool/agent_response/thinking, `result`), so both backends
+share the status message, tool counter, retry policy and usage footer. ACP usage
+(`inputTokens`, `cachedReadTokens`, `thoughtTokens`, …) is mapped onto the footer's snake_case
+keys. `/stop` and the chat's `/timeout` send `session/cancel` instead of killing a process. The
+turn then ends with exit 130, or exit 3 / `print_timeout` for a timeout. If a turn ignores the
+cancel for 5 s, its session is closed so the next turn re-attaches cleanly.
+
+**Permissions.** The bridge does not pass `--dangerously-skip-permissions` to `agy acp`.
+`src/acp_permissions.py` turns each `session/request_permission` (agent→client) into inline
+buttons (Allow once / Always allow / Deny) on the turn's status message. Taps arrive as
+`perm:<token>:<index>` callbacks. The daemon has already enforced `allowed_user_ids`, and the
+token must also belong to the chat the tap came from. If nobody answers within
+`agy.permission_timeout`, the bridge picks the agent's `reject_once` option; `/stop` answers
+`cancelled`. How often agy asks depends on the mode and on the user's agy permission settings:
+under an "always proceed" policy it never asks. Any other agent→client request (elicitation
+forms, or `fs/*` and `terminal/*`, which the client declares unsupported) gets JSON-RPC
+`-32601`, so the agent never waits on the bridge.
+
+**Failure handling.** If the process dies, pending requests fail with a retryable error and the
+session cache is dropped. The next turn restarts the process and resumes its conversation.
+After more than 3 starts in 60 s, or a failed start at boot, turns fall back to print mode.
+
 ## File layout
 
 ```
-~/.gemini/extensions/antigravity-telegram-bridge/   # code + config (the "plugin")
-├── antigravity-extension.json                       # agy plugin manifest
+<checkout>/  (linked as ~/.gemini/config/plugins/telegram-bridge)  # code + config
+├── plugin.json                                      # agy plugin manifest
+├── skills/telegram-bridge/SKILL.md                  # skill: how agents control the bridge
+├── bin/agy-telegram-bridge{,.ps1,.cmd}              # wrappers around src.control
 ├── config.json                                      # user-edited; bot token, allowed users
 ├── config.example.json                              # template, safe to commit
 ├── pyproject.toml                                   # deps: httpx, pytest, ...
@@ -73,11 +138,15 @@ A separate long-running Python process, run as `python -m src.daemon`, supervise
 ├── docs/                                            # design, deployment, operations, security
 └── src/
     ├── __init__.py
-    ├── agy_runner.py                                # build argv + spawn agy, capture plain text
+    ├── acp_client.py                                # persistent `agy acp` JSON-RPC client
+    ├── acp_permissions.py                           # Telegram approval buttons for ACP permissions
+    ├── acp_runner.py                                # one turn over ACP -> AgyResult
+    ├── agy_options.py                               # allowed modes/efforts/durations/conversation ids
+    ├── agy_runner.py                                # build argv + spawn agy, parse stream-json events
+    ├── agy_usage.py                                 # TTL-cached `agy usage --json`
     ├── commands.py                                  # slash commands + inline-keyboard callbacks
     ├── control.py                                   # plugin-tool entry: action=start|stop|status|logs|setup
     ├── daemon.py                                    # main poll/webhook loop + orchestration
-    ├── events.py                                    # (reserved) event buffering helpers
     ├── health.py                                    # /health + /metrics HTTP server
     ├── media.py                                     # photo/document download + inbox
     ├── queue.py                                     # FIFO multi-user turn queue
@@ -92,43 +161,33 @@ A separate long-running Python process, run as `python -m src.daemon`, supervise
 └── state.json                                      # {last_update_id, chats: {chat_id: ChatState}}
 ```
 
-Rationale for the split: `~/.gemini/extensions/antigravity-telegram-bridge/` is code + configuration that should stay clean for `git pull` and re-install. `~/.antigravity/bridge/` is mutable runtime state.
+Rationale for the split: the checkout is code + configuration that should stay clean for `git pull` and re-install. `~/.antigravity/bridge/` is mutable runtime state.
 
 ## Plugin manifest
 
 ```json
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "telegram-bridge",
-  "version": "0.1.0",
-  "description": "Bridge Telegram chats to Antigravity CLI (agy) sessions",
-  "config_file": "config.json",
-  "tools": [{
-    "name": "bridge",
-    "description": "Control the Antigravity telegram bridge daemon (start/stop/status/logs/setup)",
-    "command": [".venv/bin/python", "-m", "src.control"],
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "action": { "type": "string", "enum": ["start", "stop", "status", "logs", "setup"] },
-        "lines":  { "type": "integer", "default": 50 }
-      },
-      "required": ["action"]
-    }
-  }]
+  "version": "0.1.1",
+  "displayName": "Telegram Bridge",
+  "description": "Bridge Telegram chats to Antigravity CLI (agy) sessions. ..."
 }
 ```
 
-`control.py` reads action from stdin and dispatches:
+Components are discovered by convention: `skills/telegram-bridge/SKILL.md` is the only one. Keep `version` in sync with `VERSION` and `pyproject.toml`.
+
+`control.py` reads a JSON payload (`{"action": ..., "lines": ...}`) from stdin and dispatches:
 
 - `start` → `systemctl --user start antigravity-telegram-bridge.service`
 - `stop` → `systemctl --user stop antigravity-telegram-bridge.service`
 - `status` → `systemctl --user status antigravity-telegram-bridge.service`
-- `logs` → tails `~/.antigravity/bridge/logs/bridge.log`
-- `setup` → checks config.json validity, validates Telegram bot token via `getMe`, checks `agy --version` and auth dir
+- `logs` → tails `$AGY_BRIDGE_LOG_FILE` or `~/.antigravity/bridge/logs/bridge.log` (`lines` clamped to 1–10000)
+- `setup` → checks config.json validity, validates Telegram bot token via `getMe` (token redacted from all output), checks `$AGY_BIN --version`, `uv`, and the agy auth dir
 
 ## Configuration
 
-`~/.gemini/extensions/antigravity-telegram-bridge/config.json`:
+`<checkout>/config.json` (override with `AGY_BRIDGE_CONFIG`):
 
 ```json
 {
@@ -141,7 +200,9 @@ Rationale for the split: `~/.gemini/extensions/antigravity-telegram-bridge/` is 
     "chats_root": "",
     "default_workdir": "",
     "model": "",
-    "mode": "code"
+    "mode": "auto",
+    "backend": "acp",
+    "permission_timeout": "5m"
   }
 }
 ```
@@ -150,7 +211,9 @@ Rationale for the split: `~/.gemini/extensions/antigravity-telegram-bridge/` is 
 - `allowed_user_ids`: at least one entry required (default-deny).
 - `allowed_chat_ids`: optional whitelist; if empty, any chat from an allowed user is accepted.
 - `agy.model`: empty string means inherit `agy`'s default.
-- `agy.mode`: `code` (auto-approve) or `plan` (agent instructed to only plan; no OS-level sandbox — see note in "Build `agy` argv" above).
+- `agy.mode`: `auto` (alias `code`, the default), `accept-edits`, `plan`, or `ask`. ACP: `session/set_mode` (`ask` → agy `default`). Print: `agy --mode`; `plan`/`ask` also omit `--dangerously-skip-permissions`. No OS-level sandbox — see note in "Build `agy` argv" above.
+- `agy.backend`: `acp` (default) or `print`. See "ACP backend".
+- `agy.permission_timeout`: auto-deny delay for approval buttons (default `5m`; `0` = until the turn timeout).
 
 The config file is read once at daemon start.
 
@@ -167,7 +230,7 @@ This is Option B from the adoption plan (cwd auto-resolution). It keeps the impl
 ## Dependencies
 
 - Python 3.11+.
-- **httpx** for Telegram HTTP API.
+- **httpx** for Telegram HTTP API, **pyyaml** for OKF memory front matter.
 - `uv` for venv creation in `install.sh`.
 
 No Node, no npm packages, no third-party LLM SDKs.
@@ -180,12 +243,13 @@ No Node, no npm packages, no third-party LLM SDKs.
 2. Creates `~/.config/systemd/user/` if missing.
 3. Builds the Python venv at `.venv/` (skipped if already exists).
 4. Installs the project in editable mode: `uv pip install -e .`.
-5. Renders `systemd/antigravity-telegram-bridge.service.template` with `$HOME` and venv-python path → `~/.config/systemd/user/antigravity-telegram-bridge.service`.
-6. Runs `systemctl --user daemon-reload` and `systemctl --user enable antigravity-telegram-bridge.service`.
+5. Links the checkout into `~/.gemini/config/plugins/telegram-bridge` (agy plugin registration).
+6. Renders `systemd/antigravity-telegram-bridge.service.template` with `$HOME`, the checkout path and venv-python path → `~/.config/systemd/user/antigravity-telegram-bridge.service`.
+7. Runs `systemctl --user daemon-reload` and `systemctl --user enable antigravity-telegram-bridge.service`.
 
 The installer does **not** start the service.
 
-## What's in v0.1.0
+## What's in v0.1.x
 
 - Telegram ↔ `agy` text messaging.
 - Per-chat project/session isolation.
@@ -195,12 +259,13 @@ The installer does **not** start the service.
 - Webhook mode with HMAC verification.
 - Health and Prometheus metrics endpoints.
 - `systemd --user` supervision.
-- Plugin tool for `agy`.
+- `agy` plugin (`plugin.json` + `telegram-bridge` skill).
+- `/usage` (`agy usage --json`) and `/compact` (`agy conversations compact`).
 
-## What's deliberately NOT in v0.1.0
+## What's deliberately NOT in v0.1.x
 
 - Multi-channel support (Discord, Feishu, QQ) — Telegram only.
-- Token-level streaming — `agy` print mode returns the full reply at end of turn.
+- Token-level streaming of the reply text to Telegram (the ACP backend streams it internally but replies once per turn). Thought chunks only flip the status to "Thinking"; agy 1.5.25 sent none in testing.
 - Cross-machine sync of `state.json` — single-host only.
 - Complex project ID mapping — uses cwd auto-resolution.
 
@@ -224,7 +289,10 @@ End-to-end manual checks after install:
 | `src/config.py` | Parse + validate `config.json` |
 | `src/state.py` | Atomic JSON state |
 | `src/telegram.py` | Pure helpers + async `TelegramClient` |
-| `src/agy_runner.py` | Build argv and spawn `agy` |
+| `src/agy_runner.py` | Build argv and spawn `agy` (print backend) |
+| `src/acp_client.py` | Persistent `agy acp` client (ACP backend) |
+| `src/acp_runner.py` | One turn over ACP |
+| `src/acp_permissions.py` | Approval buttons for ACP permission requests |
 | `src/commands.py` | Slash commands + inline-keyboard callbacks |
 | `src/turn.py` | Per-turn execution with typing heartbeat |
 | `src/daemon.py` | Main poll/webhook loop |
