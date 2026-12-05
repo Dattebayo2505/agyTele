@@ -17,10 +17,11 @@ import json
 import logging
 import os
 import shutil
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from src.acp.proc import iter_lines as _iter_lines, kill_tree as _kill
 from src.core import platform_compat as compat
 from src.agy_options import (
     DEFAULT_PRINT_TIMEOUT,
@@ -35,7 +36,7 @@ from src.agy_options import (
 from src.core.strings import t
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import Awaitable, Callable
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -45,8 +46,6 @@ _STDOUT_CAP_BYTES = 524_288  # 512 KiB
 _STDOUT_CAP_LABEL = "512KiB"
 # Only the tail of stderr is kept; the actual error is almost always last.
 _STDERR_CAP_BYTES = 262_144  # 256 KiB
-# A single stream-json line larger than this is dropped (not fatal).
-_MAX_LINE_BYTES = 8 * 1024 * 1024
 _READ_CHUNK_BYTES = 65_536
 # How long to let pipes drain after the child exits or is killed.
 _DRAIN_GRACE_S = 5.0
@@ -114,44 +113,6 @@ def _build_args(
     return args
 
 
-async def _iter_lines(
-    stream: asyncio.StreamReader, *, max_line_bytes: int = _MAX_LINE_BYTES
-) -> AsyncIterator[bytes]:
-    """Yield newline-terminated lines without StreamReader's line-length limit.
-
-    A line longer than `max_line_bytes` is discarded up to its newline and
-    reading continues, so one huge event can never stall the pipe or hide
-    the final `result` event.
-    """
-    buf = bytearray()
-    discarding = False
-    while True:
-        chunk = await stream.read(_READ_CHUNK_BYTES)
-        if not chunk:
-            break
-        start = 0
-        while start < len(chunk):
-            nl = chunk.find(b"\n", start)
-            end = len(chunk) if nl < 0 else nl + 1
-            if not discarding:
-                buf += chunk[start:end]
-                if len(buf) > max_line_bytes:
-                    LOG.warning("agy output line exceeded %d bytes; dropped", max_line_bytes)
-                    buf.clear()
-                    discarding = True
-            if nl < 0:
-                break
-            if discarding:
-                discarding = False
-            else:
-                line = bytes(buf)
-                buf.clear()
-                yield line
-            start = end
-    if buf and not discarding:
-        yield bytes(buf)
-
-
 def _utf8_prefix(data: bytes | bytearray, limit: int) -> bytes:
     """First `limit` bytes of `data`, backed off so no UTF-8 sequence is split."""
     if len(data) <= limit:
@@ -195,18 +156,6 @@ async def _settle(tasks: list[asyncio.Task[Any]], grace: float) -> None:
         # Retrieve exceptions so asyncio never logs "exception was never retrieved".
         if task.done() and not task.cancelled():
             task.exception()
-
-
-async def _kill(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    try:
-        await compat.kill_process_tree(process)
-    except Exception as exc:  # noqa: BLE001 - best effort, fall back below
-        LOG.debug("kill_process_tree failed: %s", exc)
-    if process.returncode is None:
-        with suppress(ProcessLookupError, OSError):
-            process.kill()
 
 
 async def run_agy(

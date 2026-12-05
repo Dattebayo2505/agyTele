@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import acp_permissions, agy_usage
+from src.acp import permissions as acp_permissions
+from src import agy_usage
 from src.core import platform_compat as compat
 from src.agy_options import (
     DEFAULT_PRINT_TIMEOUT,

@@ -37,7 +37,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from src.acp_client import (
+from src.acp.client import (
     INVALID_PARAMS,
     SESSION_NOT_FOUND,
     AcpClient,

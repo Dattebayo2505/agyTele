@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from src import acp_client, acp_permissions
-from src.acp_client import AcpClient, AcpStartError, SessionRecord
+from src.acp import client as acp_client, permissions as acp_permissions
+from src.acp.client import AcpClient, AcpStartError, SessionRecord
 from src.acp_runner import (
     REPLY_SEPARATOR,
     UnknownModelError,
@@ -822,3 +822,15 @@ async def test_daemon_start_helper_falls_back(tmp_path: Path) -> None:
     assert await _start_acp_backend(_cfg(backend="acp"), str(tmp_path / "missing-agy"), tmp_path) is None
     assert acp_client.get_active_client() is None
     await _stop_acp_backend(None)
+
+
+async def test_client_uses_injected_command_and_label(tmp_path: Path) -> None:
+    client = AcpClient(sys.executable, args=[FAKE_AGENT], label="fake agent", cwd=str(tmp_path))
+    await client.start()
+    assert client.command == sys.executable
+    await client.close()
+    # An agent that exits before the handshake: the start failure names the label.
+    bad = AcpClient(sys.executable, args=["-c", "pass"], label="fake agent", cwd=str(tmp_path), max_starts=1)
+    with pytest.raises(AcpStartError, match="fake agent"):
+        await bad.start()
+    await bad.close()

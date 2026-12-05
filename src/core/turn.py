@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src import acp_client, acp_permissions, agy_usage
-from src.acp_client import AcpStartError
+from src.acp import client as acp_client, permissions as acp_permissions
+from src import agy_usage
+from src.acp.client import AcpStartError
 from src.acp_runner import run_agy_acp
 from src.agy_options import (
     DEFAULT_PERMISSION_TIMEOUT,

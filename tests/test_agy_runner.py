@@ -381,12 +381,12 @@ async def test_run_agy_survives_3mib_json_line(tmp_path: Path) -> None:
 
 
 async def test_iter_lines_drops_oversized_line_and_continues() -> None:
-    from src.agy_runner import _iter_lines
+    from src.acp.proc import iter_lines
 
     reader = asyncio.StreamReader()
     reader.feed_data(b"short\n" + b"y" * 5000 + b"\nafter\ntail")
     reader.feed_eof()
-    lines = [line async for line in _iter_lines(reader, max_line_bytes=1000)]
+    lines = [line async for line in iter_lines(reader, max_line_bytes=1000)]
     assert lines == [b"short\n", b"after\n", b"tail"]
 
 

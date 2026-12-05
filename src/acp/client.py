@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from src.core import platform_compat as compat
-from src.agy_runner import _iter_lines, _kill
+from src.acp.proc import iter_lines, kill_tree
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -179,8 +179,10 @@ class AcpConnection:
         cwd: str | None = None,
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        label: str = "agy acp",
     ) -> None:
         self.argv = list(argv)
+        self.label = label
         self.cwd = cwd
         self._on_notification = on_notification
         self._on_request = on_request
@@ -226,11 +228,11 @@ class AcpConnection:
     async def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
         try:
-            async with aclosing(_iter_lines(self._proc.stdout)) as lines:
+            async with aclosing(iter_lines(self._proc.stdout)) as lines:
                 async for line in lines:
                     self._dispatch(line)
         except Exception as exc:  # noqa: BLE001 - any reader failure means the pipe is gone
-            LOG.warning("agy acp reader failed: %s", exc)
+            LOG.warning("%s reader failed: %s", self.label, exc)
         finally:
             self._mark_closed()
 
@@ -250,7 +252,7 @@ class AcpConnection:
             return
         self.closed.set()
         code = self._proc.returncode if self._proc is not None else None
-        err = AcpConnectionLost(f"agy acp exited (code {code})")
+        err = AcpConnectionLost(f"{self.label} exited (code {code})")
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(err)
@@ -263,7 +265,7 @@ class AcpConnection:
         try:
             msg = json.loads(text)
         except ValueError:
-            LOG.debug("agy acp: non-JSON stdout line ignored")
+            LOG.debug("%s: non-JSON stdout line ignored", self.label)
             return
         if not isinstance(msg, dict):
             return
@@ -298,7 +300,7 @@ class AcpConnection:
 
     async def _write(self, obj: dict[str, Any]) -> None:
         if not self.alive or self._proc is None or self._proc.stdin is None:
-            raise AcpConnectionLost("agy acp is not running")
+            raise AcpConnectionLost(f"{self.label} is not running")
         data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
         async with self._write_lock:
             try:
@@ -306,7 +308,7 @@ class AcpConnection:
                 await self._proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError, RuntimeError, OSError) as exc:
                 self._mark_closed()
-                raise AcpConnectionLost(f"agy acp pipe closed: {exc}") from exc
+                raise AcpConnectionLost(f"{self.label} pipe closed: {exc}") from exc
 
     async def request(self, method: str, params: dict[str, Any], *, timeout: float | None = _REQUEST_TIMEOUT_S) -> Any:
         """Send a request and await its result; `timeout=None` waits as long as the process lives."""
@@ -349,7 +351,7 @@ class AcpConnection:
             except (asyncio.TimeoutError, Exception):
                 pass
         # Workers spawned by --process-per-session must not outlive the bridge.
-        await _kill(proc)
+        await kill_tree(proc)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(proc.wait(), timeout=grace)
         self._mark_closed()
@@ -366,15 +368,17 @@ class AcpClient:
 
     def __init__(
         self,
-        agy_path: str = "agy",
+        command: str = "agy",
         *,
         args: Sequence[str] = DEFAULT_ARGS,
+        label: str = "agy acp",
         cwd: str | None = None,
         request_timeout: float = _REQUEST_TIMEOUT_S,
         max_starts: int = _MAX_STARTS,
         start_window_s: float = _START_WINDOW_S,
     ) -> None:
-        self.agy_path = agy_path
+        self.command = command
+        self.label = label
         self.args = tuple(args)
         self.cwd = cwd
         self.request_timeout = request_timeout
@@ -409,7 +413,7 @@ class AcpClient:
             if self._closing:
                 raise AcpStartError("ACP client is shutting down")
             if self._conn is not None:
-                LOG.warning("agy acp exited; restarting. stderr tail: %s",
+                LOG.warning("%s exited; restarting. stderr tail: %s", self.label,
                             self._conn.stderr_tail[-500:] or "(empty)")
                 await self._conn.close(grace=0.5)
                 self._conn = None
@@ -418,13 +422,13 @@ class AcpClient:
                 self._starts.popleft()
             if len(self._starts) >= self._max_starts:
                 raise AcpStartError(
-                    f"agy acp restarted {len(self._starts)} times in {self._start_window_s:.0f}s; giving up"
+                    f"{self.label} restarted {len(self._starts)} times in {self._start_window_s:.0f}s; giving up"
                 )
             self._starts.append(now)
-            exe = shutil.which(self.agy_path) or self.agy_path
+            exe = shutil.which(self.command) or self.command
             conn = AcpConnection(
                 [exe, *self.args], cwd=self.cwd,
-                on_notification=self._on_notification, on_request=self._on_request,
+                on_notification=self._on_notification, on_request=self._on_request, label=self.label,
             )
             await conn.start()
             try:
@@ -439,7 +443,7 @@ class AcpClient:
             except AcpError as exc:
                 tail = conn.stderr_tail[-500:]
                 await conn.close(grace=0.5)
-                raise AcpStartError(f"agy acp initialize failed: {exc.message} {tail}".strip()) from exc
+                raise AcpStartError(f"{self.label} initialize failed: {exc.message} {tail}".strip()) from exc
             init = init if isinstance(init, dict) else {}
             self.agent_info = init.get("agentInfo") if isinstance(init.get("agentInfo"), dict) else {}
             caps = init.get("agentCapabilities")
@@ -447,7 +451,7 @@ class AcpClient:
             self.generation += 1
             self.sessions.clear()  # sessions never survive a process restart
             self._conn = conn
-            LOG.info("agy acp started pid=%s agent=%s %s", conn.pid,
+            LOG.info("%s started pid=%s agent=%s %s", self.label, conn.pid,
                      self.agent_info.get("name", "?"), self.agent_info.get("version", "?"))
             return conn
 
@@ -488,7 +492,7 @@ class AcpClient:
         if conn is None:
             return
         if method != "session/request_permission":
-            LOG.warning("agy acp sent unsupported request %r; replying method-not-found", method)
+            LOG.warning("%s sent unsupported request %r; replying method-not-found", self.label, method)
             await conn.respond_error(rid, METHOD_NOT_FOUND, f"client does not support {method}")
             return
         listener = self._listeners.get(_str(params.get("sessionId")))

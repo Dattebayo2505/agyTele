@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from src.core import platform_compat as compat
 from src.agy_runner import AgyResult
-from src import acp_client
+from src.acp import client as acp_client
 from src.core.commands import BridgeReply, handle_callback, handle_text_command
 from src.core.config import Config, load_config
 from src.core.health import memory_healthy, record_error, record_latency, record_turn, start_server
