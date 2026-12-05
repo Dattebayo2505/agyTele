@@ -49,10 +49,9 @@ from src.acp.client import (
     SessionListener,
     SessionRecord,
 )
-from src.agy_options import (
-    EFFORT_LEVELS,
+from src.core.options import EFFORT_LEVELS, is_valid_conversation_id
+from src.agents.agy.options import (
     is_orchestrator_model,
-    is_valid_conversation_id,
     resolve_acp_mode,
     split_effort_suffix,
 )

@@ -23,11 +23,13 @@ from typing import TYPE_CHECKING, Any
 
 from src.acp.proc import iter_lines as _iter_lines, kill_tree as _kill
 from src.core import platform_compat as compat
-from src.agy_options import (
+from src.core.options import (
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
-    is_orchestrator_model,
     is_valid_conversation_id,
+)
+from src.agents.agy.options import (
+    is_orchestrator_model,
     normalize_duration_flag,
     resolve_cli_mode,
     skips_permissions,

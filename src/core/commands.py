@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import sqlite3
-import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,11 +18,13 @@ from typing import TYPE_CHECKING
 from src.acp import permissions as acp_permissions
 from src import agy_usage
 from src.core import platform_compat as compat
-from src.agy_options import (
+from src.core.options import (
+    _normalize_workspace_uri,
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
     is_valid_conversation_id,
     is_valid_duration,
+    dir_hash as _dir_hash,
     normalize_mode,
 )
 from src.core.media import clean_inbox, list_inbox
@@ -223,42 +224,6 @@ def _render_effort_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
         text=t("effort_picker", current=cs.effort or "default"),
         keyboard=_effort_keyboard(cs.effort),
     )
-
-
-_DRIVE_PREFIX_RE = re.compile(r"^/[A-Za-z]:")
-_DRIVE_RELATIVE_RE = re.compile(r"^[A-Za-z]:(?![\\/])")
-_DRIVE_HOST_RE = re.compile(r"^[A-Za-z]:$")
-
-
-def _normalize_workspace_uri(uri: str) -> str:
-    """Local filesystem path for a workspace URI or path; "" when unusable."""
-    if not uri or not isinstance(uri, str):
-        return ""
-    if uri[:5].lower() == "file:":
-        parsed = urllib.parse.urlsplit(uri)
-        host = parsed.netloc
-        path = urllib.parse.unquote(parsed.path)
-        if _DRIVE_HOST_RE.match(host):
-            # Malformed "file://E:/foo" puts the drive in the authority.
-            path = host + path
-        elif host and host.lower() != "localhost":
-            # UNC share: file://server/share/path → //server/share/path.
-            return os.path.normpath(f"//{host}{path}")
-    else:
-        path = urllib.parse.unquote(uri)
-    if _DRIVE_PREFIX_RE.match(path):
-        path = path[1:]
-    # "C:foo" is relative to the drive's current directory: never a stable workspace.
-    if _DRIVE_RELATIVE_RE.match(path):
-        return ""
-    if not path:
-        return ""
-    return os.path.normpath(path)
-
-
-def _dir_hash(path: str) -> str:
-    clean_path = _normalize_workspace_uri(path).replace("\\", "/").lower()
-    return hashlib.md5(clean_path.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 
 
 def _is_existing_dir(path: str) -> bool:

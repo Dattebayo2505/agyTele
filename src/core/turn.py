@@ -15,14 +15,13 @@ from src.acp import client as acp_client, permissions as acp_permissions
 from src import agy_usage
 from src.acp.client import AcpStartError
 from src.acp_runner import run_agy_acp
-from src.agy_options import (
+from src.core.options import (
     DEFAULT_PERMISSION_TIMEOUT,
     DEFAULT_PRINT_TIMEOUT,
     is_valid_conversation_id,
-    normalize_duration_flag,
-    outer_timeout_seconds,
     parse_duration_seconds,
 )
+from src.agents.agy.options import normalize_duration_flag, outer_timeout_seconds
 from src.agy_runner import AgyResult, run_agy
 from src.core.skills_gate import gate_prompt
 from src.core.strings import t

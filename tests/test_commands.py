@@ -7,15 +7,14 @@ import sqlite3
 import pytest
 
 from src.core.commands import (
-    _dir_hash,
     _get_project_conversations_from_db,
     _get_recent_projects_from_db,
-    _normalize_workspace_uri,
     _render_project_chats_picker,
     _render_projects_picker,
     handle_callback,
     handle_text_command,
 )
+from src.core.options import _normalize_workspace_uri, dir_hash
 from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.state import ChatState
 from src.core.telegram import CallbackQuery
@@ -196,8 +195,8 @@ def test_normalize_workspace_uri() -> None:
 
 
 def test_dir_hash() -> None:
-    h1 = _dir_hash("E:/Projects/LinkedTrack")
-    h2 = _dir_hash("e:/projects/linkedtrack")
+    h1 = dir_hash("E:/Projects/LinkedTrack")
+    h2 = dir_hash("e:/projects/linkedtrack")
     assert len(h1) == 8
     assert h1 == h2
 
@@ -259,7 +258,7 @@ def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
 
     cs = _state()
     cs.conversation_id = "cid-2"
-    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    dir_h = dir_hash("E:/Projects/LinkedTrack")
     reply = _render_project_chats_picker(cs, dir_hash=dir_h)
     assert reply is not None
     assert reply.keyboard is not None
@@ -292,7 +291,7 @@ async def test_handle_callback_proj_picker(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
 
     cs = _state()
-    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    dir_h = dir_hash("E:/Projects/LinkedTrack")
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"proj:{dir_h}")
     reply = await handle_callback(cq, cs, _cfg())
     assert reply.keyboard is not None
@@ -307,7 +306,7 @@ async def test_handle_callback_new_chat(tmp_path, monkeypatch, dirs_exist) -> No
     cs = _state()
     cs.conversation_id = "old-cid"
     cs.has_session = True
-    dir_h = _dir_hash("E:/Projects/LinkedTrack")
+    dir_h = dir_hash("E:/Projects/LinkedTrack")
     cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=f"newchat:{dir_h}")
     reply = await handle_callback(cq, cs, _cfg())
     assert cs.conversation_id == ""
@@ -583,7 +582,7 @@ async def test_newchat_missing_dir_keeps_session(tmp_path, monkeypatch) -> None:
     _use_db(monkeypatch, db_file)
     cs = _state()
     cs.conversation_id, cs.has_session = "keep-me", True
-    reply = await handle_callback(_cq(f"newchat:{_dir_hash(str(gone))}"), cs, _cfg())
+    reply = await handle_callback(_cq(f"newchat:{dir_hash(str(gone))}"), cs, _cfg())
     assert (cs.chat_dir, cs.conversation_id, cs.has_session) == ("/tmp/chat", "keep-me", True)
     assert reply.toast
 
@@ -636,7 +635,7 @@ async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, di
                      (long_cid, "L", "Long", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-21T10:00:00Z"))
     conn.close()
     _use_db(monkeypatch, db_file)
-    reply = _render_project_chats_picker(_state(), _dir_hash("E:/Projects/LinkedTrack"))
+    reply = _render_project_chats_picker(_state(), dir_hash("E:/Projects/LinkedTrack"))
     cbs = [row[0]["callback_data"] for row in reply.keyboard]
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
     hashed = next(cb for cb in cbs if cb.startswith("Ph:"))
@@ -890,7 +889,7 @@ async def test_compact_without_conversation_does_not_spawn(monkeypatch) -> None:
 
 
 async def test_effort_new_levels() -> None:
-    from src.agy_options import EFFORT_LEVELS
+    from src.core.options import EFFORT_LEVELS
     from src.core.commands import EFFORT_CHOICES
 
     assert EFFORT_CHOICES == EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")

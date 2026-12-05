@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from src.agy_options import (
+from src.core.options import (
     is_valid_conversation_id,
     is_valid_duration,
     is_valid_effort,
