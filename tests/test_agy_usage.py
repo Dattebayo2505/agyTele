@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -182,7 +183,7 @@ def test_quota_from_cache_file_tolerates_null_entries(tmp_path: Path) -> None:
         '{"models": {"gemini37flashhigh": {"remaining_percentage": 86.0, "refreshes_in": "4h 33m"}}}',
         encoding="utf-8",
     )
-    assert quota_from_cache_file(cache_file, "gemini-3.7-flash-high") == "14% used (Reset in 4h33m)"
+    assert quota_from_cache_file(cache_file, "gemini-3.7-flash-high") == "Gemini quota: 14% used (resets in 4h33m)"
     # BUG-TURN-06: a Claude model must not borrow a Gemini entry's quota.
     assert quota_from_cache_file(cache_file, "claude-sonnet-4-6") == ""
     cache_file.write_text(
@@ -190,16 +191,16 @@ def test_quota_from_cache_file_tolerates_null_entries(tmp_path: Path) -> None:
         ' "claudesonnet46": {"remaining_percentage": 40.0, "refreshes_in": "1h"}}}',
         encoding="utf-8",
     )
-    assert quota_from_cache_file(cache_file, "claude-sonnet-4-6") == "60% used (Reset in 1h)"
+    assert quota_from_cache_file(cache_file, "claude-sonnet-4-6") == "Claude quota: 60% used (resets in 1h)"
 
     cache_file.write_text(
         '{"models": {"gemini4hydrogen": {"remaining_percentage": null},'
         ' "gemini38flash": "garbage", "gemini4neon": {"remaining_percentage": 75}}}',
         encoding="utf-8",
     )
-    assert quota_from_cache_file(cache_file, "gemini-4-hydrogen") == "25% used"
+    assert quota_from_cache_file(cache_file, "gemini-4-hydrogen") == "Gemini quota: 25% used"
     # Unset model follows agy's Gemini default instead of any stale entry.
-    assert quota_from_cache_file(cache_file, "") == "25% used"
+    assert quota_from_cache_file(cache_file, "") == "Gemini quota: 25% used"
 
 
 def test_quota_from_buckets() -> None:
@@ -214,6 +215,58 @@ def test_quota_from_buckets() -> None:
         UsageBucket("Claude Models", "", "claude-5h", "5h", "5h", None, ""),
     ]
     # The most constraining bucket wins.
-    assert quota_from_buckets(buckets, "gemini-4-hydrogen") == "70% used (Reset in 2h1m)"
+    assert quota_from_buckets(buckets, "gemini-4-hydrogen") == "Gemini 5-hour quota: 70% used (resets in 2h1m)"
     # Claude bucket has no remaining_fraction, so no quota is shown.
     assert quota_from_buckets(buckets, "claude-opus-5-5-high") == ""
+
+
+async def test_last_known_keeps_latest_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    good = [UsageBucket("Gemini Models", "", "gemini-5h", "5h", "5h", 0.5, "")]
+    results: list[list[UsageBucket] | None] = [good, None]
+
+    async def fake_run_usage(agy_path: str, timeout: float) -> list[UsageBucket] | None:
+        return results.pop(0)
+
+    monkeypatch.setattr(agy_usage, "_run_usage", fake_run_usage)
+    agy_usage.clear_cache()
+    try:
+        assert await agy_usage.fetch_usage("agy-test") == good
+        # A later failure must not erase the last good reading.
+        assert await agy_usage.fetch_usage("agy-test", force_refresh=True) is None
+        assert agy_usage.last_known("agy-test", max_age=60) == good
+        assert agy_usage.last_known("agy-test", max_age=0) is None
+        assert agy_usage.last_known("other", max_age=60) is None
+    finally:
+        agy_usage.clear_cache()
+
+
+async def test_footer_quota_uses_last_known_when_fetch_is_slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.agents.agy.agent import AgyAgent
+
+    good = [UsageBucket("Gemini Models", "", "gemini-weekly", "Weekly", "weekly", 0.57, "")]
+    release = asyncio.Event()
+
+    async def slow_fetch(*_: object, **__: object) -> None:
+        await release.wait()
+
+    monkeypatch.setattr("src.agents.agy.agent._USAGE_FETCH_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(agy_usage, "fetch_usage", slow_fetch)
+    agy_usage.clear_cache()
+    agy_usage._last_good["agy"] = (time.monotonic(), good)
+    try:
+        assert await AgyAgent("agy").footer_quota("") == "Gemini weekly quota: 43% used"
+    finally:
+        release.set()
+        await asyncio.sleep(0)
+        agy_usage.clear_cache()
+
+
+def test_quota_from_cache_file_skips_entries_past_reset(tmp_path: Path) -> None:
+    cache_file = tmp_path / "quota.json"
+    cache_file.write_text(
+        '{"models": {"gemini4hydrogenhigh": {"remaining_percentage": 52.2,'
+        ' "reset_time": "2026-11-30T20:00:10Z", "refreshes_in": "4h"}}}',
+        encoding="utf-8",
+    )
+    # The quota has reset since this was written, so its percentage is outdated.
+    assert quota_from_cache_file(cache_file, "") == ""
