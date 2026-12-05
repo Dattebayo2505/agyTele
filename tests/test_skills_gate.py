@@ -15,6 +15,8 @@ from src.skills_gate import SKILLS_OFF_DIRECTIVE, gate_prompt, wants_skills
         "let us brainstorm ideas",
         "",
         "deploy to prod",
+        "we need tdd\nfor this module",
+        "brainstorming\nnotes",
     ],
 )
 def test_ordinary_messages_do_not_opt_in(text: str) -> None:
@@ -31,6 +33,11 @@ def test_ordinary_messages_do_not_opt_in(text: str) -> None:
         "use systematic-debugging",
         "apply test-driven-development here",
         "What skill should I use?",
+        "please\n/brainstorming",
+        "please\r\n/brainstorming",
+        "first line\n(/systematic-debugging)",
+        "run /tdd on this",
+        "use diagnosing-bugs",
     ],
 )
 def test_explicit_requests_opt_in(text: str) -> None:
