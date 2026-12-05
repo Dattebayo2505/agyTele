@@ -8,12 +8,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 import time
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from src.agents.base import QuotaWindow
 from src.core import platform_compat as compat
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
@@ -152,3 +156,128 @@ async def fetch_usage(
         result = await _run_usage(agy_path, timeout)
         _cache[agy_path] = (time.monotonic(), result)
         return result
+
+
+# ── Quota text for /usage and the per-turn footer ──────────────────────────────
+
+_MODEL_FAMILIES = ("claude", "gpt", "gemini")
+
+
+def _normalize_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def format_reset_countdown(reset_time_str: str, fallback_refreshes_in: str = "") -> str:
+    """Compute remaining time until quota reset (e.g. '4h33m', '50m', '1d2h')."""
+    if reset_time_str and isinstance(reset_time_str, str):
+        try:
+            dt = datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                # agy reports UTC; a naive timestamp can't be subtracted from an aware one.
+                dt = dt.replace(tzinfo=timezone.utc)
+            diff_s = int((dt - datetime.now(timezone.utc)).total_seconds())
+            if diff_s <= 0:
+                return ""
+            minutes = (diff_s + 59) // 60
+            if minutes < 60:
+                return f"{minutes}m"
+            hours = minutes // 60
+            mins = minutes % 60
+            if hours >= 24:
+                days = hours // 24
+                rem_hours = hours % 24
+                return f"{days}d{rem_hours}h" if rem_hours else f"{days}d"
+            return f"{hours}h{mins}m" if mins else f"{hours}h"
+        except Exception:
+            pass
+    if fallback_refreshes_in and isinstance(fallback_refreshes_in, str):
+        return fallback_refreshes_in.replace(" ", "")
+    return ""
+
+
+def model_family(model_name: str) -> str:
+    """Quota family for a model; unset/unknown models follow agy's Gemini default."""
+    norm = _normalize_key(model_name)
+    return next((f for f in _MODEL_FAMILIES if f in norm), "gemini")
+
+
+def quota_text(used_pct: int, countdown: str) -> str:
+    if countdown:
+        return f"{used_pct}% used (Reset in {countdown})"
+    return f"{used_pct}% used"
+
+
+def quota_from_buckets(buckets: list[UsageBucket], model_name: str) -> str:
+    """Most constraining `agy usage` bucket for the model's family, as footer text."""
+    family = model_family(model_name)
+    matching = [
+        b for b in buckets
+        if b.remaining_fraction is not None
+        and family in _normalize_key(f"{b.group} {b.group_description} {b.id}")
+    ]
+    if not matching:
+        return ""
+    bucket = min(matching, key=lambda b: b.remaining_fraction)
+    used_pct = max(0, min(100, round((1.0 - bucket.remaining_fraction) * 100)))
+    return quota_text(used_pct, format_reset_countdown(bucket.reset_time))
+
+
+def remaining_pct(entry: object) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    rem = entry.get("remaining_percentage")
+    if isinstance(rem, bool) or not isinstance(rem, (int, float)):
+        return None
+    return float(rem)
+
+
+def quota_from_cache_file(cache_path: Path, model_name: str) -> str:
+    """Fallback: third-party `real_quota_cache.json`, matched within the model's family only."""
+    if not cache_path.exists():
+        return ""
+    data = json.loads(cache_path.read_text(encoding="utf-8"))
+    raw_models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(raw_models, dict):
+        return ""
+    models = {
+        _normalize_key(str(k)): v for k, v in raw_models.items() if remaining_pct(v) is not None
+    }
+    if not models:
+        return ""
+    norm_model = _normalize_key(model_name)
+    quota_info = None
+    if norm_model:
+        # 1. Exact match
+        quota_info = models.get(norm_model)
+        # 2. Substring match
+        if not quota_info:
+            for k, v in models.items():
+                if k and (norm_model in k or k in norm_model):
+                    quota_info = v
+                    break
+    # 3. Family match (no cross-family fallback: another model's quota is misleading)
+    if not quota_info:
+        family = model_family(model_name)
+        family_matches = [v for k, v in models.items() if family in k]
+        if family_matches:
+            quota_info = min(family_matches, key=remaining_pct)
+    if not quota_info:
+        return ""
+    used_pct = max(0, min(100, round(100 - remaining_pct(quota_info))))
+    countdown = format_reset_countdown(
+        quota_info.get("reset_time", ""), quota_info.get("refreshes_in", "")
+    )
+    return quota_text(used_pct, countdown)
+
+
+def to_windows(buckets: list[UsageBucket]) -> list[QuotaWindow]:
+    """Agent-neutral /usage lines from agy's buckets."""
+    return [
+        QuotaWindow(
+            group=b.group,
+            name=b.name or b.id or "?",
+            remaining_fraction=b.remaining_fraction,
+            reset_time=b.reset_time,
+        )
+        for b in buckets
+    ]

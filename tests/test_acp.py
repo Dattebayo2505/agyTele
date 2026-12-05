@@ -29,11 +29,13 @@ from src.core.commands import handle_callback
 from src.core.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
 from src.core.state import ChatState
 from src.core.telegram import CallbackQuery
-from src.core.turn import (
-    StatusUpdater,
+from src.agents.agy.errors import (
     _is_conversation_not_found,
     _is_invalid_model,
     _is_retryable_failure,
+)
+from src.core.turn import (
+    StatusUpdater,
     _run_agy_with_retry,
     execute_agy,
 )

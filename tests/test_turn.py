@@ -14,7 +14,6 @@ from src.agents.agy.usage import UsageBucket
 from src.core.config import AgyConfig, Config, TelegramConfig
 from src.core.state import ChatState
 from src.core.turn import (
-    _format_reset_countdown,
     _format_tokens,
     execute_agy,
     format_usage_footer,
@@ -162,12 +161,6 @@ def test_format_tokens() -> None:
     assert _format_tokens(200000) == "200k"
 
 
-def test_format_reset_countdown() -> None:
-    assert _format_reset_countdown("", "4h 33m") == "4h33m"
-    assert _format_reset_countdown("", "50m") == "50m"
-    assert _format_reset_countdown("", "") == ""
-
-
 def test_get_context_window_size() -> None:
     assert get_context_window_size("gemini-3.7-flash-high") == 1_048_576
     assert get_context_window_size("Claude Sonnet 4.6 (Thinking)") == 200_000
@@ -175,35 +168,17 @@ def test_get_context_window_size() -> None:
     assert get_context_window_size("") == 1_048_576
 
 
-def test_format_usage_footer(tmp_path: Path) -> None:
+def test_format_usage_footer() -> None:
     # Empty usage
     assert format_usage_footer(None) == ""
     assert format_usage_footer({}) == ""
 
     # BUG-TURN-06: raw counters instead of a derived "context" estimate.
     usage = {"input_tokens": 129900, "output_tokens": 1500, "total_tokens": 131400}
-    footer_no_cache = format_usage_footer(usage, "gemini-3.7-flash-high", quota_cache_path=tmp_path / "missing.json")
-    assert footer_no_cache == "📊 `In: 129.9k • Out: 1.5k`"
-
-    # Usage with cache
-    cache_file = tmp_path / "quota.json"
-    cache_file.write_text(
-        '{"models": {"gemini37flashhigh": {"remaining_percentage": 86.0, "refreshes_in": "4h 33m"}}}',
-        encoding="utf-8",
-    )
-    footer = format_usage_footer(usage, "gemini-3.7-flash-high", quota_cache_path=cache_file)
+    assert format_usage_footer(usage) == "📊 `In: 129.9k • Out: 1.5k`"
+    # Quota text (computed by the agent) is appended as its own code span.
+    footer = format_usage_footer(usage, quota_text="14% used (Reset in 4h33m)")
     assert footer == "📊 `In: 129.9k • Out: 1.5k` • `14% used (Reset in 4h33m)`"
-
-    # BUG-TURN-06: a Claude model must not borrow a Gemini entry's quota.
-    footer_claude = format_usage_footer(usage, "claude-sonnet-4-6", quota_cache_path=cache_file)
-    assert footer_claude == "📊 `In: 129.9k • Out: 1.5k`"
-    cache_file.write_text(
-        '{"models": {"gemini37flashhigh": {"remaining_percentage": 86.0},'
-        ' "claudesonnet46": {"remaining_percentage": 40.0, "refreshes_in": "1h"}}}',
-        encoding="utf-8",
-    )
-    footer_claude = format_usage_footer(usage, "claude-sonnet-4-6", quota_cache_path=cache_file)
-    assert footer_claude == "📊 `In: 129.9k • Out: 1.5k` • `60% used (Reset in 1h)`"
 
 
 def test_format_usage_footer_breaks_out_token_kinds(tmp_path: Path) -> None:
@@ -212,73 +187,20 @@ def test_format_usage_footer_breaks_out_token_kinds(tmp_path: Path) -> None:
         "input_tokens": 42000, "cache_read_tokens": 10000,
         "output_tokens": 500, "thinking_tokens": 300,
     }
-    footer = format_usage_footer(
-        usage, "gemini-3.7-flash-high",
-        quota_cache_path=tmp_path / "missing.json", llm_calls=2,
-    )
+    footer = format_usage_footer(usage, llm_calls=2)
     assert footer == "📊 `In: 42k • Cache: 10k • Out: 500 • Think: 300 • Calls: 2`"
 
 
 def test_format_usage_footer_counts_cached_input(tmp_path: Path) -> None:
     usage = {"input_tokens": 20000, "cache_read_tokens": 16000}
-    footer = format_usage_footer(
-        usage, "gemini-3.7-flash-high", quota_cache_path=tmp_path / "missing.json"
-    )
+    footer = format_usage_footer(usage)
     assert "In: 20k" in footer
     assert "Cache: 16k" in footer
 
 
 def test_format_usage_footer_total_only(tmp_path: Path) -> None:
-    footer = format_usage_footer(
-        {"total_tokens": 5000}, "", quota_cache_path=tmp_path / "missing.json"
-    )
+    footer = format_usage_footer({"total_tokens": 5000})
     assert footer == "📊 `Total: 5k`"
-
-
-def test_format_usage_footer_tolerates_null_quota_entries(tmp_path: Path) -> None:
-    cache_file = tmp_path / "quota.json"
-    cache_file.write_text(
-        '{"models": {"gemini4hydrogen": {"remaining_percentage": null},'
-        ' "gemini38flash": "garbage", "gemini4neon": {"remaining_percentage": 75}}}',
-        encoding="utf-8",
-    )
-    usage = {"input_tokens": 1000, "output_tokens": 10}
-    footer = format_usage_footer(usage, "gemini-4-hydrogen", quota_cache_path=cache_file)
-    assert footer == "📊 `In: 1k • Out: 10` • `25% used`"
-    # Unset model follows agy's Gemini default instead of any stale entry.
-    footer = format_usage_footer(usage, "", quota_cache_path=cache_file)
-    assert footer == "📊 `In: 1k • Out: 10` • `25% used`"
-
-
-def test_format_usage_footer_uses_agy_usage_buckets(tmp_path: Path) -> None:
-    from datetime import datetime, timedelta, timezone
-
-    reset = (datetime.now(timezone.utc) + timedelta(hours=2, minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    buckets = [
-        UsageBucket("Gemini Models", "Models within this group: Gemini 4 Hydrogen",
-                    "gemini-weekly", "Weekly Limit Remaining", "weekly", 0.9, ""),
-        UsageBucket("Gemini Models", "Models within this group: Gemini 4 Hydrogen",
-                    "gemini-5h", "5h Limit Remaining", "5h", 0.3, reset),
-        UsageBucket("Claude Models", "", "claude-5h", "5h", "5h", None, ""),
-    ]
-    cache_file = tmp_path / "quota.json"
-    cache_file.write_text('{"models": {"gemini4hydrogen": {"remaining_percentage": 1}}}', encoding="utf-8")
-    usage = {"input_tokens": 1000, "output_tokens": 10}
-    footer = format_usage_footer(
-        usage, "gemini-4-hydrogen", quota_cache_path=cache_file, usage_buckets=buckets
-    )
-    # The most constraining bucket wins and the legacy cache file is ignored.
-    assert footer == "📊 `In: 1k • Out: 10` • `70% used (Reset in 2h1m)`"
-    # Claude bucket has no remaining_fraction, so no quota is shown.
-    footer = format_usage_footer(usage, "claude-opus-5-5-high", usage_buckets=buckets)
-    assert footer == "📊 `In: 1k • Out: 10`"
-
-
-def test_format_reset_countdown_naive_iso() -> None:
-    from datetime import datetime, timedelta, timezone
-
-    naive = (datetime.now(timezone.utc) + timedelta(minutes=30)).replace(tzinfo=None)
-    assert _format_reset_countdown(naive.isoformat()) in ("30m", "31m")
 
 
 async def test_execute_agy_footer_uses_fetched_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -330,7 +252,9 @@ async def test_execute_agy_slow_usage_fetch_never_blocks_reply(monkeypatch: pyte
 
 
 async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    cache_file = tmp_path / "quota.json"
+    # No `agy usage` buckets (autouse stub), so the footer reads the legacy cache under home.
+    cache_file = tmp_path / ".gemini" / "tmp" / "real_quota_cache.json"
+    cache_file.parent.mkdir(parents=True)
     cache_file.write_text(
         '{"models": {"gemini37flashhigh": {"remaining_percentage": 86.0, "refreshes_in": "4h 33m"}}}',
         encoding="utf-8",
@@ -346,15 +270,7 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
 
     monkeypatch.setattr("src.core.turn.run_agy", fake_run_agy)
 
-    # Monkeypatch home directory or default quota cache path
-    import src.core.turn
-    original_format_usage_footer = src.core.turn.format_usage_footer
-    monkeypatch.setattr(
-        "src.core.turn.format_usage_footer",
-        lambda usage, model_name, **kw: original_format_usage_footer(
-            usage, model_name, quota_cache_path=cache_file, **kw
-        ),
-    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     tg = _FakeTG()
     cs = ChatState(chat_dir=str(tmp_path), model="gemini-3.7-flash-high")
@@ -403,7 +319,7 @@ def test_okf_export_and_extract_preserves_directed_relations(tmp_path: Path) -> 
 
 
 def test_is_retryable_failure() -> None:
-    from src.core.turn import _is_retryable_failure
+    from src.agents.agy.errors import _is_retryable_failure
 
     # Exit code 0 is never retryable, even with empty response
     assert _is_retryable_failure(TurnResult(text="", exit_code=0, stderr="")) is False
@@ -613,7 +529,7 @@ async def test_run_agy_receives_normalized_timeouts(
     ],
 )
 def test_permanent_failures_are_not_retryable(result: TurnResult) -> None:
-    from src.core.turn import _is_retryable_failure
+    from src.agents.agy.errors import _is_retryable_failure
 
     assert _is_retryable_failure(result) is False
 
@@ -724,7 +640,7 @@ def _fake_agy_validating_models(calls: list[str], known: tuple[str, ...] = ("",)
 
 
 def test_invalid_model_error_is_not_retryable() -> None:
-    from src.core.turn import _is_retryable_failure
+    from src.agents.agy.errors import _is_retryable_failure
 
     result = TurnResult(text="", exit_code=1, stderr=_invalid_model_stderr(_STALE_MODEL))
     assert _is_retryable_failure(result) is False
@@ -804,7 +720,7 @@ async def _replay_turn(
             await on_event(frame)
         return TurnResult(text="done", exit_code=0, stderr="", usage={"input_tokens": 1})
 
-    def fake_footer(usage: Any, model_name: str, *, llm_calls: int = 0, **_: Any) -> str:
+    def fake_footer(usage: Any, *, llm_calls: int = 0, **_: Any) -> str:
         calls_seen.append(llm_calls)
         return ""
 
