@@ -16,7 +16,16 @@ import pytest
 
 from src import acp_client, acp_permissions
 from src.acp_client import AcpClient, AcpStartError, SessionRecord
-from src.acp_runner import UnknownModelError, map_usage, plan_model, run_agy_acp, translate_update
+from src.acp_runner import (
+    REPLY_SEPARATOR,
+    UnknownModelError,
+    is_subagent_call,
+    join_replies,
+    map_usage,
+    plan_model,
+    run_agy_acp,
+    translate_update,
+)
 from src.agy_runner import AgyResult
 from src.commands import handle_callback
 from src.config import AgyConfig, Config, ConfigError, TelegramConfig, load_config
@@ -111,9 +120,115 @@ async def test_tool_events_become_active_then_done(client: AcpClient, tmp_path: 
 
 async def test_subagent_tool_call_is_flagged(client: AcpClient, tmp_path: Path) -> None:
     _, events = await _run(client, "subagent", str(tmp_path))
-    active = next(e["step_update"] for e in events
-                  if e["event"] == "step_update" and e["step_update"].get("state") == "ACTIVE")
-    assert active["subagent"] is True
+    steps = [e["step_update"] for e in events if e["event"] == "step_update"]
+    spawn = [(s["step_type"], s["state"]) for s in steps if s.get("tool_name") == "invoke_subagent"]
+    assert spawn == [("subagent", "ACTIVE"), ("subagent", "DONE")]
+    # The fake spawn has no Role/TypeName: the shape stays stable with empty values.
+    assert steps[0]["subagent_info"] == {"subagents": [{"role": "", "type_name": ""}]}
+
+
+# ── Subagents, replayed from real agy acp 1.5.25 frames ────────────────
+
+FRAMES = json.loads(
+    (Path(__file__).parent / "fixtures" / "acp_subagent_frames.json").read_text(encoding="utf-8"))
+
+
+def _translate_all(frames: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    out = [translate_update(f, seen) for f in frames]
+    return [e["step_update"] for e in out if e is not None]
+
+
+def test_subagent_pattern_matches_only_real_subagent_tools() -> None:
+    def call(name: str, call_id: str = "call_1") -> dict:
+        return {"sessionUpdate": "tool_call", "toolCallId": call_id, "name": name}
+
+    assert is_subagent_call(call("invoke_subagent"))
+    assert is_subagent_call(call("browser_subagent"))
+    for name in ("browser_navigate", "browser_click", "list_agents", "agent_status",
+                 "teamwork", "boost_mode", "run_command", "subagent_helper"):
+        assert not is_subagent_call(call(name)), name
+    child = "57e9bfc0-eb4a-4cc2-835f-9be96a15c6c0:call_12606997415386586530"
+    assert is_subagent_call(call("ask_question", child))
+    assert not is_subagent_call(call("ask_question", "call_12606997415386586530"))
+    assert not is_subagent_call(call("ask_question", "not-a-uuid:call_1"))
+
+
+def test_browser_subagent_keeps_tool_shape() -> None:
+    steps = _translate_all([
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "browser_subagent", "status": "pending"},
+        {"sessionUpdate": "tool_call", "toolCallId": "c2", "name": "browser_navigate", "status": "pending"},
+    ])
+    assert [(s["step_type"], s["subagent"]) for s in steps] == [("tool", True), ("tool", False)]
+
+
+def test_invoke_subagent_spawn_emits_print_mode_subagent_steps() -> None:
+    steps = _translate_all(FRAMES["spawn_two"])
+    assert not [s for s in steps if s["step_type"] == "tool"]
+    spawns = [s for s in steps if s["step_type"] == "subagent"]
+    assert [(s["state"], s["subagent_info"]["subagents"][0]["role"]) for s in spawns] == [
+        ("ACTIVE", "File Creator A"), ("DONE", "File Creator A"),
+        ("ACTIVE", "File Creator B"), ("DONE", "File Creator B"),
+    ]
+    assert spawns[0] == {
+        "step_type": "subagent", "state": "ACTIVE", "tool_name": "invoke_subagent",
+        "subagent_info": {"subagents": [{"role": "File Creator A", "type_name": "self"}]},
+    }
+
+
+def test_invoke_subagent_reads_args_when_raw_input_missing() -> None:
+    frame = {"sessionUpdate": "tool_call", "toolCallId": "c", "name": "invoke_subagent",
+             "status": "in_progress", "args": {"Role": "Researcher", "TypeName": "research"}}
+    (step,) = _translate_all([frame])
+    assert step["subagent_info"] == {"subagents": [{"role": "Researcher", "type_name": "research"}]}
+
+
+def test_forwarded_child_question_is_subagent_activity_not_a_tool() -> None:
+    steps = _translate_all(FRAMES["child_question"])
+    assert not [s for s in steps if s["step_type"] == "tool"]
+    (child,) = [s for s in steps if s["step_type"] == "subagent_child"]
+    assert child == {
+        "step_type": "subagent_child", "state": "ACTIVE", "tool_name": "ask_question",
+        "subagent_id": "57e9bfc0-eb4a-4cc2-835f-9be96a15c6c0", "awaiting_user": True,
+    }
+
+
+def test_leftover_child_question_on_next_turn_is_never_counted() -> None:
+    # The answer turn opens with the child's in_progress/completed updates, unseen by this turn.
+    steps = _translate_all(FRAMES["answer_turn"])
+    assert not [s for s in steps if s["step_type"] == "tool"]
+    child = [s for s in steps if s["step_type"] == "subagent_child"]
+    assert [(s["state"], s["awaiting_user"]) for s in child] == [("ACTIVE", False)]
+    assert not [s for s in steps if s.get("state") == "DONE"]
+
+
+async def test_replayed_child_question_turn_end_to_end(client: AcpClient, tmp_path: Path) -> None:
+    result, events = await _run(client, "replay child_question", str(tmp_path))
+    steps = [e["step_update"] for e in events if e["event"] == "step_update"]
+    assert [s["step_type"] for s in steps if s["step_type"] not in ("agent_response", "thinking")] == [
+        "subagent", "subagent", "subagent_child"]
+    # The parent's "spawned..." note and the child's question are separate replies.
+    assert result.text == (
+        "I have spawned the subagent (`57e9bfc0-eb4a-4cc2-835f-9be96a15c6c0`) to ask the user"
+        " the question, create `q.txt`, and report back. Waiting for its response."
+        + REPLY_SEPARATOR + "Which word should go in q.txt?\n- [1] gamma\n- [2] delta"
+    )
+    assert events[-1]["result"]["response"] == result.text
+
+
+async def test_interim_replies_are_kept_in_order(client: AcpClient, tmp_path: Path) -> None:
+    result, _ = await _run(client, "replay spawn_two", str(tmp_path))
+    assert result.text.startswith(
+        "I have spawned both subagents in parallel and am waiting for them to finish."
+        "\n\nSubagent B has finished; waiting for Subagent A.\n\nBoth subagents have finished.")
+    assert result.text.endswith("Created `b.txt` containing `beta`.")
+
+
+def test_join_replies_separates_segments_without_stacking_newlines() -> None:
+    assert join_replies([]) == ""
+    assert join_replies(["Hello world"]) == "Hello world"
+    assert join_replies(["", "tool done"]) == "tool done"
+    assert join_replies(["before.\n", "\nafter\n", "  "]) == "before." + REPLY_SEPARATOR + "after"
 
 
 # ── Stop, timeout, cancellation ────────────────────────────────────────

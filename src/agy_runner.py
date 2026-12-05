@@ -266,6 +266,9 @@ async def run_agy(
     stderr_buf = bytearray()
     stderr_truncated = False
     streamed_chunks: list[str] = []
+    # The parent's distinct replies; subagent turns interleave "waiting..." replies with the answer.
+    reply_segments: list[list[str]] = []
+    segment_key: object = None
     final_text = ""
     final_error = ""  # API-level error from stream-json result event
     final_finished_reason = ""
@@ -274,6 +277,7 @@ async def run_agy(
 
     async def handle_json_line(line: bytes) -> None:
         nonlocal final_text, final_error, final_finished_reason, final_denied, final_usage
+        nonlocal segment_key
         try:
             data = json.loads(line.decode("utf-8", errors="replace"))
         except ValueError:
@@ -299,6 +303,14 @@ async def run_agy(
             delta = su.get("text_delta") if isinstance(su, dict) else None
             if isinstance(delta, str) and delta:
                 streamed_chunks.append(delta)
+                key = (su.get("step_type"), su.get("step_index"))
+                if key != segment_key or not reply_segments:
+                    reply_segments.append([])
+                    segment_key = key
+                reply_segments[-1].append(delta)
+            elif isinstance(su, dict):
+                # A tool, subagent or system step between replies ends the current one.
+                segment_key = None
         try:
             await on_event(data)
         except Exception as exc:  # noqa: BLE001 - a UI callback must never kill the reader
@@ -342,7 +354,12 @@ async def run_agy(
             if stdout_truncated:
                 text += f"\n\n[output truncated at {_STDOUT_CAP_LABEL}]"
             return text
-        return final_text or "".join(streamed_chunks)
+        streamed = "".join(streamed_chunks)
+        if len(reply_segments) > 1 and (not final_text or final_text == streamed):
+            parts = ("".join(seg).strip("\n") for seg in reply_segments)
+            return "\n\n".join(p for p in parts if p.strip())
+        # A stream that disagrees with result.response can't be trusted to rebuild it.
+        return final_text or streamed
 
     def collected_stderr(extra: str = "") -> str:
         out = stderr_buf.decode("utf-8", errors="replace")

@@ -161,6 +161,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "retry_delayed": "🌐 Server busy, retrying in {delay}s ({attempt}/{total})…",
         "stopped_by_user": "[Stopped by user]",
         "executing_subagent": "🤖 Subagent: {tool}{extra}",
+        "executing_subagents": "🤖 Subagents ({count}): {names}",
+        "subagent_activity": "🤖 A subagent is working...",
+        "subagent_waiting_answer": "❓ A subagent is waiting for your answer",
 
         # ── Permission requests (ACP backend) ──────────────────────────
         "permission_request": "🔐 agy asks for permission:\n{action}",
@@ -335,6 +338,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "retry_delayed": "🌐 Сервер занят, повтор через {delay}с ({attempt}/{total})…",
         "stopped_by_user": "[Остановлено пользователем]",
         "executing_subagent": "🤖 Субагент: {tool}{extra}",
+        "executing_subagents": "🤖 Субагенты ({count}): {names}",
+        "subagent_activity": "🤖 Субагент работает...",
+        "subagent_waiting_answer": "❓ Субагент ждёт вашего ответа",
 
         "permission_request": "🔐 agy запрашивает разрешение:\n{action}",
         "permission_allowed": "✅ Разрешено: {action}",

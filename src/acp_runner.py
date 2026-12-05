@@ -15,10 +15,15 @@ ACP update                  synthetic event
 (session opened)            ``{"event": "init", "conversation_id": sid}``
 ``tool_call``               ``step_update`` tool / ACTIVE (+ ``subagent``)
 ``tool_call_update`` done   ``step_update`` tool / DONE
+``invoke_subagent`` call    ``step_update`` subagent / ACTIVE, then DONE
+``<child-uuid>:call_…``     ``step_update`` subagent_child / ACTIVE only
 ``agent_message_chunk``     ``step_update`` agent_response / ACTIVE + text_delta
 ``agent_thought_chunk``     ``step_update`` thinking / ACTIVE
 (prompt returned)           ``{"event": "result", "result": {...}}``
 ==========================  ===============================================
+
+Text after a tool step starts a new reply segment; segments are joined with
+`REPLY_SEPARATOR` so the parent's interim notes don't run into its answer.
 
 Exit codes mirror print mode: 0 success, 1 agent/transport error (retryable
 unless the message says otherwise), 3 + ``print_timeout`` for the chat's
@@ -61,7 +66,13 @@ LOG = logging.getLogger("antigravity_telegram_bridge")
 
 # How long a cancelled prompt may take to report stopReason "cancelled".
 _CANCEL_GRACE_S = 5.0
-_SUBAGENT_RE = re.compile(r"(?i)sub.?agent|agent|browser|teamwork|boost")
+# Only these spawn subagents; other browser_* or *agent* tools are ordinary tools.
+_SUBAGENT_TOOLS = frozenset({"invoke_subagent", "browser_subagent"})
+# agy forwards a child's interactive steps under "<child-uuid>:call_…" ids.
+_CHILD_CALL_RE = re.compile(
+    r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):call_", re.IGNORECASE)
+# Between the parent's separate replies (e.g. "spawned, waiting…" and the final answer).
+REPLY_SEPARATOR = "\n\n"
 
 # ACP PromptResponse.usage -> keys format_usage_footer reads.
 _USAGE_KEYS = {
@@ -170,16 +181,51 @@ def _tool_params(update: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _child_id(update: dict[str, Any]) -> str:
+    """The child session id of a call forwarded from a subagent, else ""."""
+    call_id = update.get("toolCallId")
+    match = _CHILD_CALL_RE.match(call_id) if isinstance(call_id, str) else None
+    return match.group(1) if match else ""
+
+
 def is_subagent_call(update: dict[str, Any]) -> bool:
+    """A subagent spawn (invoke_subagent / browser_subagent) or a call forwarded from a child."""
     name = update.get("name") if isinstance(update.get("name"), str) else ""
-    meta = update.get("_meta")
-    if isinstance(meta, dict) and any("subagent" in str(k).lower() for k in meta):
-        return True
-    return bool(name) and bool(_SUBAGENT_RE.search(name))
+    return name in _SUBAGENT_TOOLS or bool(_child_id(update))
+
+
+def _subagent_info(update: dict[str, Any]) -> dict[str, Any]:
+    # Same shape as print mode's subagent_info, limited to what the spawn's args carry.
+    params = _tool_params(update)
+    role, type_name = params.get("Role"), params.get("TypeName")
+    return {"subagents": [{
+        "role": role if isinstance(role, str) else "",
+        "type_name": type_name if isinstance(type_name, str) else "",
+    }]}
+
+
+def _step(update: dict[str, Any], name: str) -> dict[str, Any]:
+    """The step_update body for a tool call, before its state is known."""
+    child = _child_id(update)
+    if child:
+        # Never DONE, so turn.py doesn't count it as one of the parent's tool calls.
+        return {"step_type": "subagent_child", "tool_name": name, "subagent_id": child,
+                "awaiting_user": update.get("status") == "pending" and name == "ask_question"}
+    if name == "invoke_subagent":
+        return {"step_type": "subagent", "tool_name": name, "subagent_info": _subagent_info(update)}
+    return {"step_type": "tool", "tool_name": name,
+            "tool_info": {"parameters": _tool_params(update)},
+            "subagent": name in _SUBAGENT_TOOLS}
 
 
 def translate_update(update: dict[str, Any], seen_tools: set[str]) -> dict[str, Any] | None:
-    """ACP session/update -> stream-json-shaped event, or None if not shown."""
+    """ACP session/update -> stream-json-shaped event, or None if not shown.
+
+    ``invoke_subagent`` becomes a print-mode ``subagent`` step (ACTIVE, then
+    DONE with the same ``subagent_info``). A call forwarded from a child
+    (``<child-uuid>:call_…``) becomes an ACTIVE-only ``subagent_child`` step
+    carrying ``subagent_id`` and ``awaiting_user`` (a pending ``ask_question``).
+    """
     kind = update.get("sessionUpdate")
     if kind == "agent_message_chunk":
         text = _text_of(update.get("content"))
@@ -192,14 +238,12 @@ def translate_update(update: dict[str, Any], seen_tools: set[str]) -> dict[str, 
         status = update.get("status")
         name = update.get("name") if isinstance(update.get("name"), str) else ""
         name = name or (update.get("title") if isinstance(update.get("title"), str) else "") or "unknown"
-        step = {
-            "step_type": "tool", "tool_name": name,
-            "tool_info": {"parameters": _tool_params(update)},
-            "subagent": is_subagent_call(update),
-        }
+        step = _step(update, name)
         if status in ("completed", "failed"):
             if call_id and call_id in seen_tools:
                 seen_tools.discard(call_id)
+                if step["step_type"] == "subagent_child":
+                    return None
                 return {"event": "step_update", "step_update": {**step, "state": "DONE"}}
             return None
         if kind == "tool_call" or status in ("pending", "in_progress"):
@@ -209,6 +253,18 @@ def translate_update(update: dict[str, Any], seen_tools: set[str]) -> dict[str, 
                 seen_tools.add(call_id)
             return {"event": "step_update", "step_update": {**step, "state": "ACTIVE"}}
     return None
+
+
+def join_replies(segments: list[str]) -> str:
+    """The turn's reply text: the parent's separate replies, in order, split by REPLY_SEPARATOR.
+
+    A lone segment is returned untouched. Otherwise blank segments are dropped
+    and edge newlines trimmed, so agy's own leading "\\n" doesn't stack on the separator.
+    """
+    if len(segments) <= 1:
+        return segments[0] if segments else ""
+    parts = [s.strip("\n") for s in segments if s.strip()]
+    return REPLY_SEPARATOR.join(parts)
 
 
 def _error_result(message: str, *, stderr: str = "", code: int = 1) -> AgyResult:
@@ -283,7 +339,7 @@ async def run_agy_acp(
         return _error_result(f"agy acp error: {exc.message}")
 
     sid = rec.session_id
-    chunks: list[str] = []
+    segments: list[str] = [""]
     seen_tools: set[str] = set()
     permission_tasks: set[asyncio.Task[Any]] = set()
 
@@ -312,12 +368,15 @@ async def run_agy_acp(
     outcome = "done"
 
     async def handle(update: dict[str, Any]) -> None:
+        if update.get("sessionUpdate") in ("tool_call", "tool_call_update") and segments[-1]:
+            # Text after a tool step is a new reply, not a continuation of the last one.
+            segments.append("")
         event = translate_update(update, seen_tools)
         if event is None:
             return
         delta = event.get("step_update", {}).get("text_delta")
         if delta:
-            chunks.append(delta)
+            segments[-1] += delta
         await emit(event)
 
     async def pump() -> None:
@@ -376,7 +435,7 @@ async def run_agy_acp(
                 with contextlib.suppress(BaseException):
                     await task
 
-    text = "".join(chunks)
+    text = join_replies([s for s in segments if s])
     response: dict[str, Any] = {}
     error = ""
     if prompt_task.done() and not prompt_task.cancelled():

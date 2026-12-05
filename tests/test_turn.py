@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -776,3 +777,110 @@ async def test_invalid_model_with_no_fallback_fails_once(monkeypatch: pytest.Mon
     assert code == 1
     assert calls == [""]
     assert "invalid model selection" in text
+
+
+# --- Subagent steps (print-mode stream-json and the ACP translation of it) ----
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _load_frames(name: str) -> list[dict]:
+    lines = (_FIXTURES / name).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+async def _replay_turn(
+    monkeypatch: pytest.MonkeyPatch, frames: list[dict]
+) -> tuple[list[str], list[int]]:
+    """Feed `frames` through execute_agy; return status texts and the footer's llm_calls."""
+    statuses: list[str] = []
+    calls_seen: list[int] = []
+
+    async def record_update(self: Any, text: str) -> None:
+        statuses.append(text)
+
+    async def fake_run_agy(on_event: Any = None, **_: Any) -> AgyResult:
+        for frame in frames:
+            await on_event(frame)
+        return AgyResult(text="done", exit_code=0, stderr="", usage={"input_tokens": 1})
+
+    def fake_footer(usage: Any, model_name: str, *, llm_calls: int = 0, **_: Any) -> str:
+        calls_seen.append(llm_calls)
+        return ""
+
+    monkeypatch.setattr("src.turn.StatusUpdater.update", record_update)
+    monkeypatch.setattr("src.turn.run_agy", fake_run_agy)
+    monkeypatch.setattr("src.turn.format_usage_footer", fake_footer)
+    _, code = await execute_agy(_FakeTG(), 42, "x", _FakeMsg(), ChatState(chat_dir="/tmp/c"), _cfg(), "agy")
+    assert code == 0
+    return statuses, calls_seen
+
+
+async def test_print_subagent_steps_show_roles_and_count_as_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    statuses, llm_calls = await _replay_turn(monkeypatch, _load_frames("print_subagents_parallel.jsonl"))
+    sub = [s for s in statuses if s.startswith("🤖")]
+    assert sub[0] == "🤖 Subagent: File Writer A (self)"
+    # The second spawn joins the first: both children run until they report back.
+    assert sub[1] == "🤖 Subagents (2): File Writer A (self), File Writer B (self)"
+    assert llm_calls == [3]  # two DONE invoke_subagent steps + the final reply
+
+
+async def test_print_subagent_step_lists_every_subagent_of_one_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [{"event": "step_update", "step_update": {
+        "step_index": 2, "state": "ACTIVE", "step_type": "subagent", "tool_name": "invoke_subagent",
+        "subagent_info": {"subagents": [
+            {"type_name": "research", "role": "Scout", "initial_prompt": "look"},
+            {"type_name": "self", "role": "", "initial_prompt": "write"},
+        ]}}}]
+    statuses, llm_calls = await _replay_turn(monkeypatch, frames)
+    assert statuses[-1] == "🤖 Subagents (2): Scout (research), self"
+    assert llm_calls == [1]  # an ACTIVE spawn alone is not a finished call
+
+
+async def test_subagent_step_without_info_falls_back_to_tool_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        {"event": "step_update", "step_update": {
+            "state": "ACTIVE", "step_type": "subagent", "tool_name": "invoke_subagent", "subagent_info": None}},
+        {"event": "step_update", "step_update": {
+            "state": "DONE", "step_type": "subagent", "tool_name": "invoke_subagent"}},
+    ]
+    statuses, llm_calls = await _replay_turn(monkeypatch, frames)
+    assert statuses[-1] == "🤖 Subagent: invoke_subagent"
+    assert llm_calls == [2]
+
+
+async def test_legacy_subagent_tool_step_still_shows_subagent(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        {"event": "step_update", "step_update": {
+            "state": "ACTIVE", "step_type": "tool", "tool_name": "browser_subagent", "subagent": True}},
+        {"event": "step_update", "step_update": {
+            "state": "DONE", "step_type": "tool", "tool_name": "browser_subagent", "subagent": True}},
+    ]
+    statuses, llm_calls = await _replay_turn(monkeypatch, frames)
+    assert statuses[-1] == "🤖 Subagent: browser_subagent"
+    assert llm_calls == [2]
+
+
+async def test_subagent_child_step_shows_activity_without_counting(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        {"event": "step_update", "step_update": {
+            "state": "ACTIVE", "step_type": "subagent_child", "tool_name": "ask_question"}},
+        {"event": "step_update", "step_update": {"state": "ACTIVE", "step_type": "subagent_child"}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "subagent_child"}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "system_message"}},
+    ]
+    statuses, llm_calls = await _replay_turn(monkeypatch, frames)
+    assert statuses[0] == "🤖 Subagent: ask_question"
+    assert statuses[1] == "🤖 A subagent is working..."
+    assert llm_calls == [1]
+
+
+async def test_subagent_child_awaiting_user_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        {"event": "step_update", "step_update": {
+            "state": "ACTIVE", "step_type": "subagent_child", "tool_name": "ask_question",
+            "awaiting_user": True}},
+    ]
+    statuses, llm_calls = await _replay_turn(monkeypatch, frames)
+    assert statuses[0] == "❓ A subagent is waiting for your answer"
+    assert llm_calls == [1]
