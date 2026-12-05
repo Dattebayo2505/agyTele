@@ -436,6 +436,33 @@ def _tool_status_extra(tool: str, tool_info: object) -> str:
     return extra
 
 
+def _subagent_labels(subagent_info: object) -> list[str]:
+    """Return "role (type_name)" for each subagent of an `invoke_subagent` step."""
+    subs = subagent_info.get("subagents") if isinstance(subagent_info, dict) else None
+    labels: list[str] = []
+    for sub in subs if isinstance(subs, list) else ():
+        if not isinstance(sub, dict):
+            continue
+        role, kind = (
+            " ".join(v.split())[:40] if isinstance(v, str) else ""
+            for v in (sub.get("role"), sub.get("type_name"))
+        )
+        if role and kind:
+            labels.append(f"{role} ({kind})")
+        elif role or kind:
+            labels.append(role or kind)
+    return labels
+
+
+def _subagents_status(labels: list[str]) -> str:
+    if len(labels) == 1:
+        return t("executing_subagent", tool=labels[0], extra="")
+    names = ", ".join(labels)
+    if len(names) > 120:
+        names = names[:117] + "..."
+    return t("executing_subagents", count=len(labels), names=names)
+
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Telegram bot tokens look like "123456789:AA..."; never echo one back to a chat.
@@ -494,6 +521,8 @@ async def execute_agy(
     gated_prompt = gate_prompt(prompt, getattr(msg, "text", "") or "")
     # Each completed tool call is an extra LLM round trip; calls = tools + 1.
     tool_calls = 0
+    # Subagent labels per spawn step, for the status line.
+    spawned: dict[object, list[str]] = {}
     # Committed to chat state only if the turn succeeds.
     pending_cid = ""
     status_msg_id = None
@@ -522,6 +551,7 @@ async def execute_agy(
         if event == "init":
             # A retry spawns a fresh agy run; only the last one's calls count.
             tool_calls = 0
+            spawned.clear()
             cid = data.get("conversation_id")
             pending_cid = cid if is_valid_conversation_id(cid) else ""
             return
@@ -538,12 +568,35 @@ async def execute_agy(
             return
         stype = su.get("step_type")
         state = su.get("state")
-        if stype == "tool" and state == "DONE":
+        # Forwarded child steps ("subagent_child") are not the parent's round trips.
+        if stype in ("tool", "subagent") and state == "DONE":
             tool_calls += 1
+
+        labels = _subagent_labels(su.get("subagent_info")) if stype == "subagent" else []
+        if labels:
+            # Children run until they report back, so earlier spawns stay listed.
+            step = su.get("step_index")
+            spawned[step if step is not None else tuple(labels)] = labels
 
         if not updater:
             return
-        if stype == "tool" and state == "ACTIVE":
+        if stype == "subagent" and state == "ACTIVE":
+            all_labels = [label for group in spawned.values() for label in group]
+            if all_labels:
+                await updater.update(_subagents_status(all_labels))
+            else:
+                tool = su.get("tool_name")
+                tool = tool if isinstance(tool, str) and tool else "unknown"
+                await updater.update(t("executing_subagent", tool=tool, extra=""))
+        elif stype == "subagent_child" and state == "ACTIVE":
+            tool = su.get("tool_name")
+            if su.get("awaiting_user") is True:
+                await updater.update(t("subagent_waiting_answer"))
+            elif isinstance(tool, str) and tool:
+                await updater.update(t("executing_subagent", tool=tool, extra=""))
+            else:
+                await updater.update(t("subagent_activity"))
+        elif stype == "tool" and state == "ACTIVE":
             tool = su.get("tool_name")
             tool = tool if isinstance(tool, str) and tool else "unknown"
             extra = _tool_status_extra(tool, su.get("tool_info"))

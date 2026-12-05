@@ -12,6 +12,7 @@ prompt text (first word):
   crash            one chunk, then the process exits
   error            session/prompt returns a JSON-RPC error
   settings         reply with the session's current model/mode/thought level
+  replay NAME      send the real frames stored under NAME in fixtures/acp_subagent_frames.json
 
 Session ids starting with "missing" can't be resumed or loaded; "loadonly-" ids
 can only be loaded (with replayed history). Every received method is appended
@@ -37,6 +38,7 @@ _replies: dict[int, dict] = {}
 _reply_events: dict[int, threading.Event] = {}
 _next_id = [1000]
 LOG_PATH = os.environ.get("FAKE_ACP_LOG")
+FRAMES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "acp_subagent_frames.json")
 
 
 def send(obj: dict) -> None:
@@ -151,6 +153,11 @@ def handle_prompt(rid, params: dict) -> None:
     elif word == "error":
         reply(rid, error={"code": -32603, "message": "backend exploded"})
         return
+    elif word == "replay":
+        with open(FRAMES_PATH, encoding="utf-8") as fh:
+            frames = json.load(fh)[text.split()[1]]
+        for upd in frames:
+            update(sid, upd)
     elif word == "settings":
         st = _sessions[sid]
         chunk(sid, f"model={st['model']} mode={st['mode']} thought={st['thought']}")

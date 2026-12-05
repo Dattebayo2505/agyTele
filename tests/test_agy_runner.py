@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import stat
 import sys
 from pathlib import Path
@@ -599,3 +600,70 @@ async def test_run_agy_resolves_agy_path_via_which(monkeypatch: pytest.MonkeyPat
     )
     assert result.exit_code == -1
     assert seen[0] == r"C:\tools\agy.CMD"
+
+
+# --- Subagent turns: separate the parent's interim replies --------------------
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _replay_stub(tmp_path: Path, fixture: str) -> Path:
+    """Stub that replays a captured stream-json file verbatim."""
+    path = _FIXTURES / fixture
+    return _json_stub(tmp_path, "agy-replay", f"out.write(open({str(path)!r}, 'rb').read())\n")
+
+
+async def test_run_agy_separates_interim_replies_of_parallel_subagents(tmp_path: Path) -> None:
+    result = await _run_stream(_replay_stub(tmp_path, "print_subagents_parallel.jsonl"), tmp_path)
+    assert result.exit_code == 0
+    parts = result.text.split("\n\n")
+    assert parts[0].startswith("Spawned both subagents") and parts[0].endswith("Waiting for both to finish.")
+    assert parts[1] == "Subagent A finished. Still waiting for Subagent B (`90180a98-c8c9-4963-bc21-8b8825e2d0`)."
+    assert parts[2] == "Both subagents have finished. Here is what each subagent said verbatim:"
+    assert "**Subagent B**" in result.text and result.text.endswith("containing 'beta'.`")
+
+
+async def test_run_agy_separates_interim_reply_of_single_subagent(tmp_path: Path) -> None:
+    result = await _run_stream(_replay_stub(tmp_path, "print_subagent_question.jsonl"), tmp_path)
+    assert result.text == (
+        "I have spawned the subagent to ask the question and create `q.txt`. Waiting for it to finish."
+        "\n\nI wrote 'none' to q.txt because the ask_question tool received no answer."
+    )
+
+
+def _frames_stub(tmp_path: Path, frames: list[dict]) -> Path:
+    """Stub that emits `frames` as stream-json lines."""
+    data = tmp_path / "frames.jsonl"
+    data.write_text("".join(json.dumps(f) + "\n" for f in frames), encoding="utf-8")
+    return _json_stub(tmp_path, "agy-frames", f"out.write(open({str(data)!r}, 'rb').read())\n")
+
+
+def _reply(index: int, delta: str) -> dict:
+    return {"event": "step_update", "step_update": {
+        "step_index": index, "step_type": "agent_response", "state": "ACTIVE", "text_delta": delta}}
+
+
+async def test_run_agy_prefers_result_response_when_stream_disagrees(tmp_path: Path) -> None:
+    frames = [_reply(1, "first\n"), _reply(3, "second\n"),
+              {"event": "result", "result": {"response": "authoritative"}}]
+    result = await _run_stream(_frames_stub(tmp_path, frames), tmp_path)
+    assert result.text == "authoritative"
+
+
+async def test_run_agy_single_reply_keeps_result_response_verbatim(tmp_path: Path) -> None:
+    frames = [_reply(1, "Hello"), _reply(1, " world\n"),
+              {"event": "result", "result": {"response": "Hello world\n"}}]
+    result = await _run_stream(_frames_stub(tmp_path, frames), tmp_path)
+    assert result.text == "Hello world\n"
+
+
+async def test_run_agy_tool_step_starts_new_reply_segment(tmp_path: Path) -> None:
+    # No step_index here: the intervening tool step alone marks the boundary.
+    frames = [
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "Looking.\n"}},
+        {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "view_file"}},
+        {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "Found it.\n"}},
+        {"event": "result", "result": {"response": "Looking.\nFound it.\n"}},
+    ]
+    result = await _run_stream(_frames_stub(tmp_path, frames), tmp_path)
+    assert result.text == "Looking.\n\nFound it."
