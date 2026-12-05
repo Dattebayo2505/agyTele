@@ -12,6 +12,14 @@ from src.okf_memory import attach_memory, validate_memory
 from src.state import ChatState, State
 
 
+@pytest.fixture(autouse=True)
+def _isolated_memory_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep okf_memory bundles out of the real ~/.antigravity during tests."""
+    root = tmp_path / "memory_root"
+    monkeypatch.setenv("AGY_BRIDGE_MEMORY_DIR", str(root))
+    return root
+
+
 def test_safe_filename_reserved_windows_names() -> None:
     # Windows reserved device names
     assert safe_filename("CON") == "_CON"
@@ -128,10 +136,10 @@ def test_validate_okf_bundle_utf8_bom(tmp_path: Path) -> None:
 
     conformant, issues = validate_okf_bundle(bundle_dir)
     assert conformant is True
-    assert not any("lacks validYAML frontmatter" in issue for issue in issues)
+    assert not any("lacks valid YAML frontmatter" in issue for issue in issues)
 
 
-def test_attach_memory_with_state(tmp_path: Path) -> None:
+def test_attach_memory_with_state(tmp_path: Path, _isolated_memory_root: Path) -> None:
     chat_dir = tmp_path / "chat_1"
     chat_dir.mkdir(parents=True, exist_ok=True)
 
@@ -141,16 +149,20 @@ def test_attach_memory_with_state(tmp_path: Path) -> None:
 
     root = attach_memory(str(chat_dir), state=state, bridge_version="0.2.0")
     assert root.exists()
+    # BUG-OKF-01: the bundle lives in a bridge-owned dir, never in the workdir.
+    assert root.parent == _isolated_memory_root
+    assert not (chat_dir / "okf_memory").exists()
 
     bridge_state_path = root / "concepts" / "bridge_state.md"
     assert bridge_state_path.exists()
     state_content = bridge_state_path.read_text(encoding="utf-8")
-    assert "1001" in state_content
+    # Intentional change (BUG-OKF-01, §1.3): chat IDs are no longer written.
+    assert "1001" not in state_content
     assert "5 turns" in state_content
     assert "session=active" in state_content
     assert "mode=architect" in state_content
 
-    valid, issues = validate_memory(str(chat_dir))
+    valid, issues = validate_memory(str(chat_dir), state=state)
     assert valid is True
     assert issues == []
 
@@ -168,7 +180,7 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
 
     attached_states: list[Any] = []
 
-    def fake_attach_memory(cd: str, st: Any, bridge_version: str = "") -> Path:
+    def fake_attach_memory(cd: str, st: Any, bridge_version: str = "", **kwargs: Any) -> Path:
         attached_states.append(st)
         return Path(cd)
 
@@ -196,3 +208,146 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
 
     assert len(attached_states) == 1
     assert attached_states[0] is state
+
+
+# ── BUG-OKF-01 regressions ───────────────────────────────────────────
+
+
+def _concept(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("tags_yaml, expected", [
+    ("tags: []", "default"),
+    ("tags: null", "default"),
+    ('tags: "solo"', "solo"),
+    ("tags: 7", "default"),
+    ("tags: [code, Core]", "Core"),
+])
+def test_extract_handles_odd_tags(tmp_path: Path, tags_yaml: str, expected: str) -> None:
+    bundle = tmp_path / "b"
+    _concept(
+        bundle / "concepts" / "x" / "n.md",
+        f"---\ntype: Concept Node\ntitle: N\n{tags_yaml}\n---\n\n# N\n",
+    )
+    out = tmp_path / "g.json"
+    extract_okf_bundle_to_graph(bundle, out)
+    nodes = json.loads(out.read_text(encoding="utf-8"))["nodes"]
+    assert len(nodes) == 1
+    assert nodes[0]["community_name"] == expected
+
+
+def test_extract_title_containing_dashes(tmp_path: Path) -> None:
+    bundle = tmp_path / "b"
+    _concept(
+        bundle / "concepts" / "x" / "n.md",
+        '---\ntype: Concept Node\ntitle: "a --- b"\n---\n\n# Body\n\n---\n\nAfter a rule.\n',
+    )
+    out = tmp_path / "g.json"
+    extract_okf_bundle_to_graph(bundle, out)
+    nodes = json.loads(out.read_text(encoding="utf-8"))["nodes"]
+    assert [n["label"] for n in nodes] == ["a --- b"]
+
+    conformant, issues = validate_okf_bundle(bundle)
+    assert conformant is True, issues
+
+
+@pytest.mark.parametrize("type_yaml", ["type: null", "type: []", "type: {}", "type: 5", 'type: "  "'])
+def test_validator_rejects_non_string_type(tmp_path: Path, type_yaml: str) -> None:
+    bundle = tmp_path / "b"
+    (bundle).mkdir()
+    (bundle / "index.md").write_text("# Index\n", encoding="utf-8")
+    _concept(bundle / "concepts" / "c.md", f"---\n{type_yaml}\ntitle: C\n---\n\nBody\n")
+    conformant, issues = validate_okf_bundle(bundle)
+    assert conformant is False
+    assert any("'type'" in issue for issue in issues)
+
+
+def test_validator_unclosed_frontmatter(tmp_path: Path) -> None:
+    bundle = tmp_path / "b"
+    bundle.mkdir()
+    _concept(bundle / "concepts" / "c.md", "---\ntype: x\ntitle: C ---\nBody\n")
+    conformant, issues = validate_okf_bundle(bundle)
+    assert conformant is False
+    assert any("unclosed" in issue for issue in issues)
+
+
+def test_export_deduplicates_colliding_community_dirs(tmp_path: Path) -> None:
+    graph = {
+        "nodes": [
+            {"id": "n1", "label": "Alpha", "file_type": "code", "community": 1, "community_name": "A/B"},
+            {"id": "n2", "label": "Beta", "file_type": "code", "community": 2, "community_name": "AB"},
+        ],
+        "links": [{"source": "n1", "target": "n2", "relation": "calls"}],
+    }
+    gfile = tmp_path / "graph.json"
+    gfile.write_text(json.dumps(graph), encoding="utf-8")
+    bundle = tmp_path / "bundle"
+    export_to_okf_bundle(gfile, bundle)
+
+    dirs = sorted(p.name for p in (bundle / "concepts").iterdir())
+    assert len(dirs) == 2
+    assert dirs[0] == "AB"
+    files = sorted(p.relative_to(bundle / "concepts").as_posix() for p in (bundle / "concepts").rglob("*.md"))
+    assert len(files) == 2
+    assert files[0].split("/")[0] != files[1].split("/")[0]
+
+    out = tmp_path / "g.json"
+    extract_okf_bundle_to_graph(bundle, out)
+    links = json.loads(out.read_text(encoding="utf-8"))["links"]
+    assert [(lk["source"], lk["target"], lk["relation"]) for lk in links] == [("n1", "n2", "calls")]
+
+
+def test_export_keeps_unicode_readable(tmp_path: Path) -> None:
+    graph = {"nodes": [{"id": "u", "label": "Привет", "file_type": "document"}], "links": []}
+    gfile = tmp_path / "graph.json"
+    gfile.write_text(json.dumps(graph), encoding="utf-8")
+    bundle = tmp_path / "bundle"
+    export_to_okf_bundle(gfile, bundle)
+    concept = next((bundle / "concepts").rglob("*.md")).read_text(encoding="utf-8")
+    assert "title: Привет" in concept
+
+
+def test_attach_memory_isolates_chats(tmp_path: Path, _isolated_memory_root: Path) -> None:
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    state = State()
+    state.chats[111] = ChatState(chat_dir=str(dir_a), turn_count=3, mode="plan")
+    state.chats[-222] = ChatState(chat_dir=str(dir_b), turn_count=9, mode="auto")
+
+    root_a = attach_memory(str(dir_a), state, chat_id=111)
+    root_b = attach_memory(str(dir_b), state, chat_id=-222)
+
+    assert root_a != root_b
+    text_a = (root_a / "concepts" / "bridge_state.md").read_text(encoding="utf-8")
+    text_b = (root_b / "concepts" / "bridge_state.md").read_text(encoding="utf-8")
+    assert "3 turns" in text_a and "9 turns" not in text_a
+    assert "9 turns" in text_b and "3 turns" not in text_b
+    for root in (root_a, root_b):
+        for f in root.rglob("*.md"):
+            body = f.read_text(encoding="utf-8")
+            assert "111" not in body and "222" not in body
+    assert not dir_a.exists() and not dir_b.exists()
+
+
+def test_attach_memory_reports_real_version_and_caps_log(
+    tmp_path: Path, _isolated_memory_root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.okf_memory as okf_memory
+
+    monkeypatch.setattr(okf_memory, "MAX_LOG_ENTRIES", 3)
+    state = State()
+    state.chats[5] = ChatState(chat_dir=str(tmp_path / "c"))
+    for _ in range(6):
+        root = attach_memory(str(tmp_path / "c"), state, chat_id=5)
+
+    version = (Path(okf_memory.__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+    cfg_text = (root / "concepts" / "bridge_config.md").read_text(encoding="utf-8")
+    assert f"Version: {version}" in cfg_text
+    assert "Gemini_to_im_bot" not in cfg_text
+
+    log = (root / "log.md").read_text(encoding="utf-8")
+    assert log.startswith("# Memory Change Log")
+    assert log.count("\n## ") == 3
+    assert not list(root.glob("*.tmp.*"))
