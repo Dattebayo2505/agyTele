@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.agy_runner import run_agy
+from src.skills_gate import gate_prompt
 from src.strings import t
 
 if TYPE_CHECKING:
@@ -80,18 +81,32 @@ def format_usage_footer(
     model_name: str = "",
     *,
     quota_cache_path: Path | None = None,
+    llm_calls: int = 1,
 ) -> str:
-    """Format token context and live quota usage footer for Telegram messages.
+    """Format billed-token and live quota usage footer for Telegram messages.
+
+    agy reports `input_tokens` as a cumulative total summed over every LLM round
+    trip in the turn, not the size of the conversation context. Labelling it as
+    context occupancy is wrong and can exceed the window it is divided by, so
+    billed total and per-call context are shown separately.
 
     Example output:
-      📊 `Tokens: 129.9k/1M` • `14% used (Reset in 4h33m)`
+      📊 `Billed: 129.9k • Ctx: ~65k/1M × 2` • `14% used (Reset in 4h33m)`
     """
     if not usage:
         return ""
 
-    input_tokens = usage.get("input_tokens") or usage.get("total_tokens") or 0
+    billed = (usage.get("input_tokens") or 0) + (usage.get("cache_read_tokens") or 0)
+    if not billed:
+        billed = usage.get("total_tokens") or 0
+    calls = max(1, llm_calls)
     context_max = get_context_window_size(model_name)
-    token_str = f"Tokens: {_format_tokens(input_tokens)}/{_format_tokens(context_max)}"
+    per_call = billed // calls
+
+    token_str = f"Billed: {_format_tokens(billed)}"
+    token_str += f" • Ctx: ~{_format_tokens(per_call)}/{_format_tokens(context_max)}"
+    if calls > 1:
+        token_str += f" × {calls}"
 
     quota_str = ""
     try:
@@ -246,6 +261,9 @@ async def execute_agy(
     cs: "ChatState", cfg: "Config", agy_path: str,
 ) -> tuple[str, int]:
     """Run one agy turn with inline status."""
+    prompt = gate_prompt(prompt, getattr(msg, "text", "") or "")
+    # Each completed tool call is an extra LLM round trip; calls = tools + 1.
+    tool_calls = 0
     status_msg_id = None
     try:
         sent = await tg.send_message(
@@ -265,7 +283,10 @@ async def execute_agy(
         updater = StatusUpdater(tg, chat_id, status_msg_id)
 
     async def handle_event(data: dict):
+        nonlocal tool_calls
         if data.get("event") == "init":
+            # A retry spawns a fresh agy run; only the last one's calls count.
+            tool_calls = 0
             cid = data.get("conversation_id")
             if cid:
                 cs.conversation_id = cid
@@ -276,6 +297,11 @@ async def execute_agy(
                     # Keep max 10 projects
                     cs.projects = cs.projects[:10]
         
+        if data.get("event") == "step_update":
+            su_c = data.get("step_update", {})
+            if su_c.get("step_type") == "tool" and su_c.get("state") == "DONE":
+                tool_calls += 1
+
         if not updater:
             return
         if data.get("event") == "step_update":
@@ -346,13 +372,17 @@ async def execute_agy(
     reply_text = result.text or ""
     if result.exit_code == 0 and reply_text and result.usage:
         model_name = cs.model or cfg.agy.model or ""
-        footer = format_usage_footer(result.usage, model_name)
+        footer = format_usage_footer(result.usage, model_name, llm_calls=tool_calls + 1)
         if footer:
             reply_text = f"{reply_text.rstrip()}\n\n{footer}"
 
     elapsed = int((time.perf_counter() - turn_start) * 1000)
-    LOG.info("turn chat=%d cwd=%s exit=%d ms=%d reply_len=%d",
-             chat_id, cs.chat_dir, result.exit_code, elapsed, len(reply_text))
+    billed = 0
+    if result.usage:
+        billed = (result.usage.get("input_tokens") or 0) + (result.usage.get("cache_read_tokens") or 0)
+    LOG.info("turn chat=%d cwd=%s exit=%d ms=%d reply_len=%d calls=%d billed_in=%d",
+             chat_id, cs.chat_dir, result.exit_code, elapsed, len(reply_text),
+             tool_calls + 1, billed)
     return reply_text, result.exit_code
 
 

@@ -61,7 +61,8 @@ async def test_execute_agy_returns_reply_and_records_metrics(monkeypatch: pytest
     assert code == 0
     assert text == "reply text"
     assert tg.actions
-    assert calls[0]["prompt"] == "hello"
+    assert calls[0]["prompt"].endswith("hello")
+    assert "Skills are OFF for this turn" in calls[0]["prompt"]
     assert calls[0]["chat_dir"] == "/tmp/chat"
 
 
@@ -167,10 +168,10 @@ def test_format_usage_footer(tmp_path: Path) -> None:
     assert format_usage_footer(None) == ""
     assert format_usage_footer({}) == ""
 
-    # Usage without cache
+    # Single round trip: billed total equals per-call context.
     usage = {"input_tokens": 129900, "output_tokens": 1500, "total_tokens": 131400}
     footer_no_cache = format_usage_footer(usage, "gemini-3.7-flash-high", quota_cache_path=tmp_path / "missing.json")
-    assert footer_no_cache == "📊 `Tokens: 129.9k/1M`"
+    assert footer_no_cache == "📊 `Billed: 129.9k • Ctx: ~129.9k/1M`"
 
     # Usage with cache
     cache_file = tmp_path / "quota.json"
@@ -179,11 +180,30 @@ def test_format_usage_footer(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     footer = format_usage_footer(usage, "gemini-3.7-flash-high", quota_cache_path=cache_file)
-    assert footer == "📊 `Tokens: 129.9k/1M` • `14% used (Reset in 4h33m)`"
+    assert footer == "📊 `Billed: 129.9k • Ctx: ~129.9k/1M` • `14% used (Reset in 4h33m)`"
 
     # Usage with Claude model
     footer_claude = format_usage_footer(usage, "claude-sonnet-4-6", quota_cache_path=cache_file)
-    assert footer_claude == "📊 `Tokens: 129.9k/200k` • `14% used (Reset in 4h33m)`"
+    assert footer_claude == "📊 `Billed: 129.9k • Ctx: ~129.9k/200k` • `14% used (Reset in 4h33m)`"
+
+
+def test_format_usage_footer_multi_call_divides_context(tmp_path: Path) -> None:
+    """Billed input is cumulative across round trips; context is per-call."""
+    usage = {"input_tokens": 42000, "cache_read_tokens": 10000, "output_tokens": 500}
+    footer = format_usage_footer(
+        usage, "gemini-3.7-flash-high",
+        quota_cache_path=tmp_path / "missing.json", llm_calls=2,
+    )
+    # 42k + 10k cached = 52k billed over 2 calls -> ~26k real context.
+    assert footer == "📊 `Billed: 52k • Ctx: ~26k/1M × 2`"
+
+
+def test_format_usage_footer_counts_cached_input(tmp_path: Path) -> None:
+    usage = {"input_tokens": 20000, "cache_read_tokens": 16000}
+    footer = format_usage_footer(
+        usage, "gemini-3.7-flash-high", quota_cache_path=tmp_path / "missing.json"
+    )
+    assert "Billed: 36k" in footer
 
 
 async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -208,7 +228,9 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
     original_format_usage_footer = src.turn.format_usage_footer
     monkeypatch.setattr(
         "src.turn.format_usage_footer",
-        lambda usage, model_name: original_format_usage_footer(usage, model_name, quota_cache_path=cache_file),
+        lambda usage, model_name, **kw: original_format_usage_footer(
+            usage, model_name, quota_cache_path=cache_file, **kw
+        ),
     )
 
     tg = _FakeTG()
@@ -217,7 +239,7 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
     text, code = await execute_agy(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg, "/usr/bin/agy")
 
     assert code == 0
-    assert text == "Here is your answer.\n\n📊 `Tokens: 129.9k/1M` • `14% used (Reset in 4h33m)`"
+    assert text == "Here is your answer.\n\n📊 `Billed: 129.9k • Ctx: ~129.9k/1M` • `14% used (Reset in 4h33m)`"
 
 
 def test_okf_export_and_extract_preserves_directed_relations(tmp_path: Path) -> None:
