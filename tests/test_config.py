@@ -25,7 +25,8 @@ def test_load_valid_config_returns_typed_dataclass(config_file: Path) -> None:
     assert cfg.telegram.allowed_chat_ids == []
     assert cfg.agy.default_workdir == "/tmp"
     assert cfg.agy.model == ""
-    assert cfg.agy.mode == "code"
+    # BUG-RUN-01: legacy "code" is accepted and stored as agy's canonical "auto".
+    assert cfg.agy.mode == "auto"
 
 
 def test_missing_file_raises(tmp_path: Path) -> None:
@@ -71,7 +72,8 @@ def test_agy_defaults_applied_when_missing(tmp_path: Path, sample_config_dict: d
     cfg = load_config(p)
     assert cfg.agy.default_workdir == ""
     assert cfg.agy.model == ""
-    assert cfg.agy.mode == "code"
+    # BUG-RUN-01: legacy "code" is accepted and stored as agy's canonical "auto".
+    assert cfg.agy.mode == "auto"
 
 
 def test_invalid_mode_raises(tmp_path: Path, sample_config_dict: dict) -> None:
@@ -153,3 +155,69 @@ def test_language_rejects_unknown_code(tmp_path, sample_config_dict) -> None:
     p.write_text(json.dumps(sample_config_dict), encoding="utf-8")
     with _pytest.raises(ConfigError, match="language must be one of"):
         load_config(p)
+
+
+def _write(tmp_path: Path, payload: object) -> Path:
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("code", "auto"), ("auto", "auto"), ("accept-edits", "accept-edits"),
+    ("plan", "plan"), ("Plan", "plan"), ("", "auto"),
+])
+def test_mode_values_normalized(tmp_path: Path, sample_config_dict: dict, mode: str, expected: str) -> None:
+    sample_config_dict["agy"]["mode"] = mode
+    assert load_config(_write(tmp_path, sample_config_dict)).agy.mode == expected
+
+
+@pytest.mark.parametrize("payload", [[], None, "str", 42])
+def test_non_dict_root_raises(tmp_path: Path, payload: object) -> None:
+    with pytest.raises(ConfigError, match="root"):
+        load_config(_write(tmp_path, payload))
+
+
+@pytest.mark.parametrize("section,value", [
+    ("telegram", "bad"), ("telegram", []), ("agy", []), ("agy", "x"), ("agy", 1),
+])
+def test_non_dict_sections_raise(tmp_path: Path, sample_config_dict: dict, section: str, value: object) -> None:
+    sample_config_dict[section] = value
+    with pytest.raises(ConfigError, match=section):
+        load_config(_write(tmp_path, sample_config_dict))
+
+
+def test_bool_ids_rejected(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["telegram"]["allowed_user_ids"] = [True]
+    with pytest.raises(ConfigError, match="allowed_user_ids"):
+        load_config(_write(tmp_path, sample_config_dict))
+
+
+@pytest.mark.parametrize("value", [False, True, 0, "x", {}])
+def test_allowed_chat_ids_must_be_a_list(tmp_path: Path, sample_config_dict: dict, value: object) -> None:
+    sample_config_dict["telegram"]["allowed_chat_ids"] = value
+    with pytest.raises(ConfigError, match="allowed_chat_ids"):
+        load_config(_write(tmp_path, sample_config_dict))
+
+
+@pytest.mark.parametrize("key", ["model", "chats_root", "default_workdir"])
+@pytest.mark.parametrize("value", [123, True, ["a"]])
+def test_non_string_agy_fields_rejected(tmp_path: Path, sample_config_dict: dict, key: str, value: object) -> None:
+    sample_config_dict["agy"][key] = value
+    with pytest.raises(ConfigError, match=f"agy.{key}"):
+        load_config(_write(tmp_path, sample_config_dict))
+
+
+def test_bad_utf8_raises_config_error(tmp_path: Path) -> None:
+    p = tmp_path / "config.json"
+    p.write_bytes(b'{"telegram": {"bot_token": "\xff\xfe"}}')
+    with pytest.raises(ConfigError, match="UTF-8"):
+        load_config(p)
+
+
+def test_non_string_bot_token_rejected(tmp_path: Path, sample_config_dict: dict, monkeypatch) -> None:
+    monkeypatch.delenv("AGY_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    sample_config_dict["telegram"]["bot_token"] = 12345
+    with pytest.raises(ConfigError, match="bot_token"):
+        load_config(_write(tmp_path, sample_config_dict))

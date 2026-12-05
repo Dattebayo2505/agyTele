@@ -14,6 +14,14 @@ import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
+
+from src.agy_options import (
+    is_valid_conversation_id,
+    is_valid_duration,
+    is_valid_effort,
+    normalize_mode,
+)
 
 # Defense against state.json tampering: chat_dir paths must look like a tail
 # segment we generated ourselves (digits/letters/underscores/dashes, no slashes,
@@ -25,7 +33,8 @@ _CHAT_DIR_RE = re.compile(r"^-?[0-9]+$")
 # Crucially it forbids a leading `-` so a tampered state file can't inject flags.
 _MODEL_RE = re.compile(r"^[a-zA-Z0-9._][a-zA-Z0-9._\-]*$")
 
-_ALLOWED_MODES = frozenset({"", "code", "plan"})
+# Bounds a tampered/oversized state file; the projects list is display-only.
+_MAX_PROJECTS = 50
 
 
 @dataclass
@@ -33,10 +42,10 @@ class ChatState:
     chat_dir: str  # absolute path; verified-on-load to be under chats_root
     has_session: bool = False  # True after first successful agy turn
     model: str = ""  # "" → use cfg.agy.model
-    mode: str = ""  # "" → use cfg.agy.mode; values: "code" | "plan"
+    mode: str = ""  # "" → use cfg.agy.mode; values: "auto" | "accept-edits" | "plan"
     photo_enabled: bool = True  # toggle for photo processing
     turn_count: int = 0  # successful turns served on this chat
-    effort: str = "" # "low", "medium", "high"
+    effort: str = "" # "low", "medium", "high", "xhigh", "max"
     print_timeout: str = "" # e.g. "30m"
     conversation_id: str = "" # UUID of the currently selected conversation
     projects: list[dict[str, str]] = field(default_factory=list) # [{'id': '...', 'snippet': '...'}]
@@ -58,9 +67,8 @@ def _safe_model(raw: object) -> str:
 
 
 def _safe_mode(raw: object) -> str:
-    if isinstance(raw, str) and raw in _ALLOWED_MODES:
-        return raw
-    return ""
+    # Legacy "code" is stored as its canonical "auto"; invalid values reset to default.
+    return normalize_mode(raw) or ""
 
 
 def _safe_turn_count(raw: object) -> int:
@@ -75,63 +83,99 @@ def _safe_bool(raw: object) -> bool:
     return True
 
 
-def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
-    chat_dir = raw.get("chat_dir")
-    if not isinstance(chat_dir, str) or not chat_dir:
+def _safe_effort(raw: object) -> str:
+    return raw if isinstance(raw, str) and is_valid_effort(raw) else ""
+
+
+def _safe_print_timeout(raw: object) -> str:
+    # Stored as typed ("100"); the runner normalizes it to an agy duration flag.
+    if isinstance(raw, str) and raw and is_valid_duration(raw):
+        return raw
+    return ""
+
+
+def _safe_conversation_id(raw: object) -> str:
+    return raw if is_valid_conversation_id(raw) else ""
+
+
+def _safe_chat_dir(chats_root: Path, raw: object) -> str | None:
+    """Resolved chat_dir if it is a generated per-chat dir or an existing project dir."""
+    if not isinstance(raw, str) or not raw:
         return None
-    p = Path(chat_dir)
-    is_valid_dir = False
+    p = Path(raw)
+    if not p.is_absolute():
+        return None
     try:
-        # Case 1: Default per-chat directory under chats_root
-        resolved = os.path.normcase(str(p.resolve()))
-        root = os.path.normcase(str(chats_root.resolve()))
-        try:
-            Path(resolved).relative_to(Path(root))
-            if _CHAT_DIR_RE.match(p.name):
-                is_valid_dir = True
-        except ValueError:
-            pass
-
-        # Case 2: Custom project directory (must be absolute and an existing directory)
-        if not is_valid_dir and p.is_absolute() and p.is_dir():
-            is_valid_dir = True
-    except (ValueError, OSError):
+        resolved = p.resolve()
+        root = chats_root.resolve()
+        # Case 1: default per-chat directory, a direct child of chats_root.
+        if (
+            os.path.normcase(str(resolved.parent)) == os.path.normcase(str(root))
+            and _CHAT_DIR_RE.match(resolved.name)
+        ):
+            return str(resolved)
+        # Case 2: custom project directory; filesystem roots are never a workspace.
+        if resolved != resolved.parent and resolved.is_dir():
+            return str(resolved)
+    except (ValueError, OSError, RuntimeError):
         return None
+    return None
 
-    if not is_valid_dir:
+
+def _safe_projects(raw: object) -> list[dict[str, str]]:
+    projects: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return projects
+    for rp in raw:
+        if len(projects) >= _MAX_PROJECTS:
+            break
+        if not isinstance(rp, dict):
+            continue
+        pid = rp.get("id", "")
+        snippet = rp.get("snippet", "")
+        if is_valid_conversation_id(pid) and isinstance(snippet, str):
+            projects.append({"id": pid, "snippet": snippet[:200]})
+    return projects
+
+
+def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
+    chat_dir = _safe_chat_dir(chats_root, raw.get("chat_dir"))
+    if chat_dir is None:
         return None
-    raw_projects = raw.get("projects", [])
-    projects = []
-    if isinstance(raw_projects, list):
-        for rp in raw_projects:
-            if isinstance(rp, dict):
-                pid = rp.get("id", "")
-                snippet = rp.get("snippet", "")
-                if isinstance(pid, str) and isinstance(snippet, str) and pid:
-                    projects.append({"id": pid, "snippet": snippet})
-
+    has_session = raw.get("has_session", False)
     return ChatState(
-        chat_dir=str(p),
-        has_session=bool(raw.get("has_session", False)),
+        chat_dir=chat_dir,
+        # Only a real JSON bool counts; "false" must not become True.
+        has_session=has_session if isinstance(has_session, bool) else False,
         model=_safe_model(raw.get("model", "")),
         mode=_safe_mode(raw.get("mode", "")),
         photo_enabled=_safe_bool(raw.get("photo_enabled", True)),
         turn_count=_safe_turn_count(raw.get("turn_count", 0)),
-        effort=raw.get("effort", "") if isinstance(raw.get("effort"), str) else "",
-        print_timeout=raw.get("print_timeout", "") if isinstance(raw.get("print_timeout"), str) else "",
-        conversation_id=raw.get("conversation_id", "") if isinstance(raw.get("conversation_id"), str) else "",
-        projects=projects,
+        effort=_safe_effort(raw.get("effort", "")),
+        print_timeout=_safe_print_timeout(raw.get("print_timeout", "")),
+        conversation_id=_safe_conversation_id(raw.get("conversation_id", "")),
+        projects=_safe_projects(raw.get("projects", [])),
     )
+
+
+def _safe_last_update_id(raw: object) -> int:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return 0
 
 
 def load_state(path: Path, chats_root: Path) -> State:
     if not path.exists():
         return State()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+        raw: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return State()
-    chats_raw = raw.get("chats") or {}
+    if not isinstance(raw, dict):
+        return State()
+    chats_raw = raw.get("chats")
+    if not isinstance(chats_raw, dict):
+        chats_raw = {}
     chats: dict[int, ChatState] = {}
     for k, v in chats_raw.items():
         try:
@@ -144,19 +188,23 @@ def load_state(path: Path, chats_root: Path) -> State:
         if cs is not None:
             chats[chat_id] = cs
     return State(
-        last_update_id=int(raw.get("last_update_id", 0)),
+        last_update_id=_safe_last_update_id(raw.get("last_update_id", 0)),
         chats=chats,
     )
 
 
-def save_state(path: Path, state: State) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
+def _serialize_state(state: State) -> str:
     payload = {
         "last_update_id": state.last_update_id,
-        "chats": {str(k): asdict(v) for k, v in state.chats.items()},
+        "chats": {str(k): asdict(v) for k, v in list(state.chats.items())},
     }
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return json.dumps(payload, indent=2)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{secrets.token_hex(4)}")
+    tmp.write_text(text, encoding="utf-8")
     # os.replace is atomic, but on Windows an AV scanner or the search
     # indexer can hold the destination open for a few milliseconds, which
     # surfaces as PermissionError/WinError 5. This runs on every turn, so
@@ -180,7 +228,23 @@ def save_state(path: Path, state: State) -> None:
                 pass
 
 
-async def async_save_state(path: Path, state: State) -> None:
-    """Save state in a worker thread to avoid blocking the asyncio event loop."""
-    await asyncio.to_thread(save_state, path, state)
+def save_state(path: Path, state: State) -> None:
+    _write_atomic(path, _serialize_state(state))
 
+
+# Per (event loop, state path): asyncio.Lock binds to the loop that first contends it.
+_save_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+async def async_save_state(path: Path, state: State) -> None:
+    """Snapshot state on the event loop, then write it in a worker thread.
+
+    Serializing here means the worker never iterates dicts that coroutines are
+    mutating, and the FIFO per-path lock keeps an older snapshot from
+    overwriting a newer one.
+    """
+    text = _serialize_state(state)
+    key = (id(asyncio.get_running_loop()), os.path.normcase(str(path)))
+    lock = _save_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        await asyncio.to_thread(_write_atomic, path, text)

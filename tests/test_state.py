@@ -215,3 +215,126 @@ async def test_async_save_state_roundtrip(tmp_path: Path) -> None:
     assert loaded.chats[456].model == "claude-3-5"
 
 
+
+
+def _write_state(p: Path, payload: object) -> None:
+    p.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_load_state_rejects_relative_and_nested_chat_dirs(tmp_path: Path, monkeypatch) -> None:
+    chats_root = tmp_path / "chats"
+    (chats_root / "sub" / "123").mkdir(parents=True)
+    monkeypatch.chdir(chats_root)
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {
+        "1": {"chat_dir": "123"},  # relative, would resolve under chats_root via CWD
+        "2": {"chat_dir": str(chats_root / "sub" / "x")},  # nested, non-existent
+        "3": {"chat_dir": str(chats_root / ".." / "chats" / "456")},
+    }})
+    state = load_state(p, chats_root)
+    assert set(state.chats) == {3}
+    assert state.chats[3].chat_dir == str((chats_root / "456").resolve())
+
+
+def test_load_state_rejects_filesystem_root(tmp_path: Path) -> None:
+    root = Path(tmp_path.anchor)
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {"1": {"chat_dir": str(root)}}})
+    assert load_state(p, tmp_path / "chats").chats == {}
+
+
+def test_load_state_rejects_argv_flag_injection(tmp_path: Path) -> None:
+    chat_dir = tmp_path / "chats" / "123"
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {"123": {
+        "chat_dir": str(chat_dir),
+        "effort": "--dangerously-skip-permissions",
+        "print_timeout": "-1",
+        "conversation_id": "--settings=evil",
+        "mode": "--yolo",
+    }}})
+    cs = load_state(p, tmp_path / "chats").chats[123]
+    assert (cs.effort, cs.print_timeout, cs.conversation_id, cs.mode) == ("", "", "", "")
+
+
+def test_load_state_keeps_valid_argv_fields(tmp_path: Path) -> None:
+    chat_dir = tmp_path / "chats" / "123"
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {"123": {
+        "chat_dir": str(chat_dir), "effort": "xhigh", "print_timeout": "100",
+        "conversation_id": "0b7e2c3a-1111-4c2d-9e8f-123456789abc", "mode": "accept-edits",
+    }}})
+    cs = load_state(p, tmp_path / "chats").chats[123]
+    assert cs.effort == "xhigh"
+    assert cs.print_timeout == "100"
+    assert cs.conversation_id == "0b7e2c3a-1111-4c2d-9e8f-123456789abc"
+    assert cs.mode == "accept-edits"
+
+
+def test_load_state_maps_legacy_code_mode_to_auto(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {"123": {"chat_dir": str(tmp_path / "chats" / "123"), "mode": "code"}}})
+    assert load_state(p, tmp_path / "chats").chats[123].mode == "auto"
+
+
+def test_load_state_string_false_has_session_is_false(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    _write_state(p, {"chats": {"123": {"chat_dir": str(tmp_path / "chats" / "123"), "has_session": "false"}}})
+    assert load_state(p, tmp_path / "chats").chats[123].has_session is False
+
+
+def test_load_state_bad_last_update_id(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    for bad in (True, None, "bad", -5, 1.5):
+        _write_state(p, {"last_update_id": bad, "chats": {}})
+        assert load_state(p, tmp_path / "chats").last_update_id == 0
+
+
+def test_load_state_non_dict_root_and_chats(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    for payload in ([], None, "x", 3):
+        _write_state(p, payload)
+        assert load_state(p, tmp_path / "chats").chats == {}
+    _write_state(p, {"last_update_id": 3, "chats": []})
+    s = load_state(p, tmp_path / "chats")
+    assert s.last_update_id == 3 and s.chats == {}
+
+
+def test_load_state_bad_utf8(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    p.write_bytes(b'{"last_update_id": 1, "x": "\xff\xfe"}')
+    s = load_state(p, tmp_path / "chats")
+    assert s.last_update_id == 0 and s.chats == {}
+
+
+def test_load_state_caps_projects(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    projects = [{"id": f"cid-{i}", "snippet": "s"} for i in range(500)] + [{"id": "-bad", "snippet": "x"}]
+    _write_state(p, {"chats": {"123": {"chat_dir": str(tmp_path / "chats" / "123"), "projects": projects}}})
+    cs = load_state(p, tmp_path / "chats").chats[123]
+    assert 0 < len(cs.projects) <= 50
+    assert all(not pr["id"].startswith("-") for pr in cs.projects)
+
+
+async def test_async_save_state_concurrent_mutation_latest_wins(tmp_path: Path) -> None:
+    import asyncio
+    from src.state import async_save_state
+
+    p = tmp_path / "state.json"
+    root = tmp_path / "chats"
+    st = State(last_update_id=0, chats={})
+
+    async def mutate_and_save(i: int) -> None:
+        st.chats[i] = ChatState(chat_dir=str(root / str(i)), turn_count=i)
+        st.last_update_id = i
+        await async_save_state(p, st)
+        # Mutating right after scheduling must not break an in-flight write.
+        st.chats.pop(i - 1, None) if i % 3 == 0 else None
+
+    await asyncio.gather(*(mutate_and_save(i) for i in range(1, 41)))
+    st.last_update_id = 999
+    await async_save_state(p, st)
+    loaded = load_state(p, root)
+    assert loaded.last_update_id == 999
+    assert set(loaded.chats) == set(st.chats)
+    assert list(p.parent.iterdir()) == [p]
