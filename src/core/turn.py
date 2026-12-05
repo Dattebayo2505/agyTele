@@ -82,7 +82,7 @@ def format_usage_footer(
     `quota_text` is the agent's quota summary for the turn's model ("" for none).
 
     Example output:
-      📊 `In: 129.9k • Cache: 16k • Out: 1.5k • Think: 300 • Calls: 2` • `14% used (Reset in 4h33m)`
+      📊 `In: 129.9k • Cache: 16k • Out: 1.5k • Thinking: 300 • Calls: 2` • `Gemini 5-hour quota: 14% used (resets in 4h33m)`
     """
     if not usage or not isinstance(usage, dict):
         return ""
@@ -100,7 +100,7 @@ def format_usage_footer(
             parts.append(f"Cache: {_format_tokens(cache_read)}")
         parts.append(f"Out: {_format_tokens(output_tokens)}")
         if thinking:
-            parts.append(f"Think: {_format_tokens(thinking)}")
+            parts.append(f"Thinking: {_format_tokens(thinking)}")
     elif total:
         parts.append(f"Total: {_format_tokens(total)}")
     else:

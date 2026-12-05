@@ -86,13 +86,23 @@ def parse_usage_json(raw: str | bytes | dict[str, Any]) -> list[UsageBucket]:
 
 # Keyed by agy_path: (monotonic stamp taken after the fetch, buckets or None).
 _cache: dict[str, tuple[float, list[UsageBucket] | None]] = {}
+_last_good: dict[str, tuple[float, list[UsageBucket]]] = {}
 _locks: dict[str, asyncio.Lock] = {}
 
 
 def clear_cache() -> None:
     """Drop cached results (used by tests)."""
     _cache.clear()
+    _last_good.clear()
     _locks.clear()
+
+
+def last_known(agy_path: str, max_age: float) -> list[UsageBucket] | None:
+    """The most recent successful fetch for ``agy_path`` if under ``max_age`` seconds old."""
+    hit = _last_good.get(agy_path)
+    if hit is None or (time.monotonic() - hit[0]) >= max_age:
+        return None
+    return hit[1]
 
 
 async def _run_usage(agy_path: str, timeout: float) -> list[UsageBucket] | None:
@@ -154,13 +164,18 @@ async def fetch_usage(
         if hit is not None:
             return hit[1]
         result = await _run_usage(agy_path, timeout)
-        _cache[agy_path] = (time.monotonic(), result)
+        now = time.monotonic()
+        _cache[agy_path] = (now, result)
+        if result is not None:
+            _last_good[agy_path] = (now, result)
         return result
 
 
 # ── Quota text for /usage and the per-turn footer ──────────────────────────────
 
 _MODEL_FAMILIES = ("claude", "gpt", "gemini")
+_FAMILY_LABELS = {"claude": "Claude", "gpt": "GPT", "gemini": "Gemini"}
+_WINDOW_LABELS = {"weekly": "weekly", "5h": "5-hour"}
 
 
 def _normalize_key(name: str) -> str:
@@ -201,10 +216,29 @@ def model_family(model_name: str) -> str:
     return next((f for f in _MODEL_FAMILIES if f in norm), "gemini")
 
 
-def quota_text(used_pct: int, countdown: str) -> str:
+def quota_label(family: str, window: str = "") -> str:
+    """Names the limit the footer percentage belongs to, e.g. "Gemini weekly quota"."""
+    words = [_FAMILY_LABELS.get(family, family.capitalize()), _WINDOW_LABELS.get(window, window), "quota"]
+    return " ".join(w for w in words if w)
+
+
+def quota_text(used_pct: int, countdown: str, label: str = "quota") -> str:
     if countdown:
-        return f"{used_pct}% used (Reset in {countdown})"
-    return f"{used_pct}% used"
+        return f"{label}: {used_pct}% used (resets in {countdown})"
+    return f"{label}: {used_pct}% used"
+
+
+def _reset_passed(reset_time_str: object) -> bool:
+    """True when a cache entry's reset time is already behind us, so its percentage is outdated."""
+    if not reset_time_str or not isinstance(reset_time_str, str):
+        return False
+    try:
+        dt = datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt <= datetime.now(timezone.utc)
 
 
 def quota_from_buckets(buckets: list[UsageBucket], model_name: str) -> str:
@@ -219,7 +253,9 @@ def quota_from_buckets(buckets: list[UsageBucket], model_name: str) -> str:
         return ""
     bucket = min(matching, key=lambda b: b.remaining_fraction)
     used_pct = max(0, min(100, round((1.0 - bucket.remaining_fraction) * 100)))
-    return quota_text(used_pct, format_reset_countdown(bucket.reset_time))
+    return quota_text(
+        used_pct, format_reset_countdown(bucket.reset_time), quota_label(family, bucket.window)
+    )
 
 
 def remaining_pct(entry: object) -> float | None:
@@ -261,13 +297,13 @@ def quota_from_cache_file(cache_path: Path, model_name: str) -> str:
         family_matches = [v for k, v in models.items() if family in k]
         if family_matches:
             quota_info = min(family_matches, key=remaining_pct)
-    if not quota_info:
+    if not quota_info or _reset_passed(quota_info.get("reset_time")):
         return ""
     used_pct = max(0, min(100, round(100 - remaining_pct(quota_info))))
     countdown = format_reset_countdown(
         quota_info.get("reset_time", ""), quota_info.get("refreshes_in", "")
     )
-    return quota_text(used_pct, countdown)
+    return quota_text(used_pct, countdown, quota_label(model_family(model_name)))
 
 
 def to_windows(buckets: list[UsageBucket]) -> list[QuotaWindow]:

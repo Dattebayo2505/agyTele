@@ -37,6 +37,8 @@ LOG = logging.getLogger("antigravity_telegram_bridge")
 _COMPACT_TIMEOUT_S = 120.0
 # A slow `agy usage` must never delay the reply; the fetch keeps running to warm the cache.
 _USAGE_FETCH_TIMEOUT_S = 2.0
+# `agy usage` often outlasts the budget above; a recent live reading beats the stale cache file.
+_LAST_KNOWN_MAX_AGE_S = 1800.0
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
@@ -214,6 +216,8 @@ class AgyAgent:
     async def footer_quota(self, model: str) -> str:
         """Quota text for the footer: `agy usage` buckets, else the legacy cache file."""
         buckets = await _fetch_usage_buckets(self.agy_path)
+        if buckets is None:
+            buckets = usage.last_known(self.agy_path, _LAST_KNOWN_MAX_AGE_S)
         try:
             if buckets is not None:
                 return usage.quota_from_buckets(buckets, model)

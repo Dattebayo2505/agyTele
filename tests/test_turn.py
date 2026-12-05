@@ -177,8 +177,8 @@ def test_format_usage_footer() -> None:
     usage = {"input_tokens": 129900, "output_tokens": 1500, "total_tokens": 131400}
     assert format_usage_footer(usage) == "📊 `In: 129.9k • Out: 1.5k`"
     # Quota text (computed by the agent) is appended as its own code span.
-    footer = format_usage_footer(usage, quota_text="14% used (Reset in 4h33m)")
-    assert footer == "📊 `In: 129.9k • Out: 1.5k` • `14% used (Reset in 4h33m)`"
+    footer = format_usage_footer(usage, quota_text="Gemini quota: 14% used (resets in 4h33m)")
+    assert footer == "📊 `In: 129.9k • Out: 1.5k` • `Gemini quota: 14% used (resets in 4h33m)`"
 
 
 def test_format_usage_footer_breaks_out_token_kinds(tmp_path: Path) -> None:
@@ -188,7 +188,7 @@ def test_format_usage_footer_breaks_out_token_kinds(tmp_path: Path) -> None:
         "output_tokens": 500, "thinking_tokens": 300,
     }
     footer = format_usage_footer(usage, llm_calls=2)
-    assert footer == "📊 `In: 42k • Cache: 10k • Out: 500 • Think: 300 • Calls: 2`"
+    assert footer == "📊 `In: 42k • Cache: 10k • Out: 500 • Thinking: 300 • Calls: 2`"
 
 
 def test_format_usage_footer_counts_cached_input(tmp_path: Path) -> None:
@@ -224,7 +224,7 @@ async def test_execute_agy_footer_uses_fetched_usage(monkeypatch: pytest.MonkeyP
     finally:
         agy_usage.clear_cache()
     assert code == 0
-    assert text == "ok\n\n📊 `In: 100 • Out: 1` • `50% used`"
+    assert text == "ok\n\n📊 `In: 100 • Out: 1` • `Gemini 5-hour quota: 50% used`"
 
 
 async def test_execute_agy_slow_usage_fetch_never_blocks_reply(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -278,7 +278,7 @@ async def test_execute_agy_appends_usage_footer(monkeypatch: pytest.MonkeyPatch,
     text, code = await execute_turn(tg, 42, "hello", _FakeMsg(text="hello"), cs, cfg)
 
     assert code == 0
-    assert text == "Here is your answer.\n\n📊 `In: 129.9k • Out: 100` • `14% used (Reset in 4h33m)`"
+    assert text == "Here is your answer.\n\n📊 `In: 129.9k • Out: 100` • `Gemini quota: 14% used (resets in 4h33m)`"
 
 
 def test_okf_export_and_extract_preserves_directed_relations(tmp_path: Path) -> None:
