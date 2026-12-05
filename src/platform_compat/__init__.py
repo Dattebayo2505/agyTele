@@ -24,6 +24,7 @@ else:
     from . import _posix as _backend
 
 spawn_kwargs = _backend.spawn_kwargs
+no_window_kwargs = _backend.no_window_kwargs
 kill_process_tree = _backend.kill_process_tree
 reap_children = _backend.reap_children
 read_rss_bytes = _backend.read_rss_bytes
@@ -35,6 +36,7 @@ service_logs = _backend.service_logs
 
 __all__ = [
     "spawn_kwargs",
+    "no_window_kwargs",
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",

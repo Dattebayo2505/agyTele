@@ -15,11 +15,17 @@ from pathlib import Path
 # scope (this module must import on Linux too).
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_NO_WINDOW = 0x08000000
+_TASKKILL_TIMEOUT_S = 10.0
 
 
 def spawn_kwargs() -> dict[str, object]:
     """Extra kwargs for create_subprocess_exec so agy gets its own group."""
     return {"creationflags": _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW}
+
+
+def no_window_kwargs() -> dict[str, object]:
+    """Extra kwargs for short-lived helper subprocesses (no console flash)."""
+    return {"creationflags": _CREATE_NO_WINDOW}
 
 
 async def kill_process_tree(process: object) -> None:
@@ -30,6 +36,9 @@ async def kill_process_tree(process: object) -> None:
     orphaning them on every timeout is exactly what the POSIX killpg call
     was written to avoid.
     """
+    if getattr(process, "returncode", None) is not None:
+        return
+    killer = None
     try:
         killer = await asyncio.create_subprocess_exec(
             "taskkill", "/F", "/T", "/PID", str(process.pid),
@@ -37,13 +46,31 @@ async def kill_process_tree(process: object) -> None:
             stderr=asyncio.subprocess.DEVNULL,
             creationflags=_CREATE_NO_WINDOW,
         )
-        await asyncio.wait_for(killer.wait(), timeout=10)
+        await asyncio.wait_for(killer.wait(), timeout=_TASKKILL_TIMEOUT_S)
+        ok = killer.returncode == 0
+    except BaseException as exc:
+        # taskkill unavailable, timed out or cancelled: never leak the killer itself.
+        if killer is not None and killer.returncode is None:
+            _kill_quietly(killer)
+        _kill_quietly(process)
+        if not isinstance(exc, Exception):  # cancellation / interpreter exit
+            raise
+        if killer is not None:
+            try:
+                await asyncio.wait_for(killer.wait(), timeout=2.0)
+            except Exception:
+                pass
+        return
+    if not ok and getattr(process, "returncode", None) is None:
+        # Non-zero taskkill (e.g. access denied) — at least kill the direct child.
+        _kill_quietly(process)
+
+
+def _kill_quietly(process: object) -> None:
+    try:
+        process.kill()
     except Exception:
-        # taskkill unavailable or timed out — at least kill the direct child.
-        try:
-            process.kill()
-        except Exception:
-            pass
+        pass
 
 
 def reap_children() -> None:
@@ -119,7 +146,10 @@ def install_stop_handlers(loop: object, callback: object) -> None:
     import signal
 
     def _handler(_signum: object, _frame: object) -> None:
-        loop.call_soon_threadsafe(callback)
+        try:
+            loop.call_soon_threadsafe(callback)
+        except RuntimeError:
+            pass  # loop already closed during shutdown; nothing left to stop
 
     for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
         sig = getattr(signal, name, None)

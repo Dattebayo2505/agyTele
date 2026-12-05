@@ -32,3 +32,9 @@ def config_file(tmp_path: Path, sample_config_dict: dict[str, Any]) -> Path:
     p = tmp_path / "config.json"
     p.write_text(json.dumps(sample_config_dict))
     return p
+
+
+@pytest.fixture(autouse=True)
+def _isolated_memory_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep OKF memory writes out of the real home directory in every test."""
+    monkeypatch.setenv("AGY_BRIDGE_MEMORY_DIR", str(tmp_path_factory.mktemp("okf_memory")))
