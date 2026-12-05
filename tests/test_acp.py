@@ -473,16 +473,25 @@ def test_translate_ignores_progress_for_known_calls() -> None:
 
 
 class _TG:
-    def __init__(self) -> None:
+    def __init__(self, fail_send: bool = False) -> None:
         self.edits: list[tuple[str, Any]] = []
         self.sent: list[tuple[str, Any]] = []
+        self.sent_kw: list[dict[str, Any]] = []
+        self.edit_ids: list[int] = []
+        self.fail_send = fail_send
+        self._next_id = 7
 
     async def send_message(self, chat_id: int, text: str, **kw: Any) -> int:
+        if self.fail_send:
+            raise RuntimeError("sendMessage failed")
         self.sent.append((text, kw.get("keyboard")))
-        return 7
+        self.sent_kw.append(kw)
+        mid, self._next_id = self._next_id, self._next_id + 1
+        return mid
 
     async def edit_message_text(self, chat_id: int, message_id: int, text: str, **kw: Any) -> None:
         self.edits.append((text, kw.get("keyboard")))
+        self.edit_ids.append(message_id)
 
     async def send_chat_action(self, *a: Any, **kw: Any) -> None:
         pass
@@ -503,9 +512,9 @@ _PARAMS = {
 }
 
 
-def _cq(data: str, chat_id: int = 42) -> CallbackQuery:
+def _cq(data: str, chat_id: int = 42, message_id: int = 5) -> CallbackQuery:
     return CallbackQuery(update_id=1, callback_query_id="q", chat_id=chat_id, user_id=42,
-                         message_id=5, data=data)
+                         message_id=message_id, data=data)
 
 
 def _cfg(**agy: Any) -> Config:
@@ -569,6 +578,153 @@ async def test_stale_tap_gets_expired_toast() -> None:
     from src.strings import t
     assert reply.toast == t("toast_permission_expired")
 
+
+# ── Approval notification (overlay path) ───────────────────────────────
+
+_ACTION = acp_permissions.describe_action(_PARAMS)
+
+
+def _start_overlay_ask(tg: _TG, timeout_s: float = 5.0) -> tuple[StatusUpdater, asyncio.Task]:
+    updater = StatusUpdater(tg, 42, 5, min_interval=0.0)
+    task = asyncio.create_task(acp_permissions.ask(
+        _PARAMS, tg=tg, chat_id=42, updater=updater, timeout_s=timeout_s, message_thread_id=99))
+    return updater, task
+
+
+async def _wait_sent(tg: _TG, count: int = 1) -> None:
+    for _ in range(100):
+        if len(tg.sent) >= count:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"expected {count} sent message(s), got {len(tg.sent)}")
+
+
+def _edits_of(tg: _TG, message_id: int) -> list[tuple[str, Any]]:
+    return [e for e, mid in zip(tg.edits, tg.edit_ids) if mid == message_id]
+
+
+def _perm_buttons(kb: Any) -> list[str]:
+    return [b["callback_data"] for b in kb[0]]
+
+
+async def test_overlay_path_also_sends_notification_with_keyboard() -> None:
+    tg = _TG()
+    updater, task = _start_overlay_ask(tg)
+    try:
+        await _wait_sent(tg)
+        text, kb = tg.sent[0]
+        assert "rm -rf build" in text
+        status_kb = next(k for _, k in _edits_of(tg, 5) if k and k[0][0]["callback_data"].startswith("perm:"))
+        assert kb == status_kb[:-1]  # same perm buttons, no Stop
+        assert tg.sent_kw[0]["message_thread_id"] == 99
+        assert tg.sent_kw[0]["reply_to_message_id"] == 5
+        acp_permissions.resolve_callback(_perm_buttons(kb)[0], 42)
+        assert await task == {"outcome": {"outcome": "selected", "optionId": "a1"}}
+    finally:
+        await updater.close()
+
+
+@pytest.mark.parametrize(("idx", "option_id", "key"), [
+    (0, "a1", "permission_allowed"),
+    (-1, "r1", "permission_denied"),
+])
+async def test_notification_edited_to_decision(idx: int, option_id: str, key: str) -> None:
+    from src.strings import t
+    tg = _TG()
+    updater, task = _start_overlay_ask(tg)
+    try:
+        await _wait_sent(tg)
+        acp_permissions.resolve_callback(_perm_buttons(tg.sent[0][1])[idx], 42)
+        assert await task == {"outcome": {"outcome": "selected", "optionId": option_id}}
+        assert _edits_of(tg, 7)[-1] == (t(key, action=_ACTION), None)
+    finally:
+        await updater.close()
+
+
+async def test_notification_edited_on_timeout() -> None:
+    from src.strings import t
+    tg = _TG()
+    updater, task = _start_overlay_ask(tg, timeout_s=0.05)
+    try:
+        assert await task == {"outcome": {"outcome": "selected", "optionId": "r1"}}
+        assert _edits_of(tg, 7)[-1] == (t("permission_timed_out", action=_ACTION), None)
+    finally:
+        await updater.close()
+
+
+async def test_notification_edited_on_cancel() -> None:
+    from src.strings import t
+    tg = _TG()
+    updater, task = _start_overlay_ask(tg)
+    try:
+        await _wait_sent(tg)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert _edits_of(tg, 7)[-1] == (t("permission_cancelled", action=_ACTION), None)
+        assert acp_permissions.pending_count() == 0
+    finally:
+        await updater.close()
+
+
+async def test_notification_send_failure_keeps_overlay_flow() -> None:
+    tg = _TG(fail_send=True)
+    updater, task = _start_overlay_ask(tg)
+    try:
+        buttons = await _button_data(tg)  # still shown on the status message
+        acp_permissions.resolve_callback(buttons[0], 42)
+        assert await task == {"outcome": {"outcome": "selected", "optionId": "a1"}}
+        assert set(tg.edit_ids) == {5}
+    finally:
+        await updater.close()
+
+
+async def test_no_updater_path_sends_single_message() -> None:
+    tg = _TG()
+    task = asyncio.create_task(acp_permissions.ask(
+        _PARAMS, tg=tg, chat_id=42, updater=None, timeout_s=5, message_thread_id=99))
+    await _wait_sent(tg)
+    acp_permissions.resolve_callback(_perm_buttons(tg.sent[0][1])[0], 42)
+    assert await task == {"outcome": {"outcome": "selected", "optionId": "a1"}}
+    assert len(tg.sent) == 1
+    assert "reply_to_message_id" not in tg.sent_kw[0]
+
+
+async def test_tap_on_notification_resolves_request() -> None:
+    from src.strings import t
+    tg = _TG()
+    updater, task = _start_overlay_ask(tg)
+    try:
+        await _wait_sent(tg)
+        data = _perm_buttons(tg.sent[0][1])[0]
+        reply = await handle_callback(_cq(data, message_id=7), ChatState(chat_dir="/tmp"), _cfg())
+        assert reply.edit_message is False
+        assert reply.toast == t("toast_permission_allowed")
+        assert await task == {"outcome": {"outcome": "selected", "optionId": "a1"}}
+        assert _edits_of(tg, 7)[-1] == (t("permission_allowed", action=_ACTION), None)
+    finally:
+        await updater.close()
+
+
+async def test_concurrent_requests_get_own_notifications() -> None:
+    from src.strings import t
+    tg = _TG()
+    updater = StatusUpdater(tg, 42, 5, min_interval=0.0)
+    try:
+        tasks = [asyncio.create_task(acp_permissions.ask(
+            _PARAMS, tg=tg, chat_id=42, updater=updater, timeout_s=5)) for _ in range(2)]
+        await _wait_sent(tg, 2)
+        first, second = (_perm_buttons(kb) for _, kb in tg.sent)
+        assert first[0].split(":")[1] != second[0].split(":")[1]  # distinct tokens
+        acp_permissions.resolve_callback(second[-1], 42)
+        acp_permissions.resolve_callback(first[0], 42)
+        results = await asyncio.gather(*tasks)
+        assert sorted(r["outcome"]["optionId"] for r in results) == ["a1", "r1"]
+        assert _edits_of(tg, 7)[-1] == (t("permission_allowed", action=_ACTION), None)
+        assert _edits_of(tg, 8)[-1] == (t("permission_denied", action=_ACTION), None)
+        assert acp_permissions.pending_count() == 0
+    finally:
+        await updater.close()
 
 # ── Backend switch and integration with turn.py ────────────────────────
 

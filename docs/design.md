@@ -108,8 +108,14 @@ cancel for 5 s, its session is closed so the next turn re-attaches cleanly.
 
 **Permissions.** The bridge does not pass `--dangerously-skip-permissions` to `agy acp`.
 `src/acp_permissions.py` turns each `session/request_permission` (agent→client) into inline
-buttons (Allow once / Always allow / Deny) on the turn's status message. Taps arrive as
-`perm:<token>:<index>` callbacks. The daemon has already enforced `allowed_user_ids`, and the
+buttons (Allow once / Always allow / Deny) on the turn's status message. Editing a message
+doesn't notify, so it also sends a separate, notifying copy of the request with the same buttons,
+in the same thread and replying to the status message. Both sets of buttons carry the same token,
+so either one resolves the request. When the request ends (allowed, denied, timed out or
+cancelled), the copy is edited to the outcome and loses its buttons. If the copy can't be sent,
+only the status message shows the buttons. Taps arrive as `perm:<token>:<index>` callbacks.
+The handler only answers with a toast and never edits the tapped message, so a tap on either
+message works the same. The daemon has already enforced `allowed_user_ids`, and the
 token must also belong to the chat the tap came from. If nobody answers within
 `agy.permission_timeout`, the bridge picks the agent's `reject_once` option; `/stop` answers
 `cancelled`. How often agy asks depends on the mode and on the user's agy permission settings:
