@@ -1,8 +1,8 @@
 """Atomic JSON-backed bridge state at ~/.antigravity/bridge/state.json.
 
-Per-chat state tracks the chat working directory, whether a session exists,
-model/mode overrides, and turn count. agy resumes sessions by cwd/project,
-so we do not store opaque session UUIDs.
+Per-chat state tracks the chat working directory, the chat's agent, mode and
+turn count, plus one `AgentSettings` (model, effort, session) per agent so
+switching agents keeps each agent's settings.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.options import (
+    AGENT_NAMES,
     is_valid_conversation_id,
     is_valid_duration,
     is_valid_effort,
@@ -38,17 +39,79 @@ _MAX_PROJECTS = 50
 
 
 @dataclass
+class AgentSettings:
+    """One agent's per-chat settings; a chat keeps one of these per agent it has used."""
+
+    model: str = ""  # "" → the agent's configured model
+    effort: str = ""  # "low", "medium", "high", "xhigh", "max"
+    conversation_id: str = ""  # the currently selected session
+    has_session: bool = False  # True after the first successful turn
+    projects: list[dict[str, str]] = field(default_factory=list)  # [{'id': '...', 'snippet': '...'}]
+
+
+def _agent_field(name: str) -> property:
+    """A read/write property that forwards to the active agent's AgentSettings."""
+
+    def fget(self: ChatState) -> Any:
+        return getattr(self.active_settings(), name)
+
+    def fset(self: ChatState, value: Any) -> None:
+        setattr(self.active_settings(), name, value)
+
+    return property(fget, fset)
+
+
+@dataclass(init=False)
 class ChatState:
     chat_dir: str  # absolute path; verified-on-load to be under chats_root
-    has_session: bool = False  # True after first successful agy turn
-    model: str = ""  # "" → use cfg.agy.model
-    mode: str = ""  # "" → use cfg.agy.mode; values: "auto" | "accept-edits" | "plan"
-    photo_enabled: bool = True  # toggle for photo processing
-    turn_count: int = 0  # successful turns served on this chat
-    effort: str = "" # "low", "medium", "high", "xhigh", "max"
-    print_timeout: str = "" # e.g. "30m"
-    conversation_id: str = "" # UUID of the currently selected conversation
-    projects: list[dict[str, str]] = field(default_factory=list) # [{'id': '...', 'snippet': '...'}]
+    agent: str  # one of AGENT_NAMES
+    mode: str  # "" → use cfg.agy.mode; values: "auto" | "accept-edits" | "plan" | "ask"
+    photo_enabled: bool  # toggle for photo processing
+    turn_count: int  # successful turns served on this chat
+    print_timeout: str  # e.g. "30m"
+    agents: dict[str, AgentSettings]
+
+    def __init__(
+        self,
+        chat_dir: str,
+        *,
+        agent: str = "agy",
+        mode: str = "",
+        photo_enabled: bool = True,
+        turn_count: int = 0,
+        print_timeout: str = "",
+        agents: dict[str, AgentSettings] | None = None,
+        model: str = "",
+        effort: str = "",
+        conversation_id: str = "",
+        has_session: bool = False,
+        projects: list[dict[str, str]] | None = None,
+    ) -> None:
+        self.chat_dir = chat_dir
+        self.agent = agent
+        self.mode = mode
+        self.photo_enabled = photo_enabled
+        self.turn_count = turn_count
+        self.print_timeout = print_timeout
+        self.agents = dict(agents) if agents else {}
+        # Legacy keywords seed the active agent so older call sites keep working.
+        if model or effort or conversation_id or has_session or projects:
+            s = self.active_settings()
+            s.model = model or s.model
+            s.effort = effort or s.effort
+            s.conversation_id = conversation_id or s.conversation_id
+            s.has_session = has_session or s.has_session
+            s.projects = list(projects) if projects else s.projects
+
+    def active_settings(self) -> AgentSettings:
+        return self.agents.setdefault(self.agent, AgentSettings())
+
+    model = _agent_field("model")
+    effort = _agent_field("effort")
+    conversation_id = _agent_field("conversation_id")
+    has_session = _agent_field("has_session")
+    projects = _agent_field("projects")
+
 
 @dataclass
 class State:
@@ -138,23 +201,39 @@ def _safe_projects(raw: object) -> list[dict[str, str]]:
     return projects
 
 
+def _safe_agent_settings(raw: object) -> AgentSettings:
+    if not isinstance(raw, dict):
+        return AgentSettings()
+    has_session = raw.get("has_session", False)
+    return AgentSettings(
+        model=_safe_model(raw.get("model", "")),
+        effort=_safe_effort(raw.get("effort", "")),
+        conversation_id=_safe_conversation_id(raw.get("conversation_id", "")),
+        # Only a real JSON bool counts; "false" must not become True.
+        has_session=has_session if isinstance(has_session, bool) else False,
+        projects=_safe_projects(raw.get("projects", [])),
+    )
+
+
 def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
     chat_dir = _safe_chat_dir(chats_root, raw.get("chat_dir"))
     if chat_dir is None:
         return None
-    has_session = raw.get("has_session", False)
+    agents_raw = raw.get("agents")
+    if isinstance(agents_raw, dict):
+        agents = {n: _safe_agent_settings(v) for n, v in agents_raw.items() if n in AGENT_NAMES}
+    else:
+        # Pre-Phase-2 state: flat per-chat fields were agy's.
+        agents = {"agy": _safe_agent_settings(raw)}
+    agent = raw.get("agent", "agy")
     return ChatState(
         chat_dir=chat_dir,
-        # Only a real JSON bool counts; "false" must not become True.
-        has_session=has_session if isinstance(has_session, bool) else False,
-        model=_safe_model(raw.get("model", "")),
+        agent=agent if agent in AGENT_NAMES else "agy",
         mode=_safe_mode(raw.get("mode", "")),
         photo_enabled=_safe_bool(raw.get("photo_enabled", True)),
         turn_count=_safe_turn_count(raw.get("turn_count", 0)),
-        effort=_safe_effort(raw.get("effort", "")),
         print_timeout=_safe_print_timeout(raw.get("print_timeout", "")),
-        conversation_id=_safe_conversation_id(raw.get("conversation_id", "")),
-        projects=_safe_projects(raw.get("projects", [])),
+        agents=agents,
     )
 
 

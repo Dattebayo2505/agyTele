@@ -44,7 +44,7 @@ from src.core import platform_compat as compat
 from src.acp.proc import iter_lines, kill_tree
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -125,23 +125,36 @@ class SessionRecord:
     current_mode: str = ""
     thought_level: str = ""
     thought_levels: list[str] = field(default_factory=list)
+    model_option_id: str = ""  # set when the model is a config option (Claude) rather than session/set_model
+    thought_level_option_id: str = ""
 
 
 def _str(val: object) -> str:
     return val if isinstance(val, str) else ""
 
 
+def _option_values(opt: dict[str, Any]) -> list[str]:
+    values = [_str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict)]
+    return [v for v in values if v]
+
+
 def _apply_config_options(rec: SessionRecord, options: object) -> None:
+    # Matched by id or category: agy names them "thought_level", Claude uses "model"/"effort".
     if not isinstance(options, list):
         return
     for opt in options:
         if not isinstance(opt, dict):
             continue
-        oid = opt.get("id")
-        if oid == "thought_level":
+        oid, category = _str(opt.get("id")), _str(opt.get("category"))
+        if oid == "model" or category == "model":
+            rec.model_option_id = oid
+            rec.available_models = _option_values(opt)
+            rec.current_model = _str(opt.get("currentValue")) or rec.current_model
+            rec.default_model = rec.default_model or rec.current_model
+        elif oid == "thought_level" or category == "thought_level":
+            rec.thought_level_option_id = oid
             rec.thought_level = _str(opt.get("currentValue"))
-            values = [_str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict)]
-            rec.thought_levels = [v for v in values if v]
+            rec.thought_levels = _option_values(opt)
         elif oid == "mode":
             rec.current_mode = _str(opt.get("currentValue")) or rec.current_mode
 
@@ -180,10 +193,12 @@ class AcpConnection:
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         label: str = "agy acp",
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.argv = list(argv)
         self.label = label
         self.cwd = cwd
+        self.env = env
         self._on_notification = on_notification
         self._on_request = on_request
         self._proc: asyncio.subprocess.Process | None = None
@@ -213,7 +228,7 @@ class AcpConnection:
             self._proc = await asyncio.create_subprocess_exec(
                 *self.argv,
                 cwd=self.cwd,
-                env=os.environ.copy(),
+                env=dict(self.env) if self.env is not None else os.environ.copy(),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -373,6 +388,7 @@ class AcpClient:
         args: Sequence[str] = DEFAULT_ARGS,
         label: str = "agy acp",
         cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
         request_timeout: float = _REQUEST_TIMEOUT_S,
         max_starts: int = _MAX_STARTS,
         start_window_s: float = _START_WINDOW_S,
@@ -381,6 +397,7 @@ class AcpClient:
         self.label = label
         self.args = tuple(args)
         self.cwd = cwd
+        self.env = env  # the child's whole environment; None inherits ours
         self.request_timeout = request_timeout
         self._conn: AcpConnection | None = None
         self._start_lock = asyncio.Lock()
@@ -392,6 +409,9 @@ class AcpClient:
         self.agent_capabilities: dict[str, Any] = {}
         self.sessions: dict[str, SessionRecord] = {}
         self._listeners: dict[str, SessionListener] = {}
+        # Called with (session id, update) for an update no turn is waiting on: a notice sent
+        # right after a session opens, or a turn the agent served over its own remote channel.
+        self.on_unsolicited: Callable[[str, dict[str, Any]], None] | None = None
         self._closing = False
 
     # ── Process lifecycle ──────────────────────────────────────────────
@@ -429,6 +449,7 @@ class AcpClient:
             conn = AcpConnection(
                 [exe, *self.args], cwd=self.cwd,
                 on_notification=self._on_notification, on_request=self._on_request, label=self.label,
+                env=self.env,
             )
             await conn.start()
             try:
@@ -483,6 +504,8 @@ class AcpClient:
         listener = self._listeners.get(sid)
         if listener is not None:
             listener.updates.put_nowait(update)
+        elif self.on_unsolicited is not None:
+            self.on_unsolicited(sid, update)
 
     async def _on_request(self, msg: dict[str, Any]) -> None:
         conn = self._conn
@@ -584,8 +607,16 @@ class AcpClient:
             await self.request("session/close", {"sessionId": session_id}, timeout=5.0)
 
     async def set_model(self, rec: SessionRecord, model_id: str) -> None:
-        await self.request("session/set_model", {"sessionId": rec.session_id, "modelId": model_id})
+        if not rec.model_option_id:
+            await self.request("session/set_model", {"sessionId": rec.session_id, "modelId": model_id})
+            rec.current_model = model_id
+            return
+        res = await self.request("session/set_config_option", {
+            "sessionId": rec.session_id, "configId": rec.model_option_id, "value": model_id,
+        })
         rec.current_model = model_id
+        if isinstance(res, dict):
+            _apply_config_options(rec, res.get("configOptions"))
 
     async def set_mode(self, rec: SessionRecord, mode_id: str) -> None:
         await self.request("session/set_mode", {"sessionId": rec.session_id, "modeId": mode_id})
@@ -593,7 +624,8 @@ class AcpClient:
 
     async def set_thought_level(self, rec: SessionRecord, level: str) -> None:
         res = await self.request("session/set_config_option", {
-            "sessionId": rec.session_id, "configId": "thought_level", "value": level,
+            "sessionId": rec.session_id, "configId": rec.thought_level_option_id or "thought_level",
+            "value": level,
         })
         rec.thought_level = level
         if isinstance(res, dict):

@@ -19,6 +19,7 @@ from typing import Any
 
 from src.agents.base import QuotaWindow
 from src.core import platform_compat as compat
+from src.core.quota import format_reset_countdown, quota_text
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -182,34 +183,6 @@ def _normalize_key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
 
-def format_reset_countdown(reset_time_str: str, fallback_refreshes_in: str = "") -> str:
-    """Compute remaining time until quota reset (e.g. '4h33m', '50m', '1d2h')."""
-    if reset_time_str and isinstance(reset_time_str, str):
-        try:
-            dt = datetime.fromisoformat(reset_time_str.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                # agy reports UTC; a naive timestamp can't be subtracted from an aware one.
-                dt = dt.replace(tzinfo=timezone.utc)
-            diff_s = int((dt - datetime.now(timezone.utc)).total_seconds())
-            if diff_s <= 0:
-                return ""
-            minutes = (diff_s + 59) // 60
-            if minutes < 60:
-                return f"{minutes}m"
-            hours = minutes // 60
-            mins = minutes % 60
-            if hours >= 24:
-                days = hours // 24
-                rem_hours = hours % 24
-                return f"{days}d{rem_hours}h" if rem_hours else f"{days}d"
-            return f"{hours}h{mins}m" if mins else f"{hours}h"
-        except Exception:
-            pass
-    if fallback_refreshes_in and isinstance(fallback_refreshes_in, str):
-        return fallback_refreshes_in.replace(" ", "")
-    return ""
-
-
 def model_family(model_name: str) -> str:
     """Quota family for a model; unset/unknown models follow agy's Gemini default."""
     norm = _normalize_key(model_name)
@@ -220,12 +193,6 @@ def quota_label(family: str, window: str = "") -> str:
     """Names the limit the footer percentage belongs to, e.g. "Gemini weekly quota"."""
     words = [_FAMILY_LABELS.get(family, family.capitalize()), _WINDOW_LABELS.get(window, window), "quota"]
     return " ".join(w for w in words if w)
-
-
-def quota_text(used_pct: int, countdown: str, label: str = "quota") -> str:
-    if countdown:
-        return f"{label}: {used_pct}% used (resets in {countdown})"
-    return f"{label}: {used_pct}% used"
 
 
 def _reset_passed(reset_time_str: object) -> bool:

@@ -74,6 +74,27 @@ if (-not (Test-Path $AuthDir)) {
     Write-Warning "$AuthDir missing - run ``agy`` interactively once to log in"
 }
 
+Write-Host '==> Claude Code chats (optional)'
+$ClaudeAdapterPkg  = '@agentclientprotocol/claude-agent-acp@0.115.0'
+$ClaudeAdapterHint = "npm install -g $ClaudeAdapterPkg"
+$ClaudeAdapter = Get-Command claude-agent-acp -ErrorAction SilentlyContinue
+$HaveNode = (Get-Command node -ErrorAction SilentlyContinue) -and (Get-Command npm -ErrorAction SilentlyContinue)
+if ($ClaudeAdapter) {
+    Write-Host "    claude-agent-acp already installed: $($ClaudeAdapter.Source)"
+} elseif ($HaveNode -and [Environment]::UserInteractive) {
+    $answer = ''
+    # A non-interactive host throws on Read-Host; treat that as "no".
+    try { $answer = Read-Host 'Enable Claude Code chats? (installs claude-agent-acp globally) [y/N]' } catch { $answer = '' }
+    if ($answer -match '^[Yy]') {
+        & npm install -g $ClaudeAdapterPkg
+        if ($LASTEXITCODE -ne 0) { Write-Warning "npm install failed - run later: $ClaudeAdapterHint" }
+    } else {
+        Write-Host "    skipped; to enable later: $ClaudeAdapterHint"
+    }
+} else {
+    Write-Host "    to enable later (needs Node.js and npm): $ClaudeAdapterHint"
+}
+
 Write-Host '==> Registering the agy plugin'
 # agy loads user plugins from ~/.gemini/config/plugins (the old
 # ~/.gemini/extensions is obsolete). A junction needs no admin rights.
@@ -138,5 +159,9 @@ if (Test-Path $ConfigPath) {
     Write-Host ''
     Write-Host '  2. Start the bridge:'
     Write-Host "       Start-ScheduledTask -TaskName $TaskName"
+    Write-Host ''
+    Write-Host '  Optional, for Claude Code chats: install Node.js, then'
+    Write-Host "       $ClaudeAdapterHint"
+    Write-Host '     and log in once with `claude`.'
     Write-Host ''
 }

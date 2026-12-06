@@ -16,7 +16,7 @@ Forked and optimized for `agy`. The core feature is strict session isolation. Ea
 ### Key Features
 * **Full agy Proxying:** Forwards prompts, photos, documents, voice/audio/video messages, and reply context.
 * **Environment Isolation:** Separate folders per chat. Supports `--new-project` and `--continue`.
-* **Inline Control Panel:** Select AI model, execution mode, reasoning effort, and timeouts directly in the chat via `/settings`.
+* **Inline Control Panel:** Select the agent (agy or Claude Code), AI model, execution mode, reasoning effort, and timeouts directly in the chat via `/settings`.
 * **Quota at a glance:** `/usage` shows your `agy usage --json` buckets; `/compact` compacts the current conversation.
 * **Group Chat Ready:** Correctly handles bot mentions (e.g., `/command@botname`) and forum topics.
 * **Resilience:**
@@ -96,13 +96,36 @@ With conda, point the service at the env's interpreter (`$CONDA_PREFIX/bin/pytho
 
 The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/agy-telegram-bridge` (`.ps1` / `.cmd` on Windows). The wrapper prefers `.venv`'s Python and only falls back to `uv run`, so uv is not required at runtime if `.venv` exists.
 
+### Claude Code chats (optional)
+Each chat can run agy or [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Pick it per chat in `/settings` → **🤖 Agent**. Every agent keeps its own model, effort and session for that chat, so switching back finds agy's session where you left it. A switch starts a fresh session with your next message. It is refused while a turn is running.
+
+The bridge talks to Claude Code through the ACP adapter `claude-agent-acp`. Python setup stays the same: uv is the recommended route, and the pip/venv and conda/mamba routes from [Installing without uv](#installing-without-uv) work too. On top of it:
+
+1. Install [Node.js](https://nodejs.org) (LTS) and the adapter. `install.sh` / `install.ps1` offer to do this when `node` and `npm` are on `PATH`:
+   ```bash
+   npm install -g @agentclientprotocol/claude-agent-acp@0.115.0
+   ```
+2. Log in to Claude Code once as the user the bridge runs as: run `claude` and complete the login.
+3. Optional `config.json` keys:
+   ```json
+   "agent": "agy",
+   "claude": { "adapter_path": "", "model": "" }
+   ```
+   `agent` is the default agent for **new** chats (`"agy"` or `"claude"`, default `"agy"`). `claude.adapter_path` points at an adapter that isn't on `PATH`; the `CLAUDE_ACP_BIN` environment variable overrides it. `claude.model` is the default Claude model (e.g. `sonnet`; empty = Claude Code's default).
+4. Restart the bridge. `bin/agy-telegram-bridge setup` reports `✓ claude-agent-acp: <path>`, or that Claude chats are disabled. A missing adapter never fails the self-test and never affects agy chats; the Agent picker then marks Claude 🚫 with the reason.
+
+Good to know:
+* **Use one place at a time.** A Claude session can also be continued on your phone (the 📱 **Continue on phone** button opens its Remote Control link) or in a terminal with `claude --resume` in the chat's folder. Before each Telegram turn the bridge reopens the session so it sees what happened elsewhere, but two places prompting at the same moment fork the conversation. Finish in one place before you continue in another.
+* Turns sent from the phone are not mirrored into Telegram. Their effect shows up in the next Telegram reply.
+* The bridge starts the adapter with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Claude Code otherwise runs subagents in the background and reports their result after the reply has been sent, where Telegram would never see it; with it set, subagents finish inside the turn, as with agy.
+
 ### Modes, effort and timeouts
 * `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message and also sends them in a separate message that notifies you (tap either one; the separate message then shows the outcome); unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
 * `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
 ### Commands
-* `/settings` — Interactive settings menu (model, mode, effort, timeouts).
+* `/settings` — Interactive settings menu (agent, model, mode, effort, timeouts).
 * `/model`, `/mode`, `/effort`, `/timeout` — Set one option directly.
 * `/usage` — Remaining agy quota (`agy usage --json`).
 * `/compact` — Compact the current agy conversation (`agy conversations compact`).
@@ -119,6 +142,7 @@ The agy plugin (`plugin.json`) exposes a `telegram-bridge` skill that runs `bin/
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGY_BIN` | `agy` | Path to the agy binary. |
+| `CLAUDE_ACP_BIN` | unset | Path to `claude-agent-acp`; overrides `claude.adapter_path`, else it is looked up on `PATH`. |
 | `AGY_BRIDGE_CONFIG` / `AGY_BRIDGE_STATE` | `<repo>/config.json` / `~/.antigravity/bridge/state.json` | Alternative config / state locations. |
 | `AGY_BRIDGE_LOG_FILE` | unset (systemd captures stdout) | Also write logs to this file (set by `install.ps1`). |
 | `AGY_BRIDGE_HEALTH_PORT` | `9100` | Health / metrics port on `127.0.0.1`. |
@@ -169,7 +193,7 @@ flowchart LR
 ### Что внутри
 * **Полное проксирование в agy:** промпты, фото, документы, голосовые/аудио/видео сообщения и контекст ответа (reply).
 * **Изоляция окружения:** Отдельные папки для каждого чата. Поддержка ключей `--new-project` и `--continue`.
-* **Управление через Inline-кнопки:** Выбор модели, режима работы (mode), уровня усердия (effort) и таймаутов прямо в чате (`/settings`).
+* **Управление через Inline-кнопки:** Выбор агента (agy или Claude Code), модели, режима работы (mode), уровня усердия (effort) и таймаутов прямо в чате (`/settings`).
 * **Квоты:** `/usage` показывает данные `agy usage --json`; `/compact` сжимает текущий диалог.
 * **Адаптация под группы:** Корректная обработка упоминаний бота (вида `/command@botname`), поддержка топиков (форумов).
 * **Отказоустойчивость:**
@@ -249,13 +273,36 @@ pip install -e .
 
 Плагин agy (`plugin.json`) добавляет навык `telegram-bridge`, который запускает `bin/agy-telegram-bridge` (`.ps1` / `.cmd` в Windows). Обертка использует Python из `.venv` и лишь при его отсутствии — `uv run`, так что при наличии `.venv` uv во время работы не нужен.
 
+### Чаты с Claude Code (необязательно)
+Каждый чат может работать с agy или с [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Агент выбирается для каждого чата в `/settings` → **🤖 Агент**. У каждого агента в чате свои модель, effort и сессия, так что при возврате на agy его сессия остаётся на месте. После переключения новая сессия начинается со следующего сообщения. Пока идёт ход, переключение запрещено.
+
+Мост общается с Claude Code через ACP-адаптер `claude-agent-acp`. Установка Python не меняется: рекомендуется uv, пути pip/venv и conda/mamba из раздела [Установка без uv](#установка-без-uv) тоже работают. Дополнительно:
+
+1. Установите [Node.js](https://nodejs.org) (LTS) и адаптер. `install.sh` / `install.ps1` предлагают сделать это, если `node` и `npm` есть в `PATH`:
+   ```bash
+   npm install -g @agentclientprotocol/claude-agent-acp@0.115.0
+   ```
+2. Один раз войдите в Claude Code под тем пользователем, от которого работает мост: запустите `claude` и пройдите вход.
+3. Необязательные ключи `config.json`:
+   ```json
+   "agent": "agy",
+   "claude": { "adapter_path": "", "model": "" }
+   ```
+   `agent` — агент по умолчанию для **новых** чатов (`"agy"` или `"claude"`, по умолчанию `"agy"`). `claude.adapter_path` — путь к адаптеру, если его нет в `PATH`; переменная окружения `CLAUDE_ACP_BIN` имеет приоритет. `claude.model` — модель Claude по умолчанию (например, `sonnet`; пусто = модель Claude Code по умолчанию).
+4. Перезапустите мост. `bin/agy-telegram-bridge setup` покажет `✓ claude-agent-acp: <путь>` или сообщит, что чаты Claude отключены. Отсутствие адаптера не проваливает самопроверку и не влияет на чаты agy; в выборе агента Claude будет отмечен 🚫 с причиной.
+
+Полезно знать:
+* **Работайте в одном месте за раз.** Сессию Claude можно продолжить на телефоне (кнопка 📱 **Продолжить на телефоне** открывает ссылку Remote Control) или в терминале командой `claude --resume` в папке чата. Перед каждым ходом из Telegram мост заново открывает сессию и видит сделанное в другом месте, но если два места отправят запрос одновременно, разговор разветвится. Закончите в одном месте, прежде чем продолжать в другом.
+* Ходы, отправленные с телефона, не дублируются в Telegram. Их результат виден в следующем ответе в Telegram.
+* Мост запускает адаптер с `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Иначе Claude Code запускает субагентов в фоне и присылает их результат уже после ответа, и Telegram его не увидит; с этой переменной субагенты завершаются внутри хода, как у agy.
+
 ### Режимы, effort и таймауты
 * `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` и `ask` никогда не одобряют действия автоматически. С бэкендом ACP режим `ask` (и всё, что `auto` не решает сам) показывает кнопки **Разрешить один раз / Разрешать всегда / Отклонить** на статусном сообщении и дублирует их отдельным сообщением с уведомлением (можно нажать любую; затем в отдельном сообщении появляется итог); без ответа запрос отклоняется через `agy.permission_timeout` (по умолчанию `5m`). В режиме print `ask` просто убирает `--dangerously-skip-permissions`.
 * `/effort low|medium|high|xhigh|max` (поддержка зависит от модели; модель по умолчанию — `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
 ### Доступные команды
-* `/settings` — меню настроек (модель, режим, effort, таймауты).
+* `/settings` — меню настроек (агент, модель, режим, effort, таймауты).
 * `/model`, `/mode`, `/effort`, `/timeout` — задать параметр напрямую.
 * `/usage` — оставшаяся квота agy (`agy usage --json`).
 * `/compact` — сжать текущий диалог agy (`agy conversations compact`).
@@ -272,6 +319,7 @@ pip install -e .
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
 | `AGY_BIN` | `agy` | Путь к бинарнику agy. |
+| `CLAUDE_ACP_BIN` | не задана | Путь к `claude-agent-acp`; важнее `claude.adapter_path`, иначе ищется в `PATH`. |
 | `AGY_BRIDGE_CONFIG` / `AGY_BRIDGE_STATE` | `<repo>/config.json` / `~/.antigravity/bridge/state.json` | Другое расположение конфига / состояния. |
 | `AGY_BRIDGE_LOG_FILE` | не задана (stdout ловит systemd) | Дублировать лог в файл (задает `install.ps1`). |
 | `AGY_BRIDGE_HEALTH_PORT` | `9100` | Порт health / metrics на `127.0.0.1`. |

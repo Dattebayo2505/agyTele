@@ -30,7 +30,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # ── /start and /help ───────────────────────────────────────────
         "welcome": (
             "👋 Hi! I'm your Telegram bot for Antigravity.\n\n"
-            "Send me any message and I'll pass it to the agy agent. "
+            "Send me any message and I'll pass it to the {agent} agent. "
             "Each chat or topic gets its own separate session.\n\n"
             "Commands: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
@@ -38,7 +38,7 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "help": (
             "📖 Antigravity bridge help\n\n"
-            "Send any text to talk to agy.\n\n"
+            "Send any text to talk to {agent}.\n\n"
             "Commands:\n"
             "/status   — system and current chat summary\n"
             "/settings — control panel with buttons\n"
@@ -46,10 +46,10 @@ STRINGS: dict[str, dict[str, str]] = {
             "/effort   — choose an effort level (low/medium/high/xhigh/max)\n"
             "/timeout  — agent run timeout (e.g. 30m, 1h, 0 = unlimited)\n"
             "/mode     — choose a mode (auto, accept-edits, plan or ask)\n"
-            "/reset    — start a clean agy session for this chat\n"
+            "/reset    — start a clean {agent} session for this chat\n"
             "/stop     — stop the running agent task\n"
             "/queue    — show the message queue\n"
-            "/usage    — show remaining agy quota\n"
+            "/usage    — show remaining {agent} quota\n"
             "/compact  — compact the current conversation's context\n"
             "/info     — same as /status\n"
             "/image on|off — turn photo processing on or off\n"
@@ -64,6 +64,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_session_fresh": "clean (new session)",
         "status": (
             "🟢 Antigravity bridge status\n"
+            "Agent:      {agent}\n"
             "Model:      {model}  [{model_src}]\n"
             "Mode:       {mode}  [{mode_src}]\n"
             "Effort:     {effort}\n"
@@ -76,6 +77,11 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
 
         # ── Keyboards ──────────────────────────────────────────────────
+        "btn_change_agent": "🤖 Agent: {agent}",
+        "agent_picker": "🤖 **Choose the agent for this chat** (now: {current}):",
+        "toast_agent_switched": "Switched to {agent}. A new session starts with your next message.",
+        "toast_agent_unavailable": "{agent} is unavailable: {reason}",
+        "toast_agent_busy": "Finish or stop the current turn before switching agents.",
         "btn_change_model": "🤖 Change model",
         "btn_change_mode": "🛡 Change mode",
         "btn_change_effort": "⚙️ Change effort",
@@ -83,6 +89,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "btn_new_chat": "➕ New chat",
         "btn_back_to_projects": "← Back to projects",
         "btn_reset_session": "🧹 Reset session",
+        "btn_continue_on_phone": "📱 Continue on phone",
         "btn_refresh": "🔄 Refresh",
         "btn_default_from_config": "Default (from config)",
         "btn_back_to_settings": "← Back to settings",
@@ -95,7 +102,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "effort_picker": "⚙️ Choose an effort level for this chat\n\nCurrent: {current}",
         "model_picker": "🤖 Choose a model for this chat\n\nCurrent: {current}  [{src}]",
         "mode_picker": "🛡 Choose a mode for this chat\n\nCurrent: {current}  [{src}]",
-        "projects_title": "📁 **Select a project:**\n\nChoose a project directory used with agy:",
+        "projects_title": "📁 **Select a project:**\n\nChoose a project directory used with {agent}:",
         "project_chats_title": "📁 **Project:** `{project}`\n\nSelect a conversation or start a new chat:",
         "project_chats_none": "No conversations found in this project.",
         "projects_none": "No saved conversations",
@@ -122,11 +129,13 @@ STRINGS: dict[str, dict[str, str]] = {
         "compact_done": "🗜️ Conversation context compacted.",
         "compact_failed": "⚠️ Context compaction failed (code {code}).",
         "compact_timed_out": "⚠️ Context compaction timed out.",
-        "usage_title": "📊 agy quota",
+        "usage_title": "📊 {agent} quota",
         "usage_bucket": "• {name}: {percent} remaining{reset}",
         "usage_reset_in": " (resets in {countdown})",
-        "usage_unavailable": "📊 Quota information is unavailable right now (agy usage failed).",
-        "usage_empty": "📊 agy reported no quota buckets.",
+        "usage_unavailable": "📊 Quota information is unavailable right now ({agent} usage failed).",
+        "usage_empty": "📊 {agent} reported no quota buckets.",
+        "usage_claude_not_seen": "📊 No {agent} quota seen yet. Send a message first, then try /usage again.",
+        "usage_claude_group": "{agent} (seen {age} ago)",
         "files_cleaned": "🧹 Removed {count} file(s) from the inbox.",
         "files_no_workdir": "📂 No working folder is set for this chat.",
         "queue_status_unavailable": "📋 The queue isn't running.",
@@ -166,7 +175,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "subagent_waiting_answer": "❓ A subagent is waiting for your answer",
 
         # ── Permission requests (ACP backend) ──────────────────────────
-        "permission_request": "🔐 agy asks for permission:\n{action}",
+        "permission_request": "🔐 {agent} asks for permission:\n{action}",
         "permission_allowed": "✅ Allowed: {action}",
         "permission_denied": "⛔ Denied: {action}",
         "permission_timed_out": "⌛ No answer, denied: {action}",
@@ -187,7 +196,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "turn_timed_out": "⚠️ Timed out waiting for a reply.",
         "turn_stopped": "🛑 Execution stopped.",
         "agy_failed": (
-            "⚠️ agy exited with an error (code {code}). "
+            "⚠️ {agent} exited with an error (code {code}). "
             "If this keeps happening, try /reset"
         ),
         "empty_reply": "(empty reply)",
@@ -213,7 +222,7 @@ STRINGS: dict[str, dict[str, str]] = {
 
         "welcome": (
             "👋 Привет! Я твой Telegram-бот для Antigravity.\n\n"
-            "Отправь мне любое сообщение, и я передам его агенту agy. "
+            "Отправь мне любое сообщение, и я передам его агенту {agent}. "
             "Для каждого чата или темы создается своя отдельная сессия.\n\n"
             "Команды: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
@@ -221,7 +230,7 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "help": (
             "📖 Справка по мосту Antigravity\n\n"
-            "Отправьте любой текст для общения с agy.\n\n"
+            "Отправьте любой текст для общения с {agent}.\n\n"
             "Команды:\n"
             "/status   — сводка по системе и текущему чату\n"
             "/settings — панель управления с кнопками\n"
@@ -229,10 +238,10 @@ STRINGS: dict[str, dict[str, str]] = {
             "/effort   — выбрать уровень effort (low/medium/high/xhigh/max)\n"
             "/timeout  — таймаут работы агента (напр. 30m, 1h, 0 = без лимита)\n"
             "/mode     — выбрать режим (auto, accept-edits, plan или ask)\n"
-            "/reset    — начать чистую сессию agy для этого чата\n"
+            "/reset    — начать чистую сессию {agent} для этого чата\n"
             "/stop     — остановить текущую задачу агента\n"
             "/queue    — показать очередь сообщений\n"
-            "/usage    — показать оставшуюся квоту agy\n"
+            "/usage    — показать оставшуюся квоту {agent}\n"
             "/compact  — сжать контекст текущего диалога\n"
             "/info     — то же, что и /status\n"
             "/image on|off — вкл/выкл обработку фото\n"
@@ -246,6 +255,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_session_fresh": "чистая (новая сессия)",
         "status": (
             "🟢 Статус моста Antigravity\n"
+            "Агент:      {agent}\n"
             "Модель:     {model}  [{model_src}]\n"
             "Режим:      {mode}  [{mode_src}]\n"
             "Effort:     {effort}\n"
@@ -257,6 +267,11 @@ STRINGS: dict[str, dict[str, str]] = {
             "  Папка:    `{workdir}`"
         ),
 
+        "btn_change_agent": "🤖 Агент: {agent}",
+        "agent_picker": "🤖 **Выберите агента для этого чата** (сейчас: {current}):",
+        "toast_agent_switched": "Переключено на {agent}. Новая сессия начнётся со следующего сообщения.",
+        "toast_agent_unavailable": "{agent} недоступен: {reason}",
+        "toast_agent_busy": "Завершите или остановите текущий ход, прежде чем менять агента.",
         "btn_change_model": "🤖 Сменить модель",
         "btn_change_mode": "🛡 Сменить режим",
         "btn_change_effort": "⚙️ Изменить Effort",
@@ -264,6 +279,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "btn_new_chat": "➕ Новый диалог",
         "btn_back_to_projects": "← Назад к проектам",
         "btn_reset_session": "🧹 Сбросить сессию",
+        "btn_continue_on_phone": "📱 Продолжить на телефоне",
         "btn_refresh": "🔄 Обновить",
         "btn_default_from_config": "По умолчанию (из конфига)",
         "btn_back_to_settings": "← Назад к настройкам",
@@ -275,7 +291,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "effort_picker": "⚙️ Выберите effort для этого чата\n\nТекущий: {current}",
         "model_picker": "🤖 Выберите модель для этого чата\n\nТекущая: {current}  [{src}]",
         "mode_picker": "🛡 Выберите режим для этого чата\n\nТекущий: {current}  [{src}]",
-        "projects_title": "📁 **Выберите проект:**\n\nВыберите рабочую папку проекта agy:",
+        "projects_title": "📁 **Выберите проект:**\n\nВыберите рабочую папку проекта {agent}:",
         "project_chats_title": "📁 **Проект:** `{project}`\n\nВыберите диалог или начните новый:",
         "project_chats_none": "В этом проекте нет сохранённых диалогов.",
         "projects_none": "Нет сохраненных диалогов",
@@ -301,11 +317,13 @@ STRINGS: dict[str, dict[str, str]] = {
         "compact_done": "🗜️ Контекст диалога сжат.",
         "compact_failed": "⚠️ Не удалось сжать контекст (код {code}).",
         "compact_timed_out": "⚠️ Время сжатия контекста истекло.",
-        "usage_title": "📊 Квота agy",
+        "usage_title": "📊 Квота {agent}",
         "usage_bucket": "• {name}: осталось {percent}{reset}",
         "usage_reset_in": " (сброс через {countdown})",
-        "usage_unavailable": "📊 Информация о квоте сейчас недоступна (ошибка agy usage).",
-        "usage_empty": "📊 agy не сообщил ни одной квоты.",
+        "usage_unavailable": "📊 Информация о квоте сейчас недоступна (ошибка {agent} usage).",
+        "usage_empty": "📊 {agent} не сообщил ни одной квоты.",
+        "usage_claude_not_seen": "📊 Квота {agent} ещё не получена. Сначала отправьте сообщение, затем повторите /usage.",
+        "usage_claude_group": "{agent} (данные {age} назад)",
         "files_cleaned": "🧹 Удалено файлов из папки входящих: {count}.",
         "files_no_workdir": "📂 Для этого чата не задана рабочая папка.",
         "queue_status_unavailable": "📋 Очередь не запущена.",
@@ -342,7 +360,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "subagent_activity": "🤖 Субагент работает...",
         "subagent_waiting_answer": "❓ Субагент ждёт вашего ответа",
 
-        "permission_request": "🔐 agy запрашивает разрешение:\n{action}",
+        "permission_request": "🔐 {agent} запрашивает разрешение:\n{action}",
         "permission_allowed": "✅ Разрешено: {action}",
         "permission_denied": "⛔ Отклонено: {action}",
         "permission_timed_out": "⌛ Нет ответа, отклонено: {action}",
@@ -361,7 +379,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "turn_timed_out": "⚠️ Время ожидания ответа истекло.",
         "turn_stopped": "🛑 Выполнение остановлено.",
         "agy_failed": (
-            "⚠️ agy завершился с ошибкой (код {code}). "
+            "⚠️ {agent} завершился с ошибкой (код {code}). "
             "Если ошибка повторяется, попробуйте /reset"
         ),
         "empty_reply": "(пустой ответ)",

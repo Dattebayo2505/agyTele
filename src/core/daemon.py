@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 from src.core import platform_compat as compat
 from src.agents.base import TurnResult
 import src.agents.registry as registry
-from src.core.commands import BridgeReply, handle_callback, handle_text_command
+from src.core.commands import SHOWN_REMOTE_URL, BridgeReply, handle_callback, handle_text_command, phone_button
 from src.core.config import Config, load_config
 from src.core.health import memory_healthy, record_error, record_latency, record_turn, start_server
 from src.core.media import build_media_prompt, clean_inbox, detect_output_files
@@ -107,12 +107,12 @@ def _resolve_chats_root(cfg: Config) -> Path:
     return DEFAULT_CHATS_ROOT
 
 
-def _peek_chat_state(state: State, chat_id: int, chats_root: Path) -> tuple[ChatState, bool]:
+def _peek_chat_state(state: State, chat_id: int, chats_root: Path, cfg: Config) -> tuple[ChatState, bool]:
     """Existing ChatState, or an unregistered new one (True) that touches no disk."""
     cs = state.chats.get(chat_id)
     if cs is not None:
         return cs, False
-    return ChatState(chat_dir=str(chats_root / str(chat_id))), True
+    return ChatState(chat_dir=str(chats_root / str(chat_id)), agent=cfg.agent), True
 
 
 async def _register_chat_state(state: State, chat_id: int, cs: ChatState) -> ChatState:
@@ -121,8 +121,8 @@ async def _register_chat_state(state: State, chat_id: int, cs: ChatState) -> Cha
     return cs
 
 
-async def _ensure_chat_state_async(state: State, chat_id: int, chats_root: Path) -> ChatState:
-    cs, _new = _peek_chat_state(state, chat_id, chats_root)
+async def _ensure_chat_state_async(state: State, chat_id: int, chats_root: Path, cfg: Config) -> ChatState:
+    cs, _new = _peek_chat_state(state, chat_id, chats_root, cfg)
     return await _register_chat_state(state, chat_id, cs)
 
 
@@ -194,7 +194,7 @@ async def _do_turn(
     except Exception:
         pass
     started = time.monotonic()
-    text, code = await execute_turn(tg, msg.chat_id, prompt, msg, cs, cfg)
+    text, code, remote_url = await execute_turn(tg, msg.chat_id, prompt, msg, cs, cfg)
     record_latency((time.monotonic() - started) * 1000.0)
     if code in _TIMEOUT_EXIT_CODES:
         record_error()
@@ -206,7 +206,7 @@ async def _do_turn(
         record_error()
         # On failure execute_turn returns the sanitized agy/API error (or a
         # partial response) as text; prefer it over the generic code message.
-        reply = text or t("agy_failed", code=code)
+        reply = text or t("agy_failed", code=code, agent=registry.agent_for(cs, cfg).label)
     else:
         record_turn()
         if not cs.has_session:
@@ -215,7 +215,10 @@ async def _do_turn(
         reply = text or t("empty_reply")
     # Post-turn maintenance: update OKF memory layer, clean inbox
     try:
-        await asyncio.to_thread(attach_memory, cs.chat_dir, state, chat_id=msg.chat_id)
+        await asyncio.to_thread(
+            attach_memory, cs.chat_dir, state, chat_id=msg.chat_id,
+            agent_label=registry.agent_for(cs, cfg).label,
+        )
     except Exception as err:
         LOG.debug("attach_memory failed: %s", type(err).__name__)
     try:
@@ -238,13 +241,20 @@ async def _do_turn(
         except Exception as err:
             LOG.warning("Failed to send output file: %s", type(err).__name__)
 
+    # The link stays the same across resumes, so offer it only when it is new to this chat.
+    keyboard = None
+    if code == 0 and remote_url and SHOWN_REMOTE_URL.get(msg.chat_id) != remote_url:
+        keyboard = phone_button(remote_url)
     try:
         await tg.send_message(
             msg.chat_id,
             reply,
+            keyboard=keyboard,
             message_thread_id=msg.message_thread_id,
             reply_to_message_id=msg.message_id if msg.chat_id < 0 else None
         )
+        if keyboard:
+            SHOWN_REMOTE_URL[msg.chat_id] = remote_url
     except Exception as err:
         LOG.error("sendMessage failed: %s", type(err).__name__)
 
@@ -256,7 +266,7 @@ async def _run_turn_locked(
     # The lock must be the first suspension point: asyncio.Lock queues waiters
     # FIFO, so taking it before any await keeps same-chat turns in arrival order.
     async with _chat_lock(msg.chat_id):
-        cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root)
+        cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root, cfg)
         try:
             await _do_turn(msg, tg, cs, cfg, state=state)
         finally:
@@ -306,7 +316,7 @@ async def _process_text(
 
     if stripped.startswith("/"):
         # Don't create a chat dir or write state for commands aimed elsewhere.
-        cs, is_new = _peek_chat_state(state, msg.chat_id, chats_root)
+        cs, is_new = _peek_chat_state(state, msg.chat_id, chats_root, cfg)
         reply = await handle_text_command(msg, cs, cfg, bot_username=info.bot_username)
         if reply is not None:
             if is_new:
@@ -376,7 +386,7 @@ async def _process_callback(
             LOG.debug("answerCallbackQuery failed: %s", type(err).__name__)
         return
 
-    cs, is_new = _peek_chat_state(state, cq.chat_id, chats_root)
+    cs, is_new = _peek_chat_state(state, cq.chat_id, chats_root, cfg)
     reply = await handle_callback(cq, cs, cfg)
     if is_new:
         await _register_chat_state(state, cq.chat_id, cs)
@@ -751,6 +761,38 @@ def _webhook_settings() -> tuple[str, int]:
     return url, port
 
 
+async def _start_agents(cfg: Config) -> None:
+    """Start every installed agent; one failing start must not keep the others down."""
+    for a in registry.all_agents():
+        try:
+            await a.start(cfg)
+        except Exception as err:  # noqa: BLE001 - the bridge still serves the other agents
+            LOG.error("%s agent failed to start: %s", a.name, err)
+
+
+async def _close_agents() -> None:
+    """Close every installed agent, each on its own so one failure can't leak the rest."""
+    for a in registry.all_agents():
+        try:
+            await a.close()
+        except Exception as err:  # noqa: BLE001 - shutdown must continue
+            LOG.warning("%s agent shutdown failed: %s", a.name, err)
+
+
+def _claude_log_suffix() -> str:
+    """` claude_adapter=<path> available=<bool>` when a Claude agent is installed, else ""."""
+    try:
+        claude = registry.get("claude")
+    except KeyError:
+        return ""
+    path = getattr(claude, "resolved_path", "") or "(none)"
+    try:
+        ok = bool(claude.available()[0])
+    except Exception:  # noqa: BLE001 - a log line must not stop startup
+        ok = False
+    return f" claude_adapter={path} available={ok}"
+
+
 def main() -> None:
     _configure_logging()
 
@@ -760,7 +802,7 @@ def main() -> None:
     # Select the message catalogue before anything user-facing is emitted.
     set_language(cfg.language)
     chats_root = _resolve_chats_root(cfg)
-    registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root))
+    registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root, cfg=cfg))
     agent = registry.get("agy")
     stop = asyncio.Event()
 
@@ -790,9 +832,10 @@ def main() -> None:
                     agy_version=agy_version,
                 )
                 LOG.info(
-                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s",
+                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s%s",
                     info.bot_username, info.agy_version, chats_root,
-                    cfg.agy.mode, cfg.agy.model or "(default)", cfg.agy.backend,
+                    cfg.agy.mode, agent.configured_model(cfg) or "(default)", cfg.agy.backend,
+                    _claude_log_suffix(),
                 )
 
                 if wh_url:
@@ -824,7 +867,7 @@ def main() -> None:
                             pass
 
                 await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
-                await agent.start(cfg)
+                await _start_agents(cfg)
                 try:
                     await run(
                         cfg=cfg, state_path=state_path, chats_root=chats_root,
@@ -833,7 +876,7 @@ def main() -> None:
                     )
                 finally:
                     # run() has already cancelled in-flight turns, so no prompt is left mid-flight.
-                    await agent.close()
+                    await _close_agents()
                     if wh_task is not None:
                         await _cancel_and_wait(wh_task)
                     if wh_url and webhook_mode:

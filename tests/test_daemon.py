@@ -89,8 +89,8 @@ def _cfg() -> Config:
 
 async def _fake_execute_agy(
     tg: Any, chat_id: int, prompt: str, msg: Any, cs: Any, cfg: Any,
-) -> tuple[str, int]:
-    return f"echo:{prompt}", 0
+) -> tuple[str, int, str]:
+    return f"echo:{prompt}", 0, ""
 
 
 async def test_run_replies_to_authorized_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,8 +149,8 @@ async def test_run_drops_unauthorized_message(tmp_path: Path, monkeypatch: pytes
 
 
 async def test_run_replies_with_error_when_agy_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def failing_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return "", 2
+    async def failing_agy(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return "", 2, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", failing_agy)
 
@@ -178,9 +178,9 @@ async def test_run_replies_with_error_when_agy_fails(tmp_path: Path, monkeypatch
 async def test_run_uses_continue_after_first_successful_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[bool] = []
 
-    async def recording_agy(tg: Any, chat_id: int, prompt: str, msg: Any, cs: Any, cfg: Any) -> tuple[str, int]:
+    async def recording_agy(tg: Any, chat_id: int, prompt: str, msg: Any, cs: Any, cfg: Any) -> tuple[str, int, str]:
         calls.append(cs.has_session)
-        return "ok", 0
+        return "ok", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", recording_agy)
 
@@ -359,8 +359,8 @@ async def test_do_turn_sends_output_file(tmp_path: Path, monkeypatch: pytest.Mon
     chart_path = chat_dir / "chart.png"
     chart_path.write_bytes(b"png data")
 
-    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
+    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", output_file_agy)
 
@@ -396,8 +396,8 @@ async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytes
     f2 = chat_dir / "second.png"
     f2.write_bytes(b"2")
 
-    async def multi_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return f"Generated [First](file:///{f1.as_posix()}) and [Second](file:///{f2.as_posix()})", 0
+    async def multi_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return f"Generated [First](file:///{f1.as_posix()}) and [Second](file:///{f2.as_posix()})", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", multi_file_agy)
 
@@ -429,8 +429,8 @@ async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, mo
     chart_path.write_bytes(b"png data")
 
 
-    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0
+    async def output_file_agy(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return f"Here is the chart: ![Chart](file:///{chart_path.as_posix()})", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", output_file_agy)
 
@@ -505,9 +505,9 @@ async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatc
 async def test_background_task_tracked_and_cancelled_on_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from src.core.daemon import _background_tasks
 
-    async def long_turn(*args: Any, **kwargs: Any) -> tuple[str, int]:
+    async def long_turn(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
         await asyncio.sleep(5)
-        return "done", 0
+        return "done", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", long_turn)
 
@@ -577,8 +577,8 @@ async def test_timeout_exit_codes_reply_turn_timed_out(
 ) -> None:
     from src.core.strings import t
 
-    async def timed_out(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return "", code
+    async def timed_out(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return "", code, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", timed_out)
     tg = _tg([_msg("slow", update_id=800)])
@@ -598,8 +598,8 @@ async def test_failure_surfaces_error_text_and_skips_output_files(
         detect_calls.append(args)
         return []
 
-    async def failing(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return "API error: quota exhausted (see chart.png)", 1
+    async def failing(*args: Any, **kwargs: Any) -> tuple[str, int, str]:
+        return "API error: quota exhausted (see chart.png)", 1, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", failing)
     monkeypatch.setattr("src.core.daemon.detect_output_files", spy_detect)
@@ -616,12 +616,12 @@ async def test_cancelled_turn_does_not_advance_last_update_id(
 ) -> None:
     started = asyncio.Event()
 
-    async def turn(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+    async def turn(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int, str]:
         if prompt.startswith("first"):
-            return "ok", 0
+            return "ok", 0, ""
         started.set()
         await asyncio.sleep(30)
-        return "done", 0
+        return "done", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", turn)
     tg = _tg([_msg("first", update_id=900)], [_msg("long", update_id=901)])
@@ -688,9 +688,9 @@ async def test_webhook_mode_skips_get_updates_and_wakes_immediately(
 async def test_group_mention_requires_exact_bot_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
-    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int, str]:
         calls.append(prompt)
-        return "ok", 0
+        return "ok", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", recording)
     tg = _tg(
@@ -881,9 +881,9 @@ async def test_concurrent_owner_messages_same_chat_serialize(tmp_path: Path, mon
 async def test_rate_limit_notice_failure_does_not_crash_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
-    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int, str]:
         calls.append(prompt)
-        return "ok", 0
+        return "ok", 0, ""
 
     class _SendFails(_FakeTelegram):
         async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int | None:
@@ -962,9 +962,9 @@ async def test_fetch_updates_failure_backoff_honours_stop(monkeypatch: pytest.Mo
 async def test_bot_username_retried_when_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
-    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int]:
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int, str]:
         calls.append(prompt)
-        return "ok", 0
+        return "ok", 0, ""
 
     class _WithMe(_FakeTelegram):
         async def get_me(self) -> dict[str, Any]:
@@ -976,3 +976,47 @@ async def test_bot_username_retried_when_unknown(tmp_path: Path, monkeypatch: py
                  sent_messages=[], chat_actions=[])
     await _run_for(tg, tmp_path, 0.3, bot="?")
     assert len(calls) == 1
+
+
+async def test_new_chat_uses_config_default_agent(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from src.core.daemon import _peek_chat_state
+    from src.core.state import State
+
+    cfg = replace(_cfg(), agent="claude")
+    cs, is_new = _peek_chat_state(State(), 10, tmp_path, cfg)
+    assert is_new and cs.agent == "claude"
+
+
+async def test_daemon_closes_all_agents_even_if_one_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.agents import registry
+    from src.core.daemon import _close_agents
+    from tests.fake_agent import FakeAgent
+
+    closed: list[str] = []
+
+    class _Boom(FakeAgent):
+        async def close(self) -> None:
+            raise RuntimeError("agy close failed")
+
+    class _Tracked(FakeAgent):
+        async def close(self) -> None:
+            closed.append(self.name)
+
+    registry.reset()
+    registry.install({"agy": _Boom("agy", "agy"), "claude": _Tracked("claude", "Claude")})
+    await _close_agents()
+    assert closed == ["claude"]
+
+
+async def test_claude_log_suffix_only_when_claude_installed() -> None:
+    from src.agents import registry
+    from src.core.daemon import _claude_log_suffix
+    from tests.fake_agent import FakeAgent
+
+    assert _claude_log_suffix() == ""
+    fake = FakeAgent("claude", "Claude", ok=False)
+    fake.resolved_path = "C:/npm/claude-agent-acp.cmd"  # type: ignore[attr-defined]
+    registry.install({"claude": fake})
+    assert _claude_log_suffix() == " claude_adapter=C:/npm/claude-agent-acp.cmd available=False"

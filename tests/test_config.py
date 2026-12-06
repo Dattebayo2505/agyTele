@@ -8,6 +8,7 @@ import pytest
 
 from src.core.config import (
     AgyConfig,
+    ClaudeConfig,
     Config,
     ConfigError,
     TelegramConfig,
@@ -221,3 +222,35 @@ def test_non_string_bot_token_rejected(tmp_path: Path, sample_config_dict: dict,
     sample_config_dict["telegram"]["bot_token"] = 12345
     with pytest.raises(ConfigError, match="bot_token"):
         load_config(_write(tmp_path, sample_config_dict))
+
+
+def test_agent_defaults_to_agy(config_file: Path) -> None:
+    cfg = load_config(config_file)
+    assert cfg.agent == "agy"
+    assert cfg.claude == ClaudeConfig()
+
+
+def test_unknown_agent_rejected(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["agent"] = "gpt"
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict))
+    with pytest.raises(ConfigError, match="agent must be one of"):
+        load_config(p)
+
+
+def test_claude_section_parsed(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["agent"] = "claude"
+    sample_config_dict["claude"] = {"adapter_path": "C:/x/claude-agent-acp.cmd", "model": "sonnet"}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict))
+    cfg = load_config(p)
+    assert cfg.agent == "claude"
+    assert cfg.claude == ClaudeConfig(adapter_path="C:/x/claude-agent-acp.cmd", model="sonnet")
+
+
+def test_claude_model_rejects_leading_dash(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["claude"] = {"model": "--evil"}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict))
+    with pytest.raises(ConfigError, match="claude.model"):
+        load_config(p)

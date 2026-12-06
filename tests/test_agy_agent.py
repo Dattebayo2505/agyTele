@@ -70,3 +70,12 @@ async def test_usage_report_none_when_agy_usage_unavailable(monkeypatch: pytest.
 
     monkeypatch.setattr("src.agents.agy.usage.fetch_usage", none)
     assert await AgyAgent("agy").usage_report() is None
+
+
+async def test_agy_session_methods_are_async() -> None:
+    import inspect
+
+    for name in ("list_projects", "list_sessions", "session_workspace", "find_session_by_hash",
+                 "release_session"):
+        assert inspect.iscoroutinefunction(getattr(AgyAgent, name)), name
+    assert AgyAgent("agy").remote_url("x") == ""
