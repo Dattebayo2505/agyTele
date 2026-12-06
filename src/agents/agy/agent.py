@@ -200,17 +200,24 @@ class AgyAgent:
     async def list_models(self) -> list[tuple[str, str]]:
         return await get_available_models_async(self.agy_path)
 
-    def list_projects(self) -> list[ProjectInfo]:
-        return sessions.recent_projects()
+    # agy's session list is a local SQLite DB: read it off the event loop.
+    async def list_projects(self) -> list[ProjectInfo]:
+        return await asyncio.to_thread(sessions.recent_projects)
 
-    def list_sessions(self, cwd: str, limit: int = 5) -> list[SessionInfo]:
-        return sessions.project_conversations(cwd, limit=limit)
+    async def list_sessions(self, cwd: str, limit: int = 5) -> list[SessionInfo]:
+        return await asyncio.to_thread(sessions.project_conversations, cwd, limit=limit)
 
-    def session_workspace(self, session_id: str) -> tuple[bool, list[str]]:
-        return sessions.conversation_workspace(session_id)
+    async def session_workspace(self, session_id: str) -> tuple[bool, list[str]]:
+        return await asyncio.to_thread(sessions.conversation_workspace, session_id)
 
-    def find_session_by_hash(self, h: str) -> str | None:
-        return sessions.find_conversation_by_hash(h)
+    async def find_session_by_hash(self, h: str) -> str | None:
+        return await asyncio.to_thread(sessions.find_conversation_by_hash, h)
+
+    def remote_url(self, session_id: str) -> str:
+        return ""
+
+    async def release_session(self, session_id: str) -> None:
+        return None  # each agy turn reattaches by id; nothing to close
 
     async def compact(self, session_id: str, cwd: str | None) -> tuple[str, int | None]:
         return await _run_compact(self.agy_path, session_id, cwd)
