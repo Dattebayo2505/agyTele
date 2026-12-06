@@ -987,3 +987,36 @@ async def test_new_chat_uses_config_default_agent(tmp_path: Path) -> None:
     cfg = replace(_cfg(), agent="claude")
     cs, is_new = _peek_chat_state(State(), 10, tmp_path, cfg)
     assert is_new and cs.agent == "claude"
+
+
+async def test_daemon_closes_all_agents_even_if_one_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.agents import registry
+    from src.core.daemon import _close_agents
+    from tests.fake_agent import FakeAgent
+
+    closed: list[str] = []
+
+    class _Boom(FakeAgent):
+        async def close(self) -> None:
+            raise RuntimeError("agy close failed")
+
+    class _Tracked(FakeAgent):
+        async def close(self) -> None:
+            closed.append(self.name)
+
+    registry.reset()
+    registry.install({"agy": _Boom("agy", "agy"), "claude": _Tracked("claude", "Claude")})
+    await _close_agents()
+    assert closed == ["claude"]
+
+
+async def test_claude_log_suffix_only_when_claude_installed() -> None:
+    from src.agents import registry
+    from src.core.daemon import _claude_log_suffix
+    from tests.fake_agent import FakeAgent
+
+    assert _claude_log_suffix() == ""
+    fake = FakeAgent("claude", "Claude", ok=False)
+    fake.resolved_path = "C:/npm/claude-agent-acp.cmd"  # type: ignore[attr-defined]
+    registry.install({"claude": fake})
+    assert _claude_log_suffix() == " claude_adapter=C:/npm/claude-agent-acp.cmd available=False"

@@ -66,6 +66,8 @@ The bridge runs on **Linux** (supervised by `systemd --user`) and **Windows 10/1
 | `agy` CLI on `PATH` | The backend CLI | `agy --version` |
 | Authenticated `agy` session | Required for CLI execution | `~/.gemini/antigravity-cli/` exists (Windows: `$HOME\.gemini\antigravity-cli\`) |
 | Outbound HTTPS to `api.telegram.org` | Telegram polling / API access | `curl -sSI https://api.telegram.org/` returns 200 |
+| *Optional:* Node.js + `claude-agent-acp` | Claude Code chats | `claude-agent-acp --help` (install: `npm install -g @agentclientprotocol/claude-agent-acp@0.115.0`) |
+| *Optional:* logged-in `claude` | Claude Code chats | run `claude` once and complete the login |
 
 If `agy` is missing, install it from the official Antigravity distribution and run `agy` once interactively to complete OAuth.
 
@@ -147,6 +149,30 @@ Example `config.json`:
 | `agy.mode` | Optional | `auto` (alias `code`, default), `accept-edits`, `plan`, or `ask`. ACP: sent as `session/set_mode` (`ask` → agy's `default` mode, which asks via Telegram buttons). Print: passed as `agy --mode`; `plan` and `ask` drop `--dangerously-skip-permissions`. No OS-level isolation. |
 | `agy.backend` | Optional | `acp` (default): persistent `agy acp --process-per-session` client. `print`: one `agy -p` per turn. ACP falls back to print automatically if `agy acp` can't start (log: `agy acp failed to start (...); falling back to print mode`). |
 | `agy.permission_timeout` | Optional | ACP approval buttons auto-deny after this duration (default `5m`; `0` = wait until the turn's `/timeout`). |
+| `agent` | Optional | Default agent for **new** chats: `"agy"` (default) or `"claude"`. Each chat can switch in `/settings` → 🤖 Agent. |
+| `claude.adapter_path` | Optional | Path to `claude-agent-acp` when it isn't on `PATH`. The `CLAUDE_ACP_BIN` environment variable overrides it. |
+| `claude.model` | Optional | Default Claude model (e.g. `sonnet`); empty = Claude Code's default. Same argv-safe check as `agy.model`. |
+
+### Claude Code chats
+
+Optional. Install Node.js and `npm install -g @agentclientprotocol/claude-agent-acp@0.115.0` (the installers offer it when `node`/`npm`
+are on `PATH`), then run `claude` once as the bridge's user to log in. Python setup is unchanged
+(uv recommended; the pip-in-venv and conda/mamba routes under [Installation](#installation) work too).
+After a restart, `bin/agy-telegram-bridge setup` prints `✓ claude-agent-acp: <path>` or
+`• claude-agent-acp not found — Claude chats disabled (...)`; the latter is informational and never
+fails the check. The startup log line ends with `claude_adapter=<path> available=<bool>`.
+
+- **Per chat:** `/settings` → 🤖 Agent. Each agent keeps its own model, effort and session per chat.
+  Switching is refused while a turn runs and starts a fresh session with the next message.
+- **Use one place at a time.** A Claude session can be continued from the 📱 Remote Control link on
+  a phone or with `claude --resume` in the chat's folder. The bridge reopens the session before each
+  Telegram turn, so it sees those turns, but prompting from two places at once forks the conversation.
+- **Phone turns aren't mirrored** into Telegram; their effect shows in the next Telegram reply.
+- **`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`** is set for the adapter so subagents finish inside the
+  turn. Without it Claude Code reports background subagent results after the reply, where the bridge
+  has no turn to show them in.
+- **Session lifetime:** the bridge keeps a Claude session open with no idle limit. It is closed on
+  `/reset`, choosing another session or project, switching agent, an adapter crash, or shutdown.
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.

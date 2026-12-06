@@ -326,3 +326,39 @@ def test_setup_output_never_contains_token(
     monkeypatch.setattr(httpx, "get", boom)
     result = control_mod.handle({"action": "setup"})
     assert token not in json.dumps(result)
+
+
+def test_doctor_reports_missing_adapter_without_failing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+
+    import src.core.control as control_mod
+
+    tmp_cfg = tmp_path / "config.json"
+    tmp_cfg.write_text('{"telegram": {"bot_token": "12345:abc", "allowed_user_ids": [42]}}')
+    monkeypatch.setattr(control_mod, "_cfg_path", lambda: tmp_cfg)
+    for check in ("_check_agy", "_check_uv", "_check_agy_auth"):
+        monkeypatch.setattr(control_mod, check, lambda report: None)
+    monkeypatch.delenv("CLAUDE_ACP_BIN", raising=False)
+    monkeypatch.setattr(control_mod.shutil, "which", lambda name: None)
+
+    class _FakeResp:
+        def json(self) -> dict:
+            return {"ok": True, "result": {"username": "test_bot"}}
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _FakeResp())
+
+    result = control_mod.handle({"action": "setup"})
+    assert "claude-agent-acp not found" in result["output"]
+    assert result["ok"] is True
+
+
+def test_doctor_finds_adapter_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.core.control as control_mod
+
+    monkeypatch.setenv("CLAUDE_ACP_BIN", "C:/x/claude-agent-acp.cmd")
+    monkeypatch.setattr(control_mod.shutil, "which", lambda name: name if name.startswith("C:/x/") else None)
+    report: list[str] = []
+    control_mod._check_claude_adapter(report, None)
+    assert report == ["✓ claude-agent-acp: C:/x/claude-agent-acp.cmd"]

@@ -754,6 +754,38 @@ def _webhook_settings() -> tuple[str, int]:
     return url, port
 
 
+async def _start_agents(cfg: Config) -> None:
+    """Start every installed agent; one failing start must not keep the others down."""
+    for a in registry.all_agents():
+        try:
+            await a.start(cfg)
+        except Exception as err:  # noqa: BLE001 - the bridge still serves the other agents
+            LOG.error("%s agent failed to start: %s", a.name, err)
+
+
+async def _close_agents() -> None:
+    """Close every installed agent, each on its own so one failure can't leak the rest."""
+    for a in registry.all_agents():
+        try:
+            await a.close()
+        except Exception as err:  # noqa: BLE001 - shutdown must continue
+            LOG.warning("%s agent shutdown failed: %s", a.name, err)
+
+
+def _claude_log_suffix() -> str:
+    """` claude_adapter=<path> available=<bool>` when a Claude agent is installed, else ""."""
+    try:
+        claude = registry.get("claude")
+    except KeyError:
+        return ""
+    path = getattr(claude, "resolved_path", "") or "(none)"
+    try:
+        ok = bool(claude.available()[0])
+    except Exception:  # noqa: BLE001 - a log line must not stop startup
+        ok = False
+    return f" claude_adapter={path} available={ok}"
+
+
 def main() -> None:
     _configure_logging()
 
@@ -793,9 +825,10 @@ def main() -> None:
                     agy_version=agy_version,
                 )
                 LOG.info(
-                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s",
+                    "bridge starting bot=%s agy=%s chats_root=%s mode=%s model=%s backend=%s%s",
                     info.bot_username, info.agy_version, chats_root,
-                    cfg.agy.mode, cfg.agy.model or "(default)", cfg.agy.backend,
+                    cfg.agy.mode, agent.configured_model(cfg) or "(default)", cfg.agy.backend,
+                    _claude_log_suffix(),
                 )
 
                 if wh_url:
@@ -827,7 +860,7 @@ def main() -> None:
                             pass
 
                 await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
-                await agent.start(cfg)
+                await _start_agents(cfg)
                 try:
                     await run(
                         cfg=cfg, state_path=state_path, chats_root=chats_root,
@@ -836,7 +869,7 @@ def main() -> None:
                     )
                 finally:
                     # run() has already cancelled in-flight turns, so no prompt is left mid-flight.
-                    await agent.close()
+                    await _close_agents()
                     if wh_task is not None:
                         await _cancel_and_wait(wh_task)
                     if wh_url and webhook_mode:
