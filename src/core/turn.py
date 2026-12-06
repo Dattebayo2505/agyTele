@@ -131,6 +131,11 @@ class _StopSet(set[asyncio.Event]):
 ACTIVE_STOPS: dict[int, _StopSet] = {}
 
 
+def is_turn_active(chat_id: int) -> bool:
+    """True while a turn for this chat is running (it registered a stop event)."""
+    return bool(ACTIVE_STOPS.get(chat_id))
+
+
 def stop_chat(chat_id: int) -> bool:
     """Trigger all active stop events for a given chat_id.
 
@@ -467,7 +472,7 @@ async def execute_turn(
     async def on_permission(params: dict) -> dict:
         return await acp_permissions.ask(
             params, tg=tg, chat_id=chat_id, updater=updater, timeout_s=permission_timeout,
-            message_thread_id=msg.message_thread_id,
+            message_thread_id=msg.message_thread_id, agent_label=agent.label,
         )
 
     hb_stop = asyncio.Event()
@@ -520,14 +525,14 @@ async def execute_turn(
         elif result.exit_code not in (0, 124, 130):
             detail = _error_detail(result)
             if detail:
-                reply_text = f"{t('agy_failed', code=result.exit_code)}\n\n{detail}"
+                reply_text = f"{t('agy_failed', code=result.exit_code, agent=agent.label)}\n\n{detail}"
 
     if model_before and not cs.model:
         # Only the invalid-model fallback clears the override mid-turn.
         reply_text = f"{t('model_unavailable_reset', value=model_before)}\n\n{reply_text}".rstrip()
 
     if result.exit_code == 0 and reply_text and result.usage:
-        model_name = cs.model or cfg.agy.model or ""
+        model_name = cs.model or agent.configured_model(cfg) or ""
         quota = await agent.footer_quota(model_name)
         footer = format_usage_footer(result.usage, llm_calls=tool_calls + 1, quota_text=quota)
         if footer:
@@ -596,7 +601,8 @@ async def _run_with_retry(
       once per level: chat override (cleared) -> config model -> agy default.
     """
     attempt = 0
-    model = cs.model or cfg.agy.model
+    configured = agent.configured_model(cfg)
+    model = cs.model or configured
     hooks = TurnHooks(stop_event=stop_event, on_event=on_event, on_permission=on_permission)
 
     while True:
@@ -626,7 +632,7 @@ async def _run_with_retry(
             if cs.model and model == cs.model:
                 LOG.warning("agy rejected chat model %r; clearing override, using default", model)
                 cs.model = ""
-                model = cfg.agy.model if cfg.agy.model != model else ""
+                model = configured if configured != model else ""
             else:
                 LOG.warning("agy rejected configured model %r; using agy's default", model)
                 model = ""

@@ -113,6 +113,7 @@ async def ask(
     updater: StatusUpdater | None,
     timeout_s: float | None,
     message_thread_id: int | None = None,
+    agent_label: str = "agy",
 ) -> dict[str, Any]:
     """Show approval buttons and wait for a tap; returns an ACP permission outcome.
 
@@ -126,7 +127,7 @@ async def ask(
     future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
     _PENDING[token] = _Pending(chat_id=chat_id, options=options, future=future)
     action = describe_action(params)
-    text = t("permission_request", action=action)
+    text = t("permission_request", action=action, agent=agent_label)
     rows = build_keyboard(token, options)
     own_msg: int | None = None
     notify_msg: int | None = None

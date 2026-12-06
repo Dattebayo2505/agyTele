@@ -12,6 +12,12 @@ import os
 import re
 import urllib.parse
 
+# --- Agents -----------------------------------------------------------------
+
+# Agents a chat may run, in picker order; config and state reject anything else.
+AGENT_NAMES: tuple[str, ...] = ("agy", "claude")
+
+
 # --- Effort -----------------------------------------------------------------
 
 # `xhigh` exists on gemini-4-hydrogen/neon; `max` exists for Claude 5.5.

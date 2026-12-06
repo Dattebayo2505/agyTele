@@ -107,12 +107,12 @@ def _resolve_chats_root(cfg: Config) -> Path:
     return DEFAULT_CHATS_ROOT
 
 
-def _peek_chat_state(state: State, chat_id: int, chats_root: Path) -> tuple[ChatState, bool]:
+def _peek_chat_state(state: State, chat_id: int, chats_root: Path, cfg: Config) -> tuple[ChatState, bool]:
     """Existing ChatState, or an unregistered new one (True) that touches no disk."""
     cs = state.chats.get(chat_id)
     if cs is not None:
         return cs, False
-    return ChatState(chat_dir=str(chats_root / str(chat_id))), True
+    return ChatState(chat_dir=str(chats_root / str(chat_id)), agent=cfg.agent), True
 
 
 async def _register_chat_state(state: State, chat_id: int, cs: ChatState) -> ChatState:
@@ -121,8 +121,8 @@ async def _register_chat_state(state: State, chat_id: int, cs: ChatState) -> Cha
     return cs
 
 
-async def _ensure_chat_state_async(state: State, chat_id: int, chats_root: Path) -> ChatState:
-    cs, _new = _peek_chat_state(state, chat_id, chats_root)
+async def _ensure_chat_state_async(state: State, chat_id: int, chats_root: Path, cfg: Config) -> ChatState:
+    cs, _new = _peek_chat_state(state, chat_id, chats_root, cfg)
     return await _register_chat_state(state, chat_id, cs)
 
 
@@ -206,7 +206,7 @@ async def _do_turn(
         record_error()
         # On failure execute_turn returns the sanitized agy/API error (or a
         # partial response) as text; prefer it over the generic code message.
-        reply = text or t("agy_failed", code=code)
+        reply = text or t("agy_failed", code=code, agent=registry.agent_for(cs, cfg).label)
     else:
         record_turn()
         if not cs.has_session:
@@ -215,7 +215,10 @@ async def _do_turn(
         reply = text or t("empty_reply")
     # Post-turn maintenance: update OKF memory layer, clean inbox
     try:
-        await asyncio.to_thread(attach_memory, cs.chat_dir, state, chat_id=msg.chat_id)
+        await asyncio.to_thread(
+            attach_memory, cs.chat_dir, state, chat_id=msg.chat_id,
+            agent_label=registry.agent_for(cs, cfg).label,
+        )
     except Exception as err:
         LOG.debug("attach_memory failed: %s", type(err).__name__)
     try:
@@ -256,7 +259,7 @@ async def _run_turn_locked(
     # The lock must be the first suspension point: asyncio.Lock queues waiters
     # FIFO, so taking it before any await keeps same-chat turns in arrival order.
     async with _chat_lock(msg.chat_id):
-        cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root)
+        cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root, cfg)
         try:
             await _do_turn(msg, tg, cs, cfg, state=state)
         finally:
@@ -306,7 +309,7 @@ async def _process_text(
 
     if stripped.startswith("/"):
         # Don't create a chat dir or write state for commands aimed elsewhere.
-        cs, is_new = _peek_chat_state(state, msg.chat_id, chats_root)
+        cs, is_new = _peek_chat_state(state, msg.chat_id, chats_root, cfg)
         reply = await handle_text_command(msg, cs, cfg, bot_username=info.bot_username)
         if reply is not None:
             if is_new:
@@ -376,7 +379,7 @@ async def _process_callback(
             LOG.debug("answerCallbackQuery failed: %s", type(err).__name__)
         return
 
-    cs, is_new = _peek_chat_state(state, cq.chat_id, chats_root)
+    cs, is_new = _peek_chat_state(state, cq.chat_id, chats_root, cfg)
     reply = await handle_callback(cq, cs, cfg)
     if is_new:
         await _register_chat_state(state, cq.chat_id, cs)

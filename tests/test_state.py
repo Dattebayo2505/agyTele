@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from src.core.state import ChatState, State, load_state, save_state
+from src.core.state import AgentSettings, ChatState, State, load_state, save_state
 
 
 def test_load_missing_file_returns_zero_state(tmp_path: Path) -> None:
@@ -338,3 +338,52 @@ async def test_async_save_state_concurrent_mutation_latest_wins(tmp_path: Path) 
     assert loaded.last_update_id == 999
     assert set(loaded.chats) == set(st.chats)
     assert list(p.parent.iterdir()) == [p]
+
+
+def test_legacy_flat_state_loads_into_agy_settings(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "123")
+    p.write_text(json.dumps({"last_update_id": 1, "chats": {"123": {
+        "chat_dir": chat_dir, "model": "gemini-x", "effort": "high",
+        "conversation_id": "c1", "has_session": True,
+    }}}))
+    cs = load_state(p, tmp_path / "chats").chats[123]
+    assert cs.agent == "agy"
+    assert cs.agents["agy"].model == "gemini-x"
+    assert cs.model == "gemini-x" and cs.effort == "high" and cs.conversation_id == "c1"
+    assert cs.has_session is True
+
+
+def test_per_agent_settings_round_trip(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "123")
+    cs = ChatState(chat_dir=chat_dir, agent="claude", agents={
+        "agy": AgentSettings(model="g"),
+        "claude": AgentSettings(model="opus", conversation_id="u1"),
+    })
+    save_state(p, State(last_update_id=3, chats={123: cs}))
+    loaded = load_state(p, tmp_path / "chats").chats[123]
+    assert loaded == cs
+    saved = json.loads(p.read_text())["chats"]["123"]
+    assert "model" not in saved and saved["agent"] == "claude"
+
+
+def test_properties_follow_active_agent() -> None:
+    cs = ChatState("d")
+    cs.model = "a"
+    cs.agent = "claude"
+    assert cs.model == ""
+    cs.model = "b"
+    cs.agent = "agy"
+    assert cs.model == "a"
+
+
+def test_unknown_agent_in_state_loads_as_agy(tmp_path: Path) -> None:
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "123")
+    p.write_text(json.dumps({"chats": {"123": {
+        "chat_dir": chat_dir, "agent": "gpt", "agents": {"agy": {"model": "m1"}, "gpt": {"model": "x"}},
+    }}}))
+    cs = load_state(p, tmp_path / "chats").chats[123]
+    assert cs.agent == "agy" and cs.model == "m1"
+    assert set(cs.agents) == {"agy"}

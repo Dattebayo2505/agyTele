@@ -142,6 +142,12 @@ class AgyAgent:
             LOG.warning("agy --version failed: %s", err)
         return "unknown"
 
+    def available(self) -> tuple[bool, str]:
+        return True, ""
+
+    def configured_model(self, cfg: Config) -> str:
+        return cfg.agy.model
+
     async def run_turn(self, req: TurnRequest, hooks: TurnHooks) -> TurnResult:
         """One attempt: ACP when configured and running, else (or if ACP can't start) print mode."""
         cfg = req.cfg

@@ -165,3 +165,8 @@ def test_help_commands_are_handled() -> None:
     source = inspect.getsource(src.core.commands.handle_text_command)
     for cmd in _ACTIVE_COMMANDS:
         assert f'"{cmd}"' in source, cmd
+
+
+def test_no_catalogue_value_hardcodes_agy() -> None:
+    for lang, cat in STRINGS.items():
+        assert not [k for k, v in cat.items() if re.search(r"\bagy\b", v.replace("{agent}", ""))], lang

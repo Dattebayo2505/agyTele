@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from src.acp import permissions as acp_permissions
 import src.agents.registry as registry
 from src.core.options import (
+    AGENT_NAMES,
     DEFAULT_PRINT_TIMEOUT,
     EFFORT_LEVELS,
     is_valid_conversation_id,
@@ -73,9 +74,11 @@ class BridgeReply:
 def _effective_model(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
     if cs.model:
         return cs.model, "chat"
-    if cfg.agy.model:
-        return cfg.agy.model, "config"
-    return registry.agent_for(cs, cfg).default_model, "default"
+    agent = registry.agent_for(cs, cfg)
+    configured = agent.configured_model(cfg)
+    if configured:
+        return configured, "config"
+    return agent.default_model, "default"
 
 
 def _effective_mode(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
@@ -111,6 +114,7 @@ def render_status(cs: "ChatState", cfg: "Config") -> str:
     session = t("status_session_active") if cs.has_session else t("status_session_fresh")
     return t(
         "status",
+        agent=registry.agent_for(cs, cfg).label,
         model=model,
         model_src=model_src,
         mode=mode,
@@ -123,8 +127,9 @@ def render_status(cs: "ChatState", cfg: "Config") -> str:
     )
 
 
-def _settings_keyboard() -> InlineKeyboard:
+def _settings_keyboard(agent_label: str) -> InlineKeyboard:
     return [
+        [{"text": t("btn_change_agent", agent=agent_label), "callback_data": "nav:agent"}],
         [
             {"text": t("btn_change_model"), "callback_data": "nav:model"},
             {"text": t("btn_change_mode"), "callback_data": "nav:mode"},
@@ -193,7 +198,48 @@ def _mode_keyboard(current_per_chat: str) -> InlineKeyboard:
 
 
 def _render_settings(cs: "ChatState", cfg: "Config", toast: str = "") -> BridgeReply:
-    return BridgeReply(text=render_status(cs, cfg), keyboard=_settings_keyboard(), toast=toast)
+    label = registry.agent_for(cs, cfg).label
+    return BridgeReply(text=render_status(cs, cfg), keyboard=_settings_keyboard(label), toast=toast)
+
+
+def _render_agent_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
+    current = registry.agent_for(cs, cfg)
+    installed = {a.name: a for a in registry.all_agents()}
+    rows: InlineKeyboard = []
+    for name in AGENT_NAMES:
+        a = installed.get(name)
+        if a is None:
+            continue
+        if a is current:
+            text = f"✅ {a.label}"
+        elif not a.available()[0]:
+            text = f"🚫 {a.label}"
+        else:
+            text = a.label
+        rows.append([{"text": text, "callback_data": f"A:{name}"}])
+    rows.append([{"text": t("btn_back_to_settings"), "callback_data": "nav:settings"}])
+    return BridgeReply(text=t("agent_picker", current=current.label), keyboard=rows)
+
+
+def _switch_agent(cs: "ChatState", cfg: "Config", name: str, chat_id: int) -> BridgeReply:
+    import src.core.turn  # lazy: turn imports heavy runner modules
+
+    if name not in AGENT_NAMES or name not in {a.name for a in registry.all_agents()}:
+        return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
+    # A finishing turn writes model/session back to cs; switching now would land them on the other agent.
+    if src.core.turn.is_turn_active(chat_id):
+        return _render_settings(cs, cfg, toast=t("toast_agent_busy"))
+    if name == cs.agent:
+        return _render_settings(cs, cfg)
+    target = registry.get(name)
+    ok, reason = target.available()
+    if not ok:
+        return _render_settings(cs, cfg, toast=t("toast_agent_unavailable", agent=target.label, reason=reason))
+    cs.agent = name
+    # These now address the new agent's settings, so the next message opens a fresh session.
+    cs.has_session = False
+    cs.conversation_id = ""
+    return _render_settings(cs, cfg, toast=t("toast_agent_switched", agent=target.label))
 
 
 
@@ -251,7 +297,7 @@ def _render_projects_picker(cs: "ChatState", offset: int = 0, *, agent: "Agent")
         nav_row.append({"text": t("btn_more"), "callback_data": f"nav:projects:{offset + 10}"})
 
     rows.append(nav_row)
-    return BridgeReply(text=t("projects_title"), keyboard=rows)
+    return BridgeReply(text=t("projects_title", agent=agent.label), keyboard=rows)
 
 
 def _render_project_chats_picker(cs: "ChatState", dir_hash: str, *, agent: "Agent") -> BridgeReply:
@@ -327,12 +373,14 @@ def _format_countdown(reset_time: str, now: datetime | None = None) -> str:
     return f"{minutes}m"
 
 
-def _render_usage(windows: list["QuotaWindow"] | None, now: datetime | None = None) -> str:
+def _render_usage(
+    windows: list["QuotaWindow"] | None, now: datetime | None = None, *, agent_label: str = "agy",
+) -> str:
     if windows is None:
-        return t("usage_unavailable")
+        return t("usage_unavailable", agent=agent_label)
     if not windows:
-        return t("usage_empty")
-    lines = [t("usage_title")]
+        return t("usage_empty", agent=agent_label)
+    lines = [t("usage_title", agent=agent_label)]
     last_group: str | None = None
     for b in windows:
         if b.group != last_group:
@@ -432,9 +480,9 @@ async def handle_text_command(
     agent = registry.agent_for(cs, cfg)
 
     if cmd == "/start":
-        return BridgeReply(t("welcome"))
+        return BridgeReply(t("welcome", agent=agent.label))
     if cmd == "/help":
-        return BridgeReply(t("help"))
+        return BridgeReply(t("help", agent=agent.label))
     if cmd in ("/status", "/info"):
         return BridgeReply(render_status(cs, cfg))
     if cmd == "/settings":
@@ -495,7 +543,7 @@ async def handle_text_command(
     if cmd == "/compact":
         return await _handle_compact(cs, agent)
     if cmd == "/usage":
-        return BridgeReply(_render_usage(await agent.usage_report()))
+        return BridgeReply(_render_usage(await agent.usage_report(), agent_label=agent.label))
     if cmd == "/image":
         mode = args.lower()
         if mode in ("on", "true", "1"):
@@ -524,7 +572,7 @@ async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", 
         return known
     # After a restart the map is empty: re-derive from agy's list and known defaults.
     candidates = [m[0] for m in await agent.list_models()]
-    candidates += [m[0] for m in agent.fallback_models] + [cs.model, cfg.agy.model]
+    candidates += [m[0] for m in agent.fallback_models] + [cs.model, agent.configured_model(cfg)]
     return next((m for m in candidates if m and _model_hash(m) == target_hash), None)
 
 
@@ -556,6 +604,10 @@ async def handle_callback(
         return BridgeReply(render_status(cs, cfg))
     if data == "nav:settings":
         return _render_settings(cs, cfg)
+    if data == "nav:agent":
+        return _render_agent_picker(cs, cfg)
+    if data.startswith("A:"):
+        return _switch_agent(cs, cfg, data[2:], cq.chat_id)
     if data == "nav:model":
         models = await agent.list_models()
         return _render_model_picker(cs, cfg, models=models)

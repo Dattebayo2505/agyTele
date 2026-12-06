@@ -28,8 +28,8 @@ def get(name: str) -> Agent:
 
 
 def agent_for(cs: ChatState, cfg: Config) -> Agent:
-    """The agent that serves a chat (Phase 1: always agy)."""
-    return get("agy")
+    """The chat's agent if installed, else agy (e.g. Claude configured but not built)."""
+    return _AGENTS.get(cs.agent) or get("agy")
 
 
 def all_agents() -> list[Agent]:
