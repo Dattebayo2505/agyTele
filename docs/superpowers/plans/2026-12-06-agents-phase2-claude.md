@@ -1,6 +1,6 @@
 # Agents Phase 2 — Claude agent Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (inline; the owner's default; subagent-driven only if the owner asks) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let each Telegram chat run either agy or Claude Code (via `claude-agent-acp`), chosen in Settings, with Claude matching what agy does today plus a "Continue on phone" button for the Remote Control link.
 
@@ -17,7 +17,7 @@
 - `src/core/**` never imports `src.agents.agy` or `src.agents.claude` (the boundary test in `tests/test_layout.py` enforces this).
 - Config: new keys only (`agent`, `claude.adapter_path`, `claude.model`); existing configs load unchanged.
 - The adapter is launched with env `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (subagents then finish inside the turn, like agy).
-- The Claude session stays open with no idle limit. It is closed only on `/reset`, choosing another session or project, switching agent, adapter crash, or shutdown.
+- The Claude session stays open with no idle limit. It is closed only on `/reset`, choosing another session or project, switching agent, adapter crash, or shutdown. Task 5 wires the first three through `Agent.release_session`; an adapter crash or shutdown already drops every session (`AcpClient` clears them on restart and close).
 - Inline comments: 2 brief sentences max, say *why*.
 - New user-facing strings get `en` and `ru` entries in `src/core/strings.py`.
 - Branch off `develop` (e.g. `feat/claude-agent`); commit after each task.
@@ -40,6 +40,7 @@
 3. **Session continued on phone/terminal while the bridge holds it:** the next Telegram turn reopens it before prompting (test in Task 5).
 4. **Remote Control off:** no chunk, no button, reply text untouched (test in Task 4).
 5. **Claude login expired:** classified `final`, not retried 10 times (test in Task 4).
+6. **Session dropped (`/reset`, other session, agent switch) while a turn runs:** the close is skipped, so it never cuts the running prompt; ids are still cleared (test in Task 5).
 
 ---
 
@@ -63,6 +64,7 @@
 - [ ] **Step 1: Write the failing tests** in `tests/test_acp.py`:
 
 ```python
+FIXTURES = Path(__file__).parent / "fixtures"
 CLAUDE = json.loads((FIXTURES / "claude_acp_frames.json").read_text(encoding="utf-8"))["frames"]
 
 def test_session_record_reads_claude_config_options():
@@ -91,7 +93,7 @@ async def test_run_acp_turn_errors_use_profile_label(fake_client):
     r = await run_acp_turn(fake_client, P(), "hi", chat_dir="C:/w", has_session=False, model="", mode="auto")
     assert r.exit_code == 1 and r.stderr == "fake error: boom"
 ```
-(`fake_client` = any client object; `open` raises before it's used. Use the module's existing fixtures path constant for `FIXTURES`.)
+(`fake_client` = any client object; `open` raises before it's used. `test_acp.py` builds its fixture paths inline today, so add the `FIXTURES` constant shown.)
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_acp.py -v -k "claude_config or config_option or profile_label"` — Expected: 3 FAIL.
 - [ ] **Step 3: Implement** per the Interfaces.
@@ -173,7 +175,7 @@ def test_new_chat_uses_config_default_agent(...): ...  # cfg.agent="claude" → 
 - `nav:agent` → `t("agent_picker", current=agent.label)` with one button per `registry.all_agents()` in `AGENT_NAMES` order: `"✅ {label}"` for the current one, `"🚫 {label}"` when `available()[0]` is false, otherwise the plain label. `callback_data = f"A:{name}"`, plus a back row to `nav:settings`.
 - `A:<name>`, in this order: not in `AGENT_NAMES` or not installed → `toast_unknown_choice`; `is_turn_active(chat_id)` → `toast_agent_busy`; same as `cs.agent` → re-render Settings; not available → `t("toast_agent_unavailable", agent=label, reason=reason)`; otherwise `cs.agent = name`, then `cs.has_session = False` and `cs.conversation_id = ""` (they now hit the new agent's settings), then `t("toast_agent_switched", agent=label)`.
 - `render_status` gains `agent=agent.label`, and the `status` template shows it on its own line.
-- Every catalogue value containing "agy" becomes `{agent}`. That includes `start`, `help`, `projects_title`, `usage_title`, `usage_unavailable`, `usage_empty`, `permission_request` and `agy_failed`; keep the key names. Every `t()` call for those keys passes `agent=registry.agent_for(cs, cfg).label`. `acp/permissions.py` receives the label from `execute_turn` (new keyword argument `agent_label` on `ask`). OKF memory text takes the label the same way.
+- Every catalogue value containing "agy" becomes `{agent}`. That includes `welcome`, `help`, `projects_title`, `usage_title`, `usage_unavailable`, `usage_empty`, `permission_request` and `agy_failed`; keep the key names. Every `t()` call for those keys passes `agent=registry.agent_for(cs, cfg).label`. `acp/permissions.py` receives the label from `execute_turn` (new keyword argument `agent_label` on `ask`). OKF memory text takes the label the same way.
 - New keys (en, ru): `btn_change_agent` ("🤖 Agent: {agent}"), `agent_picker` ("🤖 **Choose the agent for this chat** (now: {current}):"), `toast_agent_switched` ("Switched to {agent}. A new session starts with your next message."), `toast_agent_unavailable` ("{agent} is unavailable: {reason}"), `toast_agent_busy` ("Finish or stop the current turn before switching agents.").
 
 - [ ] **Step 1: Write the failing tests** (`FakeAgent("claude", "Claude")` installed next to agy):
@@ -188,8 +190,8 @@ def test_switch_agent_refused_during_turn(...): ...         # monkeypatch is_tur
 def test_switch_to_unavailable_agent_shows_reason(...): ... # FakeAgent(ok=False, reason="adapter not found")
 def test_status_names_agent(...): ...                       # render_status contains "agy"; after switch, "Claude"
 # tests/test_strings.py
-def test_no_catalogue_value_hardcodes_agy():
-    for lang, cat in CATALOGUES.items():
+def test_no_catalogue_value_hardcodes_agy():  # from src.core.strings import STRINGS
+    for lang, cat in STRINGS.items():
         assert not [k for k, v in cat.items() if re.search(r"\bagy\b", v.replace("{agent}", ""))], lang
 ```
 
@@ -235,6 +237,11 @@ def test_no_catalogue_value_hardcodes_agy():
 - [ ] **Step 1: Write the failing tests** `tests/test_claude_acp.py` (replay `tests/fixtures/claude_acp_frames.json` frames 5–24 through `translate`):
 
 ```python
+FRAMES = json.loads((Path(__file__).parent / "fixtures" / "claude_acp_frames.json").read_text(encoding="utf-8"))["frames"]
+UPDATES_BY_INDEX = {i: f["msg"]["params"]["update"] for i, f in enumerate(FRAMES)
+                    if f["msg"].get("method") == "session/update"}
+UPDATES = [UPDATES_BY_INDEX[i] for i in range(5, 25)]  # one subagent turn: RC chunk .. final usage_update
+
 def test_fixture_turn_translates_to_agy_event_shapes():
     p, seen = ClaudeAcpProfile(), set()
     events = [e for e in (p.translate(u, seen) for u in UPDATES) if e]
@@ -287,8 +294,8 @@ def test_classify(result, kind): assert classify(result) == kind
 
 **Files:**
 - Create: `src/agents/claude/agent.py`, `src/agents/claude/sessions.py`
-- Modify: `src/agents/base.py`, `src/agents/agy/agent.py`, `src/core/commands.py` (session-method callers), `tests/fake_acp_agent.py` (Claude profile)
-- Test: `tests/test_claude_agent.py`, `tests/test_agy_agent.py`
+- Modify: `src/agents/base.py`, `src/agents/agy/agent.py`, `src/core/commands.py` (session-method callers, session release), `tests/fake_acp_agent.py` (Claude profile), `tests/fake_agent.py` (`release_session`)
+- Test: `tests/test_claude_agent.py`, `tests/test_agy_agent.py`, `tests/test_commands.py`
 
 **Interfaces:**
 - **Protocol change (both agents):** `list_projects`, `list_sessions`, `session_workspace` and `find_session_by_hash` become `async`. `AgyAgent` wraps its sync `sessions.*` calls in `asyncio.to_thread`. In core, the project/conversation pickers become `async def` and the `asyncio.to_thread(agent.…)` calls become plain `await agent.…`.
@@ -309,6 +316,12 @@ def test_classify(result, kind): assert classify(result) == kind
   - `session_workspace(client, sid)`; `find_session_by_hash(client, h)` using `commands`' short-hash rule (see the Interfaces of `_conversation_callback_data`).
   - Only ids passing `is_valid_conversation_id` are offered.
 - `ClaudeAgent.remote_url(session_id: str) -> str` (`""` if none) is added to the protocol; `AgyAgent` returns `""`.
+- **Session release.** The protocol gains `async def release_session(self, session_id: str) -> None`:
+  - `AgyAgent`: no-op (agy behaves as today).
+  - `ClaudeAgent`: when the client is running and the session is attached, `client.close_session(id)`; then drop `_seen[id]` and `_remote[id]`. An `AcpError` is logged as a warning, never raised. It does not touch chat state.
+  - Core, `src/core/commands.py`: `async def _drop_session(cs, cfg, chat_id) -> None` clears `cs.has_session`/`cs.conversation_id` (as the sites do today), then awaits `registry.agent_for(cs, cfg).release_session(old_id)` when `old_id` is non-empty and `not is_turn_active(chat_id)`. Commands run outside the chat lock, so closing under a running prompt would fail it.
+  - Call sites: `/reset`, callback `R`, `newchat:` → `_drop_session`. `_select_conversation` (takes `chat_id`) releases the previous id when it differs from the chosen one. The `A:<name>` switch (Task 3) releases the **old** agent's session before switching, under the same turn guard, and keeps that agent's stored id so switching back resumes it from disk.
+  - `tests/fake_agent.py`: `FakeAgent.release_session` appends to `self.released`.
 - `tests/fake_acp_agent.py` gains a `--profile claude` mode: `configOptions` model/effort as in the fixture, `session/set_model` → `-32601`, `session/list` with a settable `updatedAt`, and an optional Remote Control first chunk.
 
 - [ ] **Step 1: Write the failing tests** `tests/test_claude_agent.py` (agent pointed at the fake agent via `adapter_path=sys.executable` + args, or by monkeypatching `_ensure` to return a client on the fake; pick one and use it throughout):
@@ -326,12 +339,20 @@ async def test_unavailable_when_adapter_missing(tmp_path):
 async def test_start_failure_turn_is_readable(...): ...  # broken path → exit 1, stderr starts "claude unavailable:"
 async def test_recent_projects_groups_by_cwd_skipping_temp(...): ...  # three sessions, two cwds + one under tempfile.gettempdir()
 async def test_agy_session_methods_are_async(): ...  # inspect.iscoroutinefunction(AgyAgent.list_projects) etc.
+async def test_release_session_closes_and_forgets(claude_agent, fake): ...
+    # turn 1 on sid (RC chunk on); release_session(sid) → fake saw session/close; remote_url(sid) == ""
+
+# tests/test_commands.py (FakeAgent("claude") installed, cs.agent = "claude")
+async def test_reset_releases_session(...): ...           # cs.conversation_id "c1"; /reset and callback "R" → released == ["c1"] each
+async def test_selecting_other_conversation_releases_previous(...): ...  # "c1" open, pick "c2" → released == ["c1"]
+async def test_agent_switch_releases_old_session_keeps_id(...): ...      # agy "a1" → tap "A:claude" → agy released ["a1"]; agents["agy"].conversation_id == "a1"
+async def test_no_release_during_active_turn(...): ...    # is_turn_active → True; /reset clears ids, released == []
 ```
 
-- [ ] **Step 2: Run** — Expected: 8 FAIL.
+- [ ] **Step 2: Run** — Expected: 13 FAIL.
 - [ ] **Step 3: Implement** per the Interfaces.
-- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 865 passed, 1 skipped.
-- [ ] **Step 5: Commit** `feat(claude): ClaudeAgent with lazy adapter, freshness check and session listing`
+- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 870 passed, 1 skipped.
+- [ ] **Step 5: Commit** `feat(claude): ClaudeAgent with lazy adapter, freshness check, session listing and release`
 
 ### Task 6: Continue-on-phone button, Claude usage/footer, `/compact`
 
@@ -344,23 +365,23 @@ async def test_agy_session_methods_are_async(): ...  # inspect.iscoroutinefuncti
 - `src/core/quota.py`: `format_reset_countdown` and `quota_text`, moved from `agents/agy/usage.py` (agy re-imports them; bodies unchanged).
 - `Agent` gains `usage_unavailable_key: str` (agy `"usage_unavailable"`, claude `"usage_claude_not_seen"`), used by `/usage` when `usage_report()` returns `None`: `t(agent.usage_unavailable_key, agent=agent.label)`.
 - Claude:
-  - `usage_report()` → `None` without a snapshot. Otherwise `[QuotaWindow("Claude", "5-hour limit", 1 - u5, iso(reset5)), QuotaWindow("Claude", "Weekly limit", 1 - u7, iso(reset7))]` for the windows present (`iso` = UTC `…Z`).
+  - `usage_report()` → `None` without a snapshot. Otherwise `[QuotaWindow(group, "5-hour limit", 1 - u5, iso(reset5)), QuotaWindow(group, "Weekly limit", 1 - u7, iso(reset7))]` for the windows present (`iso` = UTC `…Z`). `group = t("usage_claude_group", agent=self.label, age=age)` shows how old the snapshot is (the spec asks for its age); `age` is whole minutes, `"12m"`, or `"2h5m"` from an hour up.
   - `footer_quota(model)` → `""` without a snapshot or when it's older than 30 minutes. Otherwise the most-used window as `quota_text(round(u*100), format_reset_countdown(iso(reset)), "Claude 5-hour quota" | "Claude weekly quota")`.
   - `compact(session_id, cwd)`: `_ensure`, open the session if needed (same freshness rule), `client.prompt(sid, [{"type": "text", "text": "/compact"}])`, with a 120 s timeout. `stopReason == "end_turn"` → `("ok", 0)`; timeout → `("timeout", None)`; `AcpError` → `("failed", 1)`; `AcpStartError` → `("spawn_failed", None)`.
 - Continue-on-phone:
   - `execute_turn` returns `(text, code, remote_url)`, with `remote_url = agent.remote_url(sid)` after a successful turn. `daemon._do_turn` attaches `[[{"text": t("btn_continue_on_phone"), "url": remote_url}]]` to the reply when `remote_url` is non-empty and differs from the chat's in-memory `_shown_remote_url[chat_id]`, then records it.
   - `/settings` status adds the same URL button row while `agent.remote_url(cs.conversation_id)` is non-empty.
   - `/reset`, a session or project change, and an agent switch clear `_shown_remote_url[chat_id]`.
-- New strings (en, ru): `btn_continue_on_phone` ("📱 Continue on phone"), `usage_claude_not_seen` ("📊 No {agent} quota seen yet. Send a message first, then try /usage again.").
+- New strings (en, ru): `btn_continue_on_phone` ("📱 Continue on phone"), `usage_claude_not_seen` ("📊 No {agent} quota seen yet. Send a message first, then try /usage again."), `usage_claude_group` ("{agent} (seen {age} ago)").
 
 - [ ] **Step 1: Write the failing tests:**
 
 ```python
-def test_claude_footer_uses_most_used_window(claude_agent_with_snapshot):
+async def test_claude_footer_uses_most_used_window(claude_agent_with_snapshot):
     # snapshot {"five_hour": (0.95, now+2h10m), "seven_day": (0.72, now+3d)}
     assert await claude_agent_with_snapshot.footer_quota("opus") == "Claude 5-hour quota: 95% used (resets in 2h10m)"
 async def test_claude_footer_empty_when_snapshot_stale(...): ...   # 31 minutes old → ""
-async def test_claude_usage_report_windows(...): ...               # two windows, remaining 0.05 / 0.28, names as above
+async def test_claude_usage_report_windows(...): ...               # snapshot 12 min old: two windows, remaining 0.05 / 0.28, names as above, group "Claude (seen 12m ago)"
 async def test_usage_command_without_snapshot_says_send_first(...): ... # FakeAgent usage_report None, key usage_claude_not_seen
 async def test_compact_sends_slash_compact(claude_agent, fake): ...    # fake saw prompt text "/compact"; returns ("ok", 0)
 async def test_reply_gets_phone_button_once(...): ...   # two turns, same URL → button only on the first reply
@@ -370,7 +391,7 @@ async def test_settings_shows_phone_button_while_session_open(...): ...
 
 - [ ] **Step 2: Run** — Expected: 8 FAIL.
 - [ ] **Step 3: Implement** per the Interfaces.
-- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 873 passed, 1 skipped.
+- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 878 passed, 1 skipped.
 - [ ] **Step 5: Commit** `feat(claude): continue-on-phone button, quota footer and /usage, /compact`
 
 ### Task 7: Daemon wiring, install, doctor, docs, live verification
@@ -402,14 +423,16 @@ def test_doctor_reports_missing_adapter_without_failing(...): ...         # repo
 
 - [ ] **Step 2: Run** — Expected: 4 FAIL.
 - [ ] **Step 3: Implement** per the Interfaces; update installers and docs.
-- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 877 passed, 1 skipped.
+- [ ] **Step 4: Run** `uv run pytest -q` — Expected: 882 passed, 1 skipped.
 - [ ] **Step 5: Live verification (needs the owner; it restarts the live bridge and uses Claude quota).** Ask first. Install the adapter, `restart.ps1`, then in a Telegram chat:
   1. Settings → Agent → Claude, then send a message: status updates, a reply, a footer with Claude quota, and a 📱 button.
   2. Open the button on the phone and send a turn there. Back in Telegram, send a message: it continues from the phone turn.
   3. `claude --resume` in the project folder shows the session; send a turn there. Telegram's next message sees it.
   4. Mode `ask` → an approval button appears for a file write.
   5. A subagent request shows subagent status and the result in the same reply.
-  6. `/usage`, `/compact`, Projects picker (Claude sessions), Agent → agy and back.
+  6. `/usage` (shows the snapshot age), `/compact`, Projects picker (Claude sessions), Agent → agy and back.
+  7. Send a photo and a document: Claude reads them from the chat's inbox and answers about them (no task unit-tests media for Claude).
+  8. `/reset`, then open the old 📱 link and record what the phone shows (expected: disconnected; not probed yet).
 
   Report each result verbatim; anything failing goes back to the owning task.
 - [ ] **Step 6: Commit** `feat(claude): wire Claude agent into the daemon; install, doctor and docs`
@@ -423,5 +446,6 @@ def test_doctor_reports_missing_adapter_without_failing(...): ...         # repo
   - Spec items "Shared prompt features" → Task 3 (labels); skills gate unchanged.
   - "Install/docs" → Task 7.
   - "Testing" → the fixture, `fake_acp_agent --profile claude`, unit tests per task, and live checks in Task 7.
-- **Deviations from the spec, from verification:** background subagents disabled via env (spec assumed in-turn); model set via config option (spec left open); the agent's session methods became async (Claude's session list is an ACP call); the context-window idea is dropped (the footer never shows context, and `get_context_window_size` is unused).
-- **Counts:** +3, +11, +7, +16 (6 + 5 mode + 5 classify parametrised), +8, +8, +4 → 877.
+- **Deviations from the spec, from verification:** background subagents disabled via env (spec assumed in-turn); model set via config option (spec left open); the agent's session methods became async (Claude's session list is an ACP call); the context-window idea is dropped (the footer never shows context, and `get_context_window_size` is unused); Remote Control handling lives in `claude/acp.py` rather than a separate `remote.py`.
+- **Counts:** +3, +11, +7, +16 (6 + 5 mode + 5 classify parametrised), +13, +8, +4 → 882.
+- **Known flaky (pre-existing):** `tests/test_okf.py::test_attach_memory_isolates_chats` failed once in ~5 runs on 2026-12-06; rerun before blaming a task.
