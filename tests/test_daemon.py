@@ -976,3 +976,14 @@ async def test_bot_username_retried_when_unknown(tmp_path: Path, monkeypatch: py
                  sent_messages=[], chat_actions=[])
     await _run_for(tg, tmp_path, 0.3, bot="?")
     assert len(calls) == 1
+
+
+async def test_new_chat_uses_config_default_agent(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from src.core.daemon import _peek_chat_state
+    from src.core.state import State
+
+    cfg = replace(_cfg(), agent="claude")
+    cs, is_new = _peek_chat_state(State(), 10, tmp_path, cfg)
+    assert is_new and cs.agent == "claude"

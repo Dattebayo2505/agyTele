@@ -73,9 +73,11 @@ class BridgeReply:
 def _effective_model(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
     if cs.model:
         return cs.model, "chat"
-    if cfg.agy.model:
-        return cfg.agy.model, "config"
-    return registry.agent_for(cs, cfg).default_model, "default"
+    agent = registry.agent_for(cs, cfg)
+    configured = agent.configured_model(cfg)
+    if configured:
+        return configured, "config"
+    return agent.default_model, "default"
 
 
 def _effective_mode(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
@@ -524,7 +526,7 @@ async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", 
         return known
     # After a restart the map is empty: re-derive from agy's list and known defaults.
     candidates = [m[0] for m in await agent.list_models()]
-    candidates += [m[0] for m in agent.fallback_models] + [cs.model, cfg.agy.model]
+    candidates += [m[0] for m in agent.fallback_models] + [cs.model, agent.configured_model(cfg)]
     return next((m for m in candidates if m and _model_hash(m) == target_hash), None)
 
 

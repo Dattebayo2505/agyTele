@@ -1,5 +1,6 @@
 {
   "language": "en",
+  "agent": "agy",
   "telegram": {
     "bot_token": "REPLACE_WITH_BOT_TOKEN_FROM_BOTFATHER",
     "allowed_user_ids": [123456789],
@@ -12,5 +13,9 @@
     "mode": "auto",
     "backend": "acp",
     "permission_timeout": "5m"
+  },
+  "claude": {
+    "adapter_path": "",
+    "model": ""
   }
 }

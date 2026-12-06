@@ -10,6 +10,7 @@ from typing import Any
 
 from src.core.options import (
     ACCEPTED_MODES,
+    AGENT_NAMES,
     DEFAULT_PERMISSION_TIMEOUT,
     is_valid_duration,
     normalize_mode,
@@ -44,10 +45,18 @@ class AgyConfig:
 
 
 @dataclass(frozen=True)
+class ClaudeConfig:
+    adapter_path: str = ""  # "" → find claude-agent-acp on PATH
+    model: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     telegram: TelegramConfig
     agy: AgyConfig
     language: str = DEFAULT_LANGUAGE  # UI language; see src/strings.py
+    agent: str = "agy"  # default agent for new chats; one of AGENT_NAMES
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
@@ -68,6 +77,16 @@ def _opt_str(section: dict[str, Any], key: str, prefix: str) -> str:
     if not isinstance(val, str):
         raise ConfigError(f"{prefix}.{key} must be a string")
     return val
+
+
+def _model(section: dict[str, Any], prefix: str) -> str:
+    model = _opt_str(section, "model", prefix)
+    if model and not _MODEL_RE.match(model):
+        raise ConfigError(
+            f"{prefix}.model must match ^[a-zA-Z0-9._][a-zA-Z0-9._-]*$ "
+            "(no leading dash, no spaces) to be argv-safe"
+        )
+    return model
 
 
 def load_config(path: Path) -> Config:
@@ -125,12 +144,7 @@ def load_config(path: Path) -> Config:
 
     a_raw = _section(raw, "agy")
 
-    model = _opt_str(a_raw, "model", "agy")
-    if model and not _MODEL_RE.match(model):
-        raise ConfigError(
-            "agy.model must match ^[a-zA-Z0-9._][a-zA-Z0-9._-]*$ "
-            "(no leading dash, no spaces) to be argv-safe"
-        )
+    model = _model(a_raw, "agy")
 
     raw_mode = a_raw.get("mode")
     if raw_mode is None:
@@ -164,8 +178,22 @@ def load_config(path: Path) -> Config:
             f"language must be one of {sorted(SUPPORTED_LANGUAGES)}, got {language!r}"
         )
 
+    agent = raw.get("agent")
+    if agent is None:
+        agent = "agy"
+    if not isinstance(agent, str) or agent not in AGENT_NAMES:
+        raise ConfigError(f"agent must be one of {list(AGENT_NAMES)}, got {agent!r}")
+
+    c_raw = _section(raw, "claude")
+    claude = ClaudeConfig(
+        adapter_path=_opt_str(c_raw, "adapter_path", "claude"),
+        model=_model(c_raw, "claude"),
+    )
+
     return Config(
         language=language,
+        agent=agent,
+        claude=claude,
         telegram=TelegramConfig(
             bot_token=bot_token,
             allowed_user_ids=list(allowed_user_ids),

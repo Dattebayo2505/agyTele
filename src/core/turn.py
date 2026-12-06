@@ -527,7 +527,7 @@ async def execute_turn(
         reply_text = f"{t('model_unavailable_reset', value=model_before)}\n\n{reply_text}".rstrip()
 
     if result.exit_code == 0 and reply_text and result.usage:
-        model_name = cs.model or cfg.agy.model or ""
+        model_name = cs.model or agent.configured_model(cfg) or ""
         quota = await agent.footer_quota(model_name)
         footer = format_usage_footer(result.usage, llm_calls=tool_calls + 1, quota_text=quota)
         if footer:
@@ -596,7 +596,8 @@ async def _run_with_retry(
       once per level: chat override (cleared) -> config model -> agy default.
     """
     attempt = 0
-    model = cs.model or cfg.agy.model
+    configured = agent.configured_model(cfg)
+    model = cs.model or configured
     hooks = TurnHooks(stop_event=stop_event, on_event=on_event, on_permission=on_permission)
 
     while True:
@@ -626,7 +627,7 @@ async def _run_with_retry(
             if cs.model and model == cs.model:
                 LOG.warning("agy rejected chat model %r; clearing override, using default", model)
                 cs.model = ""
-                model = cfg.agy.model if cfg.agy.model != model else ""
+                model = configured if configured != model else ""
             else:
                 LOG.warning("agy rejected configured model %r; using agy's default", model)
                 model = ""
