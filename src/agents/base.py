@@ -81,6 +81,7 @@ class Agent(Protocol):
     label: str
     fallback_models: list[tuple[str, str]]
     default_model: str
+    usage_unavailable_key: str  # strings key /usage shows when usage_report() is None
 
     async def start(self, cfg: Config) -> None: ...
     async def close(self) -> None: ...

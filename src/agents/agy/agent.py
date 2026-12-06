@@ -98,6 +98,7 @@ class AgyAgent:
     label = "agy"
     fallback_models: list[tuple[str, str]] = FALLBACK_MODELS
     default_model: str = DEFAULT_MODEL
+    usage_unavailable_key = "usage_unavailable"
 
     def __init__(self, agy_path: str = "agy", *, chats_root: Path | None = None) -> None:
         self.agy_path = agy_path

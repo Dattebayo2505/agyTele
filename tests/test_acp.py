@@ -768,7 +768,7 @@ class _Msg:
 async def test_execute_agy_over_acp_end_to_end(client: AcpClient, tmp_path: Path) -> None:
     acp_client.set_active_client(client)
     cs = ChatState(chat_dir=str(tmp_path))
-    text, code = await execute_turn(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"))
+    text, code, _ = await execute_turn(_TG(), 42, "hello", _Msg(), cs, _cfg(backend="acp"))
     assert code == 0
     assert text.startswith("Hello world")
     assert "In: 100" in text  # usage footer from mapped ACP usage

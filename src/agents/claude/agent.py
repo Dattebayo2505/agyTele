@@ -14,26 +14,37 @@ import logging
 import os
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.acp.client import AcpClient, AcpError, AcpStartError
+from src.acp.client import AcpClient, AcpError, AcpStartError, SessionRecord
 from src.acp.turn import run_acp_turn
-from src.agents.base import TurnResult
+from src.agents.base import QuotaWindow, TurnResult
 from src.agents.claude import errors, sessions
 from src.agents.claude.acp import ClaudeAcpProfile
 from src.agents.claude.options import ADAPTER_ENV, DEFAULT_ADAPTER, DEFAULT_MODEL, FALLBACK_MODELS
 from src.core.options import DEFAULT_PRINT_TIMEOUT, parse_duration_seconds
+from src.core.quota import format_reset_countdown, quota_text
+from src.core.strings import t
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from src.agents.base import FailureKind, ProjectInfo, QuotaWindow, SessionInfo, TurnHooks, TurnRequest
+    from src.agents.base import FailureKind, ProjectInfo, SessionInfo, TurnHooks, TurnRequest
     from src.core.config import Config
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
 ADAPTER_ENV_VAR = "CLAUDE_ACP_BIN"
+_COMPACT_TIMEOUT_S = 120.0
+# Older readings would show a quota the user may have long since recovered from.
+_FOOTER_MAX_AGE_S = 1800.0
+# Rate-limit window -> (/usage line name, footer label).
+_WINDOW_NAMES = {
+    "five_hour": ("5-hour limit", "Claude 5-hour quota"),
+    "seven_day": ("Weekly limit", "Claude weekly quota"),
+}
 _NOT_FOUND = "claude-agent-acp not found (install it or set claude.adapter_path / CLAUDE_ACP_BIN)"
 
 
@@ -54,6 +65,20 @@ def _model_options(result: object) -> list[tuple[str, str]]:
     return []
 
 
+def _iso(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _age(seconds: float) -> str:
+    minutes = max(0, int(seconds // 60))
+    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h{minutes % 60}m"
+
+
+def _window_names(window: str) -> tuple[str, str]:
+    words = window.replace("_", " ")
+    return _WINDOW_NAMES.get(window, (f"{words.capitalize()} limit", f"Claude {words} quota"))
+
+
 class ClaudeAgent:
     """Claude Code through one shared, lazily started `claude-agent-acp` process."""
 
@@ -61,6 +86,7 @@ class ClaudeAgent:
     label = "Claude"
     fallback_models: list[tuple[str, str]] = FALLBACK_MODELS
     default_model: str = DEFAULT_MODEL
+    usage_unavailable_key = "usage_claude_not_seen"  # Claude has no usage command; quota rides on turns
 
     def __init__(
         self,
@@ -169,6 +195,12 @@ class ClaudeAgent:
         if now is not None and now != seen:
             LOG.info("claude session %s changed outside the bridge; reopening it", session_id)
             await client.close_session(session_id)
+
+    async def _attach(self, client: AcpClient, session_id: str, cwd: str) -> SessionRecord:
+        """The session attached and up to date with turns made outside the bridge."""
+        if client.attached(session_id):
+            await self._reopen_if_changed(client, session_id, cwd)
+        return await client.open_session(session_id, cwd)
 
     async def run_turn(self, req: TurnRequest, hooks: TurnHooks) -> TurnResult:
         try:
@@ -284,13 +316,45 @@ class ClaudeAgent:
             LOG.warning("claude session/list failed: %s", exc.message)
             return None
 
-    # ── Usage and /compact: filled in by Task 6 ───────────────────────
+    # ── Usage and /compact ────────────────────────────────────────────
 
     async def compact(self, session_id: str, cwd: str | None) -> tuple[str, int | None]:
-        return "failed", None
+        """Send Claude's own ``/compact`` to the session as a prompt."""
+        cwd = cwd or (str(self.chats_root) if self.chats_root else os.getcwd())
+        try:
+            client = await self._ensure()
+            rec = await self._attach(client, session_id, cwd)
+            try:
+                res = await asyncio.wait_for(
+                    client.prompt(rec.session_id, [{"type": "text", "text": "/compact"}]),
+                    timeout=_COMPACT_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                await client.cancel(rec.session_id)
+                return "timeout", None
+        except AcpStartError:
+            return "spawn_failed", None
+        except AcpError as exc:
+            LOG.warning("claude /compact failed: %s", exc.message)
+            return "failed", 1
+        # Compacting moves updatedAt; without this the next turn would reopen the session.
+        seen = await self._updated_at(client, session_id, cwd)
+        if seen is not None:
+            self._seen[session_id] = seen
+        stop = res.get("stopReason") if isinstance(res, dict) else None
+        return ("ok", 0) if stop == "end_turn" else ("failed", 1)
 
     async def usage_report(self) -> list[QuotaWindow] | None:
-        return None
+        """The rate-limit windows from the latest turn; None before any turn reported them."""
+        if self._rate is None:
+            return None
+        when, windows = self._rate
+        group = t("usage_claude_group", agent=self.label, age=_age(time.time() - when))
+        return [QuotaWindow(group, _window_names(w)[0], 1 - util, _iso(reset))
+                for w, (util, reset) in windows.items()]
 
     async def footer_quota(self, model: str) -> str:
-        return ""
+        """The most-used window of a recent snapshot, e.g. "Claude 5-hour quota: 95% used (…)"."""
+        if self._rate is None or time.time() - self._rate[0] > _FOOTER_MAX_AGE_S:
+            return ""
+        window, (util, reset) = max(self._rate[1].items(), key=lambda kv: kv[1][0])
+        return quota_text(round(util * 100), format_reset_countdown(_iso(reset)), _window_names(window)[1])

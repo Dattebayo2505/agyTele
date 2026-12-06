@@ -981,3 +981,22 @@ async def test_no_release_during_active_turn(monkeypatch: pytest.MonkeyPatch) ->
     await handle_text_command(_FakeMsg("/reset"), cs, _cfg())
     assert cs.conversation_id == "" and cs.has_session is False
     assert fake.released == []
+
+
+# ── Claude usage and phone link (Phase 2) ──────────────────────────────
+
+
+async def test_usage_command_without_snapshot_says_send_first() -> None:
+    fake = _install_claude()
+    fake.usage_unavailable_key = "usage_claude_not_seen"
+    reply = await handle_text_command(_FakeMsg("/usage"), ChatState(chat_dir="/tmp/chat", agent="claude"), _cfg())
+    assert reply.text == "📊 No Claude quota seen yet. Send a message first, then try /usage again."
+
+
+async def test_settings_shows_phone_button_while_session_open() -> None:
+    fake = _install_claude()
+    fake.remote = "https://claude.ai/code/session_01ABC"
+    reply = await handle_text_command(_FakeMsg("/settings"), _claude_state(), _cfg())
+    assert reply.keyboard[-1] == [{"text": "📱 Continue on phone", "url": fake.remote}]
+    plain = await handle_text_command(_FakeMsg("/settings"), ChatState(chat_dir="/tmp/chat", agent="claude"), _cfg())
+    assert all("url" not in b for row in plain.keyboard for b in row)

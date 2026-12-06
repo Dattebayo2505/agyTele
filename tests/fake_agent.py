@@ -15,6 +15,7 @@ class FakeAgent:
 
     fallback_models: list[tuple[str, str]] = []
     default_model: str = ""
+    usage_unavailable_key = "usage_unavailable"
 
     def __init__(self, name: str = "claude", label: str = "Claude", ok: bool = True, reason: str = "",
                  model: str = "") -> None:

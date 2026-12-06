@@ -197,9 +197,21 @@ def _mode_keyboard(current_per_chat: str) -> InlineKeyboard:
     ]
 
 
+# chat id -> the Remote Control link last shown with a reply; the daemon offers each link once.
+SHOWN_REMOTE_URL: dict[int, str] = {}
+
+
+def phone_button(url: str) -> InlineKeyboard:
+    return [[{"text": t("btn_continue_on_phone"), "url": url}]]
+
+
 def _render_settings(cs: "ChatState", cfg: "Config", toast: str = "") -> BridgeReply:
-    label = registry.agent_for(cs, cfg).label
-    return BridgeReply(text=render_status(cs, cfg), keyboard=_settings_keyboard(label), toast=toast)
+    agent = registry.agent_for(cs, cfg)
+    keyboard = _settings_keyboard(agent.label)
+    url = agent.remote_url(cs.conversation_id) if cs.conversation_id else ""
+    if url:
+        keyboard += phone_button(url)
+    return BridgeReply(text=render_status(cs, cfg), keyboard=keyboard, toast=toast)
 
 
 def _render_agent_picker(cs: "ChatState", cfg: "Config") -> BridgeReply:
@@ -237,6 +249,7 @@ async def _release(agent: "Agent", session_id: str, chat_id: int) -> None:
 async def _drop_session(cs: "ChatState", cfg: "Config", chat_id: int) -> None:
     """Forget the chat's session (the next message starts a new one) and release it."""
     old_id = cs.conversation_id
+    SHOWN_REMOTE_URL.pop(chat_id, None)
     cs.has_session = False
     # agy >= 1.5.20 fails upfront on an unknown --conversation, so drop the id too.
     cs.conversation_id = ""
@@ -258,6 +271,7 @@ async def _switch_agent(cs: "ChatState", cfg: "Config", name: str, chat_id: int)
         return _render_settings(cs, cfg, toast=t("toast_agent_unavailable", agent=target.label, reason=reason))
     # The old agent keeps its stored id, so switching back resumes that session from disk.
     await _release(registry.agent_for(cs, cfg), cs.conversation_id, chat_id)
+    SHOWN_REMOTE_URL.pop(chat_id, None)
     cs.agent = name
     # These now address the new agent's settings, so the next message opens a fresh session.
     cs.has_session = False
@@ -398,9 +412,10 @@ def _format_countdown(reset_time: str, now: datetime | None = None) -> str:
 
 def _render_usage(
     windows: list["QuotaWindow"] | None, now: datetime | None = None, *, agent_label: str = "agy",
+    unavailable_key: str = "usage_unavailable",
 ) -> str:
     if windows is None:
-        return t("usage_unavailable", agent=agent_label)
+        return t(unavailable_key, agent=agent_label)
     if not windows:
         return t("usage_empty", agent=agent_label)
     lines = [t("usage_title", agent=agent_label)]
@@ -564,7 +579,8 @@ async def handle_text_command(
     if cmd == "/compact":
         return await _handle_compact(cs, agent)
     if cmd == "/usage":
-        return BridgeReply(_render_usage(await agent.usage_report(), agent_label=agent.label))
+        return BridgeReply(_render_usage(await agent.usage_report(), agent_label=agent.label,
+                                         unavailable_key=agent.usage_unavailable_key))
     if cmd == "/image":
         mode = args.lower()
         if mode in ("on", "true", "1"):
@@ -611,6 +627,7 @@ async def _select_conversation(
         cs.chat_dir = paths[0]
     if cs.conversation_id != cid:
         await _release(agent, cs.conversation_id, chat_id)
+        SHOWN_REMOTE_URL.pop(chat_id, None)
     cs.conversation_id = cid
     cs.has_session = True
     return _render_settings(cs, cfg, toast=t("toast_dialog_selected"))
