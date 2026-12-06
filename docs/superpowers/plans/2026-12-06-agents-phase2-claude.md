@@ -29,7 +29,7 @@
 3. **Reopen after an outside turn:** `session/close` + `session/resume` sees turns written by `claude --resume` in a terminal, in the same adapter process and in a fresh one. If the bridge prompts its stale copy first, it writes a newer branch and the outside turn is lost to it. So the freshness check must run **before** prompting.
 4. **Model:** `session/set_model` → `-32601 Method not found`. The model is config option `id: "model"` (category `model`); set it with `session/set_config_option`. `session/new` has no `models` field. Effort is config option `id: "effort"` (category `thought_level`).
 5. **`session/list {"cwd": ...}`** filters correctly with a well-formed path; `updatedAt` changes after an outside turn.
-6. **Remote Control URL** is the same before and after close/resume. The "Remote Control connected" chunk is the first reply chunk of the first prompt after each new/resume.
+6. **Remote Control URL** is the same before and after close/resume. The "Remote Control connected" chunk is the first reply chunk of the first prompt after each new/resume. **Corrected in live verification (2026-12-06):** the chunk arrives right after `session/new`/`session/resume` answers, before any prompt, so the agent reads it from updates outside a turn.
 7. **Phone-originated turns:** not testable here; their updates reach the bridge with no subscriber and are dropped (`AcpClient._on_notification`). Document only.
 8. **Pinned adapter:** `@agentclientprotocol/claude-agent-acp@0.115.0` (npm latest on 2026-12-06).
 

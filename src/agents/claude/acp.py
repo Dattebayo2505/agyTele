@@ -14,9 +14,9 @@ other tool call                     ``tool`` ACTIVE, then DONE
 ``usage_update``                    (none; rate-limit windows recorded)
 ==================================  =========================================
 
-The "Remote Control connected" notice Claude prints at the start of the first
-reply after each new/resumed session is cut from the text; its URL is kept in
-`remote_url` for the agent's "Continue on phone" button.
+The "Remote Control connected" notice is cut from reply text and its URL kept in
+`remote_url`. The adapter usually sends it before the first prompt, so the agent
+also reads it from updates outside a turn (`ClaudeAgent._on_unsolicited`).
 """
 from __future__ import annotations
 

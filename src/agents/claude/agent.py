@@ -22,7 +22,7 @@ from src.acp.client import AcpClient, AcpError, AcpStartError, SessionRecord
 from src.acp.turn import run_acp_turn
 from src.agents.base import QuotaWindow, TurnResult
 from src.agents.claude import errors, sessions
-from src.agents.claude.acp import ClaudeAcpProfile
+from src.agents.claude.acp import ClaudeAcpProfile, strip_remote_control
 from src.agents.claude.options import ADAPTER_ENV, DEFAULT_ADAPTER, DEFAULT_MODEL, FALLBACK_MODELS
 from src.core.options import DEFAULT_PRINT_TIMEOUT, parse_duration_seconds
 from src.core.quota import format_reset_countdown, quota_text
@@ -189,12 +189,22 @@ class ClaudeAgent:
         return None
 
     def _on_unsolicited(self, session_id: str, update: dict[str, Any]) -> None:
-        """A turn finished on an open session without us: a Remote Control (phone) turn.
+        """Updates no turn is waiting on: the Remote Control notice, or a phone turn finishing.
 
-        It ran in our own adapter, so the open session already holds it. Recording the new
-        `updatedAt` keeps the freshness check from closing it, which would end Remote Control.
+        The adapter sends the notice right after session/new or session/resume, before any prompt.
+        A phone turn ran in our own adapter, so the open session already holds it; recording the
+        new `updatedAt` keeps the freshness check from closing it, which would end Remote Control.
         """
-        if update.get("sessionUpdate") != "usage_update" or session_id not in self._seen:
+        kind = update.get("sessionUpdate")
+        if kind == "agent_message_chunk":
+            content = update.get("content")
+            text = content.get("text") if isinstance(content, dict) else None
+            if isinstance(text, str):
+                _, url = strip_remote_control(text)
+                if url:
+                    self._remote[session_id] = url
+            return
+        if kind != "usage_update" or session_id not in self._seen:
             return
         task = asyncio.get_running_loop().create_task(self._mark_current(session_id))
         self._bg.add(task)

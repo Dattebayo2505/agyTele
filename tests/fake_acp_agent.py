@@ -22,8 +22,8 @@ to $FAKE_ACP_LOG (one per line) when set.
 are config options (``session/set_model`` is -32601), the default reply is "hi"
 plus a rate-limit ``usage_update``, sessions stay listed after ``session/close``
 (``session/list`` reports ``updatedAt``, bumped by every prompt), and with
-$FAKE_ACP_REMOTE set the first reply after each new/resume starts with the
-Remote Control notice. Test-only requests: ``_fake/bump {sessionId}`` (an
+$FAKE_ACP_REMOTE set each session/new and session/resume is followed by the
+Remote Control notice, outside any prompt (as the real adapter sends it). Test-only requests: ``_fake/bump {sessionId}`` (an
 outside turn), ``_fake/phone_turn {sessionId}`` (a Remote Control turn served by
 this process, streamed to the client with no prompt of its own) and
 ``_fake/add_session {sessionId, cwd, title, updatedAt}``.
@@ -100,8 +100,7 @@ def stamp() -> str:
 
 def session_state(sid: str, cwd: str) -> dict:
     if CLAUDE:
-        st = {"model": "opus", "mode": "bypassPermissions", "thought": "high", "cwd": cwd,
-              "remote_pending": bool(os.environ.get("FAKE_ACP_REMOTE"))}
+        st = {"model": "opus", "mode": "bypassPermissions", "thought": "high", "cwd": cwd}
         _sessions[sid] = st
         return st
     st = {"model": "fake-model-high", "mode": "default", "thought": "high", "cwd": cwd}
@@ -151,6 +150,13 @@ def usage() -> dict:
             "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": 175}
 
 
+def remote_notice(sid: str) -> None:
+    # Like claude-agent-acp: right after session/new or session/resume answers, before any prompt.
+    if CLAUDE and os.environ.get("FAKE_ACP_REMOTE"):
+        chunk(sid, f"\n\n> **Remote Control connected:** Continue this session from claude.ai/code "
+                   f"or the Claude mobile app: {REMOTE_URL}\n> Run /remote-control off to disconnect.\n\n")
+
+
 def chunk(sid: str, text: str) -> None:
     update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 
@@ -172,9 +178,6 @@ def handle_prompt(rid, params: dict) -> None:
         st = _sessions[sid]
         prev = _known.get(sid, {})
         _known[sid] = {"cwd": st["cwd"], "updatedAt": stamp(), "title": prev.get("title") or text[:40]}
-        if st.pop("remote_pending", False):
-            chunk(sid, f"\n\n> **Remote Control connected:** Continue this session from claude.ai/code "
-                       f"or the Claude mobile app: {REMOTE_URL}\n> Run /remote-control off to disconnect.\n\n")
     if word == "tool" or word == "subagent":
         name = "invoke_subagent" if word == "subagent" else "run_command"
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": name,
@@ -290,6 +293,7 @@ def handle(msg: dict) -> None:
         new_sid = str(uuid.uuid4())
         session_state(new_sid, params.get("cwd", ""))
         reply(rid, session_result(new_sid))
+        remote_notice(new_sid)
     elif method in ("session/resume", "session/load"):
         if sid.startswith("missing") or (method == "session/resume" and sid.startswith("loadonly-")):
             reply(rid, error={"code": -32603, "message": f"Failed to read session {sid}"})
@@ -299,6 +303,8 @@ def handle(msg: dict) -> None:
             update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old q"}})
             chunk(sid, "REPLAYED HISTORY")
         reply(rid, session_result(sid))
+        if method == "session/resume":
+            remote_notice(sid)
     elif method == "session/list":
         items = [{"sessionId": k, "cwd": v["cwd"], "updatedAt": f"2026-12-05T00:00:{i:02d}Z"}
                  for i, (k, v) in enumerate(_sessions.items()) if v["cwd"] == params.get("cwd")]
