@@ -76,13 +76,17 @@ def format_usage_footer(
 
     agy reports `input_tokens` as a cumulative total summed over every LLM round
     trip in the turn, not the size of the conversation context, and parallel
-    tool calls share round trips. So the footer shows the raw input, cached,
-    output and thinking counters agy reports, never a derived "context" size.
+    tool calls share round trips. So the footer shows the raw input, output and
+    thinking counters agy reports, never a derived "context" size. Cache reads
+    are left out: summed over every call they read like a huge context size.
+    "Context" appears only when the agent itself reports it (`context_tokens`,
+    optional `context_window`), as Claude's adapter does.
 
     `quota_text` is the agent's quota summary for the turn's model ("" for none).
 
     Example output:
-      📊 `In: 129.9k • Cache: 16k • Out: 1.5k • Thinking: 300 • Calls: 2` • `Gemini 5-hour quota: 14% used (resets in 4h33m)`
+      📊 `In: 129.9k • Out: 1.5k • Thinking: 300 • Calls: 2` • `Gemini 5-hour quota: 14% used (resets in 4h33m)`
+      📊 `In: 4 • Out: 1.5k • Calls: 3 • Context: 91.1k/1M`
     """
     if not usage or not isinstance(usage, dict):
         return ""
@@ -96,8 +100,6 @@ def format_usage_footer(
     parts: list[str] = []
     if input_tokens or output_tokens or cache_read or thinking:
         parts.append(f"In: {_format_tokens(input_tokens)}")
-        if cache_read:
-            parts.append(f"Cache: {_format_tokens(cache_read)}")
         parts.append(f"Out: {_format_tokens(output_tokens)}")
         if thinking:
             parts.append(f"Thinking: {_format_tokens(thinking)}")
@@ -107,6 +109,11 @@ def format_usage_footer(
         return ""
     if llm_calls > 1:
         parts.append(f"Calls: {llm_calls}")
+    context = _int_field(usage, "context_tokens")
+    if context:
+        window = _int_field(usage, "context_window")
+        parts.append(f"Context: {_format_tokens(context)}"
+                     + (f"/{_format_tokens(window)}" if window else ""))
     token_str = " • ".join(parts)
 
     if quota_text:

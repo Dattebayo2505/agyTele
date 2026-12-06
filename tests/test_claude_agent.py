@@ -75,6 +75,12 @@ async def test_turn_round_trip_records_remote_url_and_rate_limits(claude_agent, 
     assert claude_agent.version() == "0.0.1"
 
 
+async def test_turn_usage_carries_context_size(claude_agent, cfg, tmp_path, hooks) -> None:
+    result = await claude_agent.run_turn(_req(cfg, tmp_path), hooks)
+    assert result.usage is not None
+    assert result.usage["context_tokens"] == 100 and result.usage["context_window"] == 1_000_000
+
+
 async def test_freshness_reopens_session_changed_elsewhere(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
     sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
     await claude_agent._client.request("_fake/bump", {"sessionId": sid})  # a turn from a terminal

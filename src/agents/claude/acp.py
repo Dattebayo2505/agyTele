@@ -11,7 +11,7 @@ call with ``parentToolUseId``       ``subagent_child`` ACTIVE only
 other tool call                     ``tool`` ACTIVE, then DONE
 ``agent_message_chunk``             ``agent_response`` ACTIVE + text_delta
 ``agent_thought_chunk``             ``thinking`` ACTIVE
-``usage_update``                    (none; rate-limit windows recorded)
+``usage_update``                    (none; rate-limit windows and context recorded)
 ==================================  =========================================
 
 The "Remote Control connected" notice is cut from reply text and its URL kept in
@@ -95,6 +95,9 @@ class ClaudeAcpProfile:
         self.remote_url: str | None = None
         # window ("five_hour", "seven_day", ...) -> (utilization 0..1, resetsAt epoch seconds)
         self.rate_limits: dict[str, tuple[float, int]] = {}
+        # (tokens in context, context window or 0) from the latest usage_update. The adapter
+        # counts the last main-chain call's input + output + cache, so subagents are left out.
+        self.context: tuple[int, int] | None = None
         self._subagents: dict[str, tuple[str, str]] = {}
 
     async def open(
@@ -160,6 +163,12 @@ class ClaudeAcpProfile:
         if out:
             self.rate_limits = out
 
+    def _record_context(self, update: dict[str, Any]) -> None:
+        used, size = update.get("used"), update.get("size")
+        if isinstance(used, int) and not isinstance(used, bool):
+            ok_size = isinstance(size, int) and not isinstance(size, bool) and size > 0
+            self.context = (max(0, used), size if ok_size else 0)
+
     def _step(self, update: dict[str, Any], name: str, call_id: str) -> dict[str, Any]:
         """The step_update body for a tool call, before its state is known."""
         parent = _str(_claude_meta(update).get("parentToolUseId"))
@@ -222,4 +231,5 @@ class ClaudeAcpProfile:
             return self._translate_tool(update, seen_tools)
         if kind == "usage_update":
             self._record_rate_limits(update)
+            self._record_context(update)
         return None
