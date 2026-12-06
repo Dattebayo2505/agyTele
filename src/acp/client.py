@@ -409,6 +409,9 @@ class AcpClient:
         self.agent_capabilities: dict[str, Any] = {}
         self.sessions: dict[str, SessionRecord] = {}
         self._listeners: dict[str, SessionListener] = {}
+        # Called with (session id, update) for an open session's update that no turn is waiting on,
+        # such as a turn the agent served over its own remote channel.
+        self.on_unsolicited: Callable[[str, dict[str, Any]], None] | None = None
         self._closing = False
 
     # ── Process lifecycle ──────────────────────────────────────────────
@@ -501,6 +504,8 @@ class AcpClient:
         listener = self._listeners.get(sid)
         if listener is not None:
             listener.updates.put_nowait(update)
+        elif rec is not None and self.on_unsolicited is not None:
+            self.on_unsolicited(sid, update)
 
     async def _on_request(self, msg: dict[str, Any]) -> None:
         conn = self._conn
