@@ -46,6 +46,7 @@ _WINDOW_NAMES = {
     "seven_day": ("Weekly limit", "Claude weekly quota"),
 }
 _NOT_FOUND = "claude-agent-acp not found (install it or set claude.adapter_path / CLAUDE_ACP_BIN)"
+_REMOTE_WAIT_S = 3.0  # the notice came ~0.8 s after the session opened, when probed
 
 
 def _claude_cfg(cfg: Config | None, key: str) -> str:
@@ -108,6 +109,10 @@ class ClaudeAgent:
         # (when seen, window -> (utilization, resetsAt)) from the latest turn that reported it.
         self._rate: tuple[float, dict[str, tuple[float, int]]] | None = None
         self._bg: set[asyncio.Task[None]] = set()
+        # Remote Control starts only on an idle session, so a fresh open waits for its notice.
+        self.remote_wait_s = _REMOTE_WAIT_S
+        self._rc_expected: bool | None = None  # None until one open shows whether it's on
+        self._rc_events: dict[str, tuple[int, asyncio.Event]] = {}  # sid -> (client generation, notice seen)
 
     # ── Lifecycle ──────────────────────────────────────────────────────
 
@@ -199,10 +204,12 @@ class ClaudeAgent:
         if kind == "agent_message_chunk":
             content = update.get("content")
             text = content.get("text") if isinstance(content, dict) else None
-            if isinstance(text, str):
+            if isinstance(text, str) and "Remote Control" in text:
                 _, url = strip_remote_control(text)
                 if url:
                     self._remote[session_id] = url
+                self._rc_expected = True  # "connected" or "Could not start": either way it's on
+                self._rc_event(session_id).set()
             return
         if kind != "usage_update" or session_id not in self._seen:
             return
@@ -220,6 +227,29 @@ class ClaudeAgent:
             self._seen[session_id] = seen
             LOG.info("claude session %s advanced through Remote Control; keeping it open", session_id)
 
+    def _rc_event(self, session_id: str) -> asyncio.Event:
+        gen = self._client.generation if self._client is not None else 0
+        held = self._rc_events.get(session_id)
+        if held is None or held[0] != gen:  # an adapter restart reopens every session afresh
+            held = (gen, asyncio.Event())
+            self._rc_events[session_id] = held
+        return held[1]
+
+    async def _await_remote_notice(self, session_id: str) -> None:
+        """Hold the first prompt of a fresh open until Remote Control has started.
+
+        The adapter skips Remote Control on a session that is already working. With no notice
+        on the first open, Remote Control is off; later opens don't wait.
+        """
+        if self._rc_expected is False or self.remote_wait_s <= 0:
+            return
+        try:
+            await asyncio.wait_for(self._rc_event(session_id).wait(), self.remote_wait_s)
+        except asyncio.TimeoutError:
+            if self._rc_expected is None:
+                self._rc_expected = False
+                LOG.info("claude: no Remote Control notice; not waiting for it again until restart")
+
     async def _reopen_if_changed(self, client: AcpClient, session_id: str, cwd: str) -> None:
         """Close an attached session that moved on elsewhere, so the turn resumes it from disk."""
         seen = self._seen.get(session_id)
@@ -228,13 +258,18 @@ class ClaudeAgent:
         now = await self._updated_at(client, session_id, cwd)
         if now is not None and now != seen:
             LOG.info("claude session %s changed outside the bridge; reopening it", session_id)
+            self._rc_events.pop(session_id, None)
             await client.close_session(session_id)
 
     async def _attach(self, client: AcpClient, session_id: str, cwd: str) -> SessionRecord:
         """The session attached and up to date with turns made outside the bridge."""
         if client.attached(session_id):
             await self._reopen_if_changed(client, session_id, cwd)
-        return await client.open_session(session_id, cwd)
+        fresh = not client.attached(session_id)
+        rec = await client.open_session(session_id, cwd)
+        if fresh:
+            await self._await_remote_notice(rec.session_id)
+        return rec
 
     async def run_turn(self, req: TurnRequest, hooks: TurnHooks) -> TurnResult:
         try:
@@ -259,7 +294,7 @@ class ClaudeAgent:
             if hooks.on_event is not None:
                 await hooks.on_event(event)
 
-        profile = ClaudeAcpProfile()
+        profile = ClaudeAcpProfile(on_opened=self._await_remote_notice)
         try:
             result = await run_acp_turn(
                 client, profile, req.prompt, chat_dir=req.chat_dir, has_session=req.has_session,
@@ -300,6 +335,7 @@ class ClaudeAgent:
                 LOG.warning("claude session/close for %s failed: %s", session_id, exc.message)
         self._seen.pop(session_id, None)
         self._remote.pop(session_id, None)
+        self._rc_events.pop(session_id, None)
 
     # ── Pickers ────────────────────────────────────────────────────────
 
