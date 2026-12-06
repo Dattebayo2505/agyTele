@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 from src.core import platform_compat as compat
 from src.agents.base import TurnResult
 import src.agents.registry as registry
-from src.core.commands import BridgeReply, handle_callback, handle_text_command
+from src.core.commands import SHOWN_REMOTE_URL, BridgeReply, handle_callback, handle_text_command, phone_button
 from src.core.config import Config, load_config
 from src.core.health import memory_healthy, record_error, record_latency, record_turn, start_server
 from src.core.media import build_media_prompt, clean_inbox, detect_output_files
@@ -194,7 +194,7 @@ async def _do_turn(
     except Exception:
         pass
     started = time.monotonic()
-    text, code = await execute_turn(tg, msg.chat_id, prompt, msg, cs, cfg)
+    text, code, remote_url = await execute_turn(tg, msg.chat_id, prompt, msg, cs, cfg)
     record_latency((time.monotonic() - started) * 1000.0)
     if code in _TIMEOUT_EXIT_CODES:
         record_error()
@@ -241,13 +241,20 @@ async def _do_turn(
         except Exception as err:
             LOG.warning("Failed to send output file: %s", type(err).__name__)
 
+    # The link stays the same across resumes, so offer it only when it is new to this chat.
+    keyboard = None
+    if code == 0 and remote_url and SHOWN_REMOTE_URL.get(msg.chat_id) != remote_url:
+        keyboard = phone_button(remote_url)
     try:
         await tg.send_message(
             msg.chat_id,
             reply,
+            keyboard=keyboard,
             message_thread_id=msg.message_thread_id,
             reply_to_message_id=msg.message_id if msg.chat_id < 0 else None
         )
+        if keyboard:
+            SHOWN_REMOTE_URL[msg.chat_id] = remote_url
     except Exception as err:
         LOG.error("sendMessage failed: %s", type(err).__name__)
 

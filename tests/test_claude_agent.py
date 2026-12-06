@@ -149,3 +149,40 @@ async def test_release_session_closes_and_forgets(claude_agent, cfg, tmp_path, h
     assert "session/close" in _methods(method_log)[before:]
     assert claude_agent.remote_url(sid) == ""
     assert sid not in claude_agent._seen
+
+
+# ── Quota footer, /usage and /compact ──────────────────────────────────
+
+
+def _with_snapshot(age_s: float) -> ClaudeAgent:
+    import time
+
+    now = time.time()
+    agent = ClaudeAgent("claude-agent-acp")
+    agent._rate = (now - age_s, {"five_hour": (0.95, int(now + 2 * 3600 + 10 * 60)),
+                                 "seven_day": (0.72, int(now + 3 * 86400))})
+    return agent
+
+
+async def test_claude_footer_uses_most_used_window() -> None:
+    assert await _with_snapshot(0).footer_quota("opus") == "Claude 5-hour quota: 95% used (resets in 2h10m)"
+
+
+async def test_claude_footer_empty_when_snapshot_stale() -> None:
+    assert await _with_snapshot(31 * 60).footer_quota("opus") == ""
+    assert await ClaudeAgent("claude-agent-acp").footer_quota("opus") == ""
+
+
+async def test_claude_usage_report_windows() -> None:
+    assert await ClaudeAgent("claude-agent-acp").usage_report() is None
+    windows = await _with_snapshot(12 * 60 + 5).usage_report()
+    assert [w.name for w in windows] == ["5-hour limit", "Weekly limit"]
+    assert [round(w.remaining_fraction, 2) for w in windows] == [0.05, 0.28]
+    assert {w.group for w in windows} == {"Claude (seen 12m ago)"}
+    assert all(w.reset_time.endswith("Z") for w in windows)
+
+
+async def test_compact_sends_slash_compact(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    assert await claude_agent.compact(sid, str(tmp_path)) == ("ok", 0)
+    assert "prompt:/compact" in _methods(method_log)

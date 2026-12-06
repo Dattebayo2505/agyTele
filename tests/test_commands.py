@@ -203,14 +203,14 @@ def test_dir_hash() -> None:
     assert h1 == h2
 
 
-def test_render_projects_picker(tmp_path, monkeypatch) -> None:
+async def test_render_projects_picker(tmp_path, monkeypatch) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
 
     cs = _state()
     cs.chat_dir = "E:/Projects/LinkedTrack"
-    reply = _render_projects_picker(cs, offset=0, agent=registry.get("agy"))
+    reply = await _render_projects_picker(cs, offset=0, agent=registry.get("agy"))
     assert reply is not None
     assert reply.keyboard is not None
     # 3 projects from _init_test_db + 1 navigation row
@@ -226,7 +226,7 @@ def test_render_projects_picker(tmp_path, monkeypatch) -> None:
     assert reply.keyboard[-1][0]["callback_data"] == "nav:settings"
 
 
-def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
+async def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
     db_file = tmp_path / "conversation_summaries.db"
     _init_test_db(str(db_file))
     monkeypatch.setattr("os.path.expanduser", lambda p: str(db_file) if "conversation_summaries.db" in p else p)
@@ -234,7 +234,7 @@ def test_render_project_chats_picker(tmp_path, monkeypatch) -> None:
     cs = _state()
     cs.conversation_id = "cid-2"
     dir_h = dir_hash("E:/Projects/LinkedTrack")
-    reply = _render_project_chats_picker(cs, dir_hash=dir_h, agent=registry.get("agy"))
+    reply = await _render_project_chats_picker(cs, dir_hash=dir_h, agent=registry.get("agy"))
     assert reply is not None
     assert reply.keyboard is not None
     # Topmost button: "➕ New chat"
@@ -539,7 +539,7 @@ async def test_long_conversation_id_callback_is_hashed(tmp_path, monkeypatch, di
                      (long_cid, "L", "Long", json.dumps(["file:///e%3A/Projects/LinkedTrack"]), "2026-08-21T10:00:00Z"))
     conn.close()
     _use_db(monkeypatch, db_file)
-    reply = _render_project_chats_picker(_state(), dir_hash("E:/Projects/LinkedTrack"), agent=registry.get("agy"))
+    reply = await _render_project_chats_picker(_state(), dir_hash("E:/Projects/LinkedTrack"), agent=registry.get("agy"))
     cbs = [row[0]["callback_data"] for row in reply.keyboard]
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
     hashed = next(cb for cb in cbs if cb.startswith("Ph:"))
@@ -930,3 +930,73 @@ async def test_status_names_agent() -> None:
     assert "Agent:      agy" in render_status(cs, _cfg())
     await handle_callback(_agent_cq("A:claude"), cs, _cfg())
     assert "Agent:      Claude" in render_status(cs, _cfg())
+
+
+# ── Session release (Phase 2) ──────────────────────────────────────────
+
+
+def _claude_state(cid: str = "c1") -> ChatState:
+    cs = ChatState(chat_dir="/tmp/chat", agent="claude")
+    cs.conversation_id, cs.has_session = cid, True
+    return cs
+
+
+async def test_reset_releases_session() -> None:
+    fake = _install_claude()
+    cs = _claude_state()
+    await handle_text_command(_FakeMsg("/reset"), cs, _cfg())
+    assert fake.released == ["c1"] and cs.conversation_id == "" and cs.has_session is False
+    fake.released.clear()
+    cs = _claude_state()
+    await handle_callback(_agent_cq("R"), cs, _cfg())
+    assert fake.released == ["c1"] and cs.conversation_id == ""
+
+
+async def test_selecting_other_conversation_releases_previous() -> None:
+    fake = _install_claude()
+    cs = _claude_state()
+    await handle_callback(_agent_cq("P:c2"), cs, _cfg())
+    assert cs.conversation_id == "c2"
+    assert fake.released == ["c1"]
+    await handle_callback(_agent_cq("P:c2"), cs, _cfg())
+    assert fake.released == ["c1"]  # re-picking the open session keeps it
+
+
+async def test_agent_switch_releases_old_session_keeps_id() -> None:
+    agy = FakeAgent("agy", "agy")
+    registry.install({"agy": agy})
+    _install_claude()
+    cs = _state()
+    cs.conversation_id, cs.has_session = "a1", True
+    await handle_callback(_agent_cq("A:claude"), cs, _cfg())
+    assert cs.agent == "claude"
+    assert agy.released == ["a1"]
+    assert cs.agents["agy"].conversation_id == "a1"
+
+
+async def test_no_release_during_active_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install_claude()
+    monkeypatch.setattr("src.core.turn.is_turn_active", lambda chat_id: True)
+    cs = _claude_state()
+    await handle_text_command(_FakeMsg("/reset"), cs, _cfg())
+    assert cs.conversation_id == "" and cs.has_session is False
+    assert fake.released == []
+
+
+# ── Claude usage and phone link (Phase 2) ──────────────────────────────
+
+
+async def test_usage_command_without_snapshot_says_send_first() -> None:
+    fake = _install_claude()
+    fake.usage_unavailable_key = "usage_claude_not_seen"
+    reply = await handle_text_command(_FakeMsg("/usage"), ChatState(chat_dir="/tmp/chat", agent="claude"), _cfg())
+    assert reply.text == "📊 No Claude quota seen yet. Send a message first, then try /usage again."
+
+
+async def test_settings_shows_phone_button_while_session_open() -> None:
+    fake = _install_claude()
+    fake.remote = "https://claude.ai/code/session_01ABC"
+    reply = await handle_text_command(_FakeMsg("/settings"), _claude_state(), _cfg())
+    assert reply.keyboard[-1] == [{"text": "📱 Continue on phone", "url": fake.remote}]
+    plain = await handle_text_command(_FakeMsg("/settings"), ChatState(chat_dir="/tmp/chat", agent="claude"), _cfg())
+    assert all("url" not in b for row in plain.keyboard for b in row)

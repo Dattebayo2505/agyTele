@@ -373,8 +373,8 @@ def _record_conversation(cs: "ChatState", cid: str, prompt: str) -> None:
 async def execute_turn(
     tg: "_TelegramLike", chat_id: int, prompt: str, msg: "InboundMessage",
     cs: "ChatState", cfg: "Config",
-) -> tuple[str, int]:
-    """Run one agent turn with inline status."""
+) -> tuple[str, int, str]:
+    """Run one agent turn with inline status: (reply text, exit code, Remote Control link or "")."""
     agent = registry.agent_for(cs, cfg)
     # The skills directive goes to agy only; project snippets keep the user's prompt.
     raw_prompt = prompt
@@ -545,7 +545,8 @@ async def execute_turn(
     LOG.info("turn chat=%d cwd=%s exit=%d ms=%d reply_len=%d calls=%d billed_in=%d",
              chat_id, cs.chat_dir, result.exit_code, elapsed, len(reply_text),
              tool_calls + 1, billed)
-    return reply_text, result.exit_code
+    remote_url = agent.remote_url(cs.conversation_id) if result.exit_code == 0 and cs.conversation_id else ""
+    return reply_text, result.exit_code, remote_url
 
 
 

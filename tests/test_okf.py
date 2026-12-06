@@ -187,7 +187,7 @@ async def test_daemon_passes_state_to_attach_memory(tmp_path: Path, monkeypatch:
     monkeypatch.setattr("src.core.daemon.attach_memory", fake_attach_memory)
 
     async def fake_execute_agy(*args: Any, **kwargs: Any) -> tuple[str, int]:
-        return "reply", 0
+        return "reply", 0, ""
 
     monkeypatch.setattr("src.core.daemon.execute_turn", fake_execute_agy)
 

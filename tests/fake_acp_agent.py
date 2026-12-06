@@ -165,6 +165,8 @@ def handle_prompt(rid, params: dict) -> None:
     cancel.clear()
     done = {"stopReason": "end_turn", "usage": usage()}
     if CLAUDE:
+        if text.startswith("/"):
+            log("prompt:" + text)  # slash commands such as /compact, for tests to assert on
         st = _sessions[sid]
         prev = _known.get(sid, {})
         _known[sid] = {"cwd": st["cwd"], "updatedAt": stamp(), "title": prev.get("title") or text[:40]}

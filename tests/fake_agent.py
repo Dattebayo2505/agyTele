@@ -15,6 +15,7 @@ class FakeAgent:
 
     fallback_models: list[tuple[str, str]] = []
     default_model: str = ""
+    usage_unavailable_key = "usage_unavailable"
 
     def __init__(self, name: str = "claude", label: str = "Claude", ok: bool = True, reason: str = "",
                  model: str = "") -> None:
@@ -24,6 +25,8 @@ class FakeAgent:
         self._reason = reason
         self._model = model
         self.requests: list[TurnRequest] = []
+        self.released: list[str] = []
+        self.remote = ""
         self.result = TurnResult(text="ok", exit_code=0, stderr="")
 
     async def start(self, cfg: Config) -> None:
@@ -51,17 +54,24 @@ class FakeAgent:
     async def list_models(self) -> list[tuple[str, str]]:
         return []
 
-    def list_projects(self) -> list[ProjectInfo]:
+    async def list_projects(self) -> list[ProjectInfo]:
         return []
 
-    def list_sessions(self, cwd: str, limit: int = 5) -> list[SessionInfo]:
+    async def list_sessions(self, cwd: str, limit: int = 5) -> list[SessionInfo]:
         return []
 
-    def session_workspace(self, session_id: str) -> tuple[bool, list[str]]:
-        return False, []
+    async def session_workspace(self, session_id: str) -> tuple[bool, list[str]]:
+        # Any id is "found" with no workspace, so pickers can select sessions in tests.
+        return True, []
 
-    def find_session_by_hash(self, h: str) -> str | None:
+    async def find_session_by_hash(self, h: str) -> str | None:
         return None
+
+    def remote_url(self, session_id: str) -> str:
+        return self.remote
+
+    async def release_session(self, session_id: str) -> None:
+        self.released.append(session_id)
 
     async def compact(self, session_id: str, cwd: str | None) -> tuple[str, int | None]:
         return "failed", None
