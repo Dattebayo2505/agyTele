@@ -85,6 +85,36 @@ async def test_freshness_reopens_session_changed_elsewhere(claude_agent, cfg, tm
     assert turn2.index("session/close") < turn2.index("session/resume") < turn2.index("session/prompt")
 
 
+async def _phone_turn(agent: ClaudeAgent, sid: str) -> None:
+    """A Remote Control turn in the bridge's own adapter, then let the agent catch up."""
+    before = agent._seen.get(sid)
+    await agent._client.request("_fake/phone_turn", {"sessionId": sid})
+    for _ in range(100):
+        if agent._seen.get(sid) != before:
+            return
+        await asyncio.sleep(0.02)
+
+
+async def test_phone_turn_keeps_session_open(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
+    # The phone turn ran in our own adapter, so the open session is current; closing it would end Remote Control.
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    await _phone_turn(claude_agent, sid)
+    before = len(_methods(method_log))
+    await _turn(claude_agent, cfg, tmp_path, hooks, session_id=sid)
+    turn2 = _methods(method_log)[before:]
+    assert "session/close" not in turn2 and "session/resume" not in turn2
+
+
+async def test_terminal_turn_after_phone_turn_still_reopens(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    await _phone_turn(claude_agent, sid)
+    await claude_agent._client.request("_fake/bump", {"sessionId": sid})
+    before = len(_methods(method_log))
+    await _turn(claude_agent, cfg, tmp_path, hooks, session_id=sid)
+    turn2 = _methods(method_log)[before:]
+    assert turn2.index("session/close") < turn2.index("session/resume") < turn2.index("session/prompt")
+
+
 async def test_no_reopen_when_unchanged(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
     sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
     before = len(_methods(method_log))

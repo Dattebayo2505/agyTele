@@ -24,7 +24,9 @@ plus a rate-limit ``usage_update``, sessions stay listed after ``session/close``
 (``session/list`` reports ``updatedAt``, bumped by every prompt), and with
 $FAKE_ACP_REMOTE set the first reply after each new/resume starts with the
 Remote Control notice. Test-only requests: ``_fake/bump {sessionId}`` (an
-outside turn) and ``_fake/add_session {sessionId, cwd, title, updatedAt}``.
+outside turn), ``_fake/phone_turn {sessionId}`` (a Remote Control turn served by
+this process, streamed to the client with no prompt of its own) and
+``_fake/add_session {sessionId, cwd, title, updatedAt}``.
 """
 from __future__ import annotations
 
@@ -252,6 +254,11 @@ def handle_claude(method: str, rid, params: dict) -> bool:
         reply(rid, {"configOptions": session_result(sid)["configOptions"]})
     elif method == "_fake/bump":
         _known[sid]["updatedAt"] = stamp()
+        reply(rid, {})
+    elif method == "_fake/phone_turn":
+        _known[sid]["updatedAt"] = stamp()
+        chunk(sid, "from the phone")
+        update(sid, {"sessionUpdate": "usage_update", "used": 1, "size": 200000})
         reply(rid, {})
     elif method == "_fake/add_session":
         _known[sid] = {"cwd": params["cwd"], "title": params.get("title", ""),

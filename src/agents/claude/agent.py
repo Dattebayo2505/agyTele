@@ -107,6 +107,7 @@ class ClaudeAgent:
         self._remote: dict[str, str] = {}  # session id -> Remote Control URL
         # (when seen, window -> (utilization, resetsAt)) from the latest turn that reported it.
         self._rate: tuple[float, dict[str, tuple[float, int]]] | None = None
+        self._bg: set[asyncio.Task[None]] = set()
 
     # ── Lifecycle ──────────────────────────────────────────────────────
 
@@ -139,6 +140,7 @@ class ClaudeAgent:
                 await client.close()
                 raise
             self._start_error = ""
+            client.on_unsolicited = self._on_unsolicited
             self._client = client
             await self._cache_models(client, cwd or os.getcwd())
             return client
@@ -185,6 +187,28 @@ class ClaudeAgent:
                 val = item.get("updatedAt")
                 return val if isinstance(val, str) else None
         return None
+
+    def _on_unsolicited(self, session_id: str, update: dict[str, Any]) -> None:
+        """A turn finished on an open session without us: a Remote Control (phone) turn.
+
+        It ran in our own adapter, so the open session already holds it. Recording the new
+        `updatedAt` keeps the freshness check from closing it, which would end Remote Control.
+        """
+        if update.get("sessionUpdate") != "usage_update" or session_id not in self._seen:
+            return
+        task = asyncio.get_running_loop().create_task(self._mark_current(session_id))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
+
+    async def _mark_current(self, session_id: str) -> None:
+        client = self._client
+        rec = client.sessions.get(session_id) if client is not None else None
+        if client is None or rec is None:
+            return
+        seen = await self._updated_at(client, session_id, rec.cwd)
+        if seen is not None and session_id in self._seen:
+            self._seen[session_id] = seen
+            LOG.info("claude session %s advanced through Remote Control; keeping it open", session_id)
 
     async def _reopen_if_changed(self, client: AcpClient, session_id: str, cwd: str) -> None:
         """Close an attached session that moved on elsewhere, so the turn resumes it from disk."""
