@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from src.acp.client import (
@@ -88,7 +89,9 @@ class ClaudeAcpProfile:
 
     label = "claude"
 
-    def __init__(self) -> None:
+    def __init__(self, on_opened: Callable[[str], Awaitable[None]] | None = None) -> None:
+        # Awaited with the session id after a new or reopened session, before any prompt.
+        self.on_opened = on_opened
         self.remote_url: str | None = None
         # window ("five_hour", "seven_day", ...) -> (utilization 0..1, resetsAt epoch seconds)
         self.rate_limits: dict[str, tuple[float, int]] = {}
@@ -98,13 +101,18 @@ class ClaudeAcpProfile:
         self, client: AcpClient, *, chat_dir: str, has_session: bool, session_id: str
     ) -> SessionRecord:
         # The freshness check (reopen after an outside turn) is the agent's job, before this.
+        fresh = not (session_id and client.attached(session_id))
         if session_id:
             try:
-                return await client.open_session(session_id, chat_dir)
+                rec = await client.open_session(session_id, chat_dir)
             except AcpSessionNotFound as exc:
                 raise AcpSessionNotFound(
                     f"Claude session {session_id} not found ({exc.message})") from exc
-        return await client.new_session(chat_dir)
+        else:
+            rec = await client.new_session(chat_dir)
+        if fresh and self.on_opened is not None:
+            await self.on_opened(rec.session_id)
+        return rec
 
     async def apply(
         self, client: AcpClient, rec: SessionRecord, *, model: str, mode: str, effort: str

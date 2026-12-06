@@ -216,3 +216,22 @@ async def test_compact_sends_slash_compact(claude_agent, cfg, tmp_path, hooks, m
     sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
     assert await claude_agent.compact(sid, str(tmp_path)) == ("ok", 0)
     assert "prompt:/compact" in _methods(method_log)
+
+
+async def test_prompt_waits_for_remote_control_to_start(claude_agent, cfg, tmp_path, hooks, method_log) -> None:
+    # The adapter skips Remote Control on a busy session, so the first prompt must follow the notice.
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    assert "rc:busy" not in _methods(method_log)
+    assert claude_agent.remote_url(sid).startswith("https://claude.ai/code/session_")
+
+
+async def test_no_wait_once_remote_control_is_known_off(claude_agent, cfg, tmp_path, hooks, monkeypatch) -> None:
+    import time
+
+    monkeypatch.delenv("FAKE_ACP_REMOTE")  # read when the lazy adapter spawns, at the first turn
+    claude_agent.remote_wait_s = 0.3
+    await _turn(claude_agent, cfg, tmp_path, hooks)
+    assert claude_agent._rc_expected is False
+    started = time.monotonic()
+    await _turn(claude_agent, cfg, tmp_path, hooks)  # another fresh session: no wait now
+    assert time.monotonic() - started < 0.3

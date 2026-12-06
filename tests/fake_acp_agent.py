@@ -22,8 +22,9 @@ to $FAKE_ACP_LOG (one per line) when set.
 are config options (``session/set_model`` is -32601), the default reply is "hi"
 plus a rate-limit ``usage_update``, sessions stay listed after ``session/close``
 (``session/list`` reports ``updatedAt``, bumped by every prompt), and with
-$FAKE_ACP_REMOTE set each session/new and session/resume is followed by the
-Remote Control notice, outside any prompt (as the real adapter sends it). Test-only requests: ``_fake/bump {sessionId}`` (an
+$FAKE_ACP_REMOTE set each session/new and session/resume is followed, 0.3 s
+later, by the Remote Control notice, unless a prompt came first (as the real
+adapter does). Test-only requests: ``_fake/bump {sessionId}`` (an
 outside turn), ``_fake/phone_turn {sessionId}`` (a Remote Control turn served by
 this process, streamed to the client with no prompt of its own) and
 ``_fake/add_session {sessionId, cwd, title, updatedAt}``.
@@ -150,11 +151,27 @@ def usage() -> dict:
             "cachedWriteTokens": 0, "thoughtTokens": 5, "totalTokens": 175}
 
 
+REMOTE_DELAY_S = 0.3
+
+
 def remote_notice(sid: str) -> None:
-    # Like claude-agent-acp: right after session/new or session/resume answers, before any prompt.
-    if CLAUDE and os.environ.get("FAKE_ACP_REMOTE"):
-        chunk(sid, f"\n\n> **Remote Control connected:** Continue this session from claude.ai/code "
-                   f"or the Claude mobile app: {REMOTE_URL}\n> Run /remote-control off to disconnect.\n\n")
+    # Like claude-agent-acp: shortly after session/new or session/resume answers, and only if no
+    # prompt arrived in between (the real adapter logs "is busy, so Remote Control does not start").
+    if not (CLAUDE and os.environ.get("FAKE_ACP_REMOTE")):
+        return
+    st = _sessions[sid]
+    st["rc_pending"] = True
+
+    def fire() -> None:
+        if st.pop("rc_pending", False):
+            send_remote_notice(sid)
+
+    threading.Timer(REMOTE_DELAY_S, fire).start()
+
+
+def send_remote_notice(sid: str) -> None:
+    chunk(sid, f"\n\n> **Remote Control connected:** Continue this session from claude.ai/code "
+               f"or the Claude mobile app: {REMOTE_URL}\n> Run /remote-control off to disconnect.\n\n")
 
 
 def chunk(sid: str, text: str) -> None:
@@ -166,6 +183,8 @@ def handle_prompt(rid, params: dict) -> None:
     if sid not in _sessions:
         reply(rid, error={"code": -32002, "message": f"Session not found: {sid}"})
         return
+    if _sessions[sid].pop("rc_pending", False):
+        log("rc:busy")  # prompted before Remote Control started, so it never will for this open
     blocks = params.get("prompt") or [{}]
     text = (blocks[0].get("text") or "").strip()
     word = text.split()[0] if text else ""
