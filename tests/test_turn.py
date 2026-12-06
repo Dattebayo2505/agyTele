@@ -188,14 +188,24 @@ def test_format_usage_footer_breaks_out_token_kinds(tmp_path: Path) -> None:
         "output_tokens": 500, "thinking_tokens": 300,
     }
     footer = format_usage_footer(usage, llm_calls=2)
-    assert footer == "📊 `In: 42k • Cache: 10k • Out: 500 • Thinking: 300 • Calls: 2`"
+    assert footer == "📊 `In: 42k • Out: 500 • Thinking: 300 • Calls: 2`"
 
 
-def test_format_usage_footer_counts_cached_input(tmp_path: Path) -> None:
+def test_format_usage_footer_hides_cached_input(tmp_path: Path) -> None:
+    # Cache reads are summed over every call in the turn, so they read like a huge context size.
     usage = {"input_tokens": 20000, "cache_read_tokens": 16000}
     footer = format_usage_footer(usage)
-    assert "In: 20k" in footer
-    assert "Cache: 16k" in footer
+    assert footer == "📊 `In: 20k • Out: 0`"
+
+
+def test_format_usage_footer_shows_context() -> None:
+    usage = {"input_tokens": 4, "cache_read_tokens": 90000, "output_tokens": 1500,
+             "context_tokens": 91134, "context_window": 1_000_000}
+    footer = format_usage_footer(usage, llm_calls=3)
+    assert footer == "📊 `In: 4 • Out: 1.5k • Calls: 3 • Context: 91.1k/1M`"
+    # Without a known window only the used count shows.
+    footer = format_usage_footer({"input_tokens": 4, "output_tokens": 5, "context_tokens": 2000})
+    assert footer == "📊 `In: 4 • Out: 5 • Context: 2k`"
 
 
 def test_format_usage_footer_total_only(tmp_path: Path) -> None:

@@ -168,6 +168,8 @@ fails the check. The startup log line ends with `claude_adapter=<path> available
   a phone or with `claude --resume` in the chat's folder. The bridge reopens the session before each
   Telegram turn, so it sees those turns, but prompting from two places at once forks the conversation.
 - **Phone turns aren't mirrored** into Telegram; their effect shows in the next Telegram reply.
+- **Footer `Context: 91.1k/1M`** is the adapter's `usage_update` `used`/`size`: the last main-chain
+  call's input + output + cache tokens, so subagents aren't counted. `In`/`Out` are summed per turn; cache reads aren't shown.
 - **`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`** is set for the adapter so subagents finish inside the
   turn. Without it Claude Code reports background subagent results after the reply, where the bridge
   has no turn to show them in.

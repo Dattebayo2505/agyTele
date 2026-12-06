@@ -117,6 +117,7 @@ The bridge talks to Claude Code through the ACP adapter `claude-agent-acp`. Pyth
 Good to know:
 * **Use one place at a time.** A Claude session can also be continued on your phone (the 📱 **Continue on phone** button opens its Remote Control link) or in a terminal with `claude --resume` in the chat's folder. Before each Telegram turn the bridge reopens the session so it sees what happened elsewhere, but two places prompting at the same moment fork the conversation. Finish in one place before you continue in another.
 * Turns sent from the phone are not mirrored into Telegram. Their effect shows up in the next Telegram reply.
+* A Claude reply's 📊 footer ends with `Context: 91.1k/1M`: how full the session's context window is, as the adapter reports it. In and Out are summed over every model call in the turn; cache reads aren't shown, since summed that way they run far above the context size. The adapter's count includes the last reply's output, so it can read about 1k above Claude Code's own figure.
 * The bridge starts the adapter with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Claude Code otherwise runs subagents in the background and reports their result after the reply has been sent, where Telegram would never see it; with it set, subagents finish inside the turn, as with agy.
 
 ### Modes, effort and timeouts

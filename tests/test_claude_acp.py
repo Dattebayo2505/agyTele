@@ -76,6 +76,21 @@ def test_rate_limits_recorded_from_usage_update() -> None:
     assert p.rate_limits == {"five_hour": (0.95, 1796493000), "seven_day": (0.72, 1796706000)}
 
 
+def test_context_is_latest_usage_update() -> None:
+    p, seen = ClaudeAcpProfile(), set()
+    for u in UPDATES:
+        p.translate(u, seen)
+    assert p.context == (44261, 1_000_000)
+
+
+def test_context_ignores_usage_update_without_used() -> None:
+    p = ClaudeAcpProfile()
+    p.translate({"sessionUpdate": "usage_update", "used": 500, "size": 200000}, set())
+    p.translate({"sessionUpdate": "usage_update", "_meta": {}}, set())
+    assert p.context == (500, 200000)
+    assert ClaudeAcpProfile().context is None
+
+
 @pytest.mark.parametrize("mode,expected", [("auto", "bypassPermissions"), ("accept-edits", "acceptEdits"),
                                            ("plan", "plan"), ("ask", "default"), ("", "bypassPermissions")])
 def test_mode_mapping(mode: str, expected: str) -> None:

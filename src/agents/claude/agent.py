@@ -14,6 +14,7 @@ import logging
 import os
 import shutil
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -314,6 +315,12 @@ class ClaudeAgent:
                 self._remote[sid] = profile.remote_url
         if profile.rate_limits:
             self._rate = (time.time(), dict(profile.rate_limits))
+        if profile.context is not None and result.usage is not None:
+            used, size = profile.context
+            usage = {**result.usage, "context_tokens": used}
+            if size:
+                usage["context_window"] = size
+            result = replace(result, usage=usage)
         return result
 
     def classify(self, result: TurnResult) -> FailureKind:
