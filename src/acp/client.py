@@ -125,23 +125,36 @@ class SessionRecord:
     current_mode: str = ""
     thought_level: str = ""
     thought_levels: list[str] = field(default_factory=list)
+    model_option_id: str = ""  # set when the model is a config option (Claude) rather than session/set_model
+    thought_level_option_id: str = ""
 
 
 def _str(val: object) -> str:
     return val if isinstance(val, str) else ""
 
 
+def _option_values(opt: dict[str, Any]) -> list[str]:
+    values = [_str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict)]
+    return [v for v in values if v]
+
+
 def _apply_config_options(rec: SessionRecord, options: object) -> None:
+    # Matched by id or category: agy names them "thought_level", Claude uses "model"/"effort".
     if not isinstance(options, list):
         return
     for opt in options:
         if not isinstance(opt, dict):
             continue
-        oid = opt.get("id")
-        if oid == "thought_level":
+        oid, category = _str(opt.get("id")), _str(opt.get("category"))
+        if oid == "model" or category == "model":
+            rec.model_option_id = oid
+            rec.available_models = _option_values(opt)
+            rec.current_model = _str(opt.get("currentValue")) or rec.current_model
+            rec.default_model = rec.default_model or rec.current_model
+        elif oid == "thought_level" or category == "thought_level":
+            rec.thought_level_option_id = oid
             rec.thought_level = _str(opt.get("currentValue"))
-            values = [_str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict)]
-            rec.thought_levels = [v for v in values if v]
+            rec.thought_levels = _option_values(opt)
         elif oid == "mode":
             rec.current_mode = _str(opt.get("currentValue")) or rec.current_mode
 
@@ -584,8 +597,16 @@ class AcpClient:
             await self.request("session/close", {"sessionId": session_id}, timeout=5.0)
 
     async def set_model(self, rec: SessionRecord, model_id: str) -> None:
-        await self.request("session/set_model", {"sessionId": rec.session_id, "modelId": model_id})
+        if not rec.model_option_id:
+            await self.request("session/set_model", {"sessionId": rec.session_id, "modelId": model_id})
+            rec.current_model = model_id
+            return
+        res = await self.request("session/set_config_option", {
+            "sessionId": rec.session_id, "configId": rec.model_option_id, "value": model_id,
+        })
         rec.current_model = model_id
+        if isinstance(res, dict):
+            _apply_config_options(rec, res.get("configOptions"))
 
     async def set_mode(self, rec: SessionRecord, mode_id: str) -> None:
         await self.request("session/set_mode", {"sessionId": rec.session_id, "modeId": mode_id})
@@ -593,7 +614,8 @@ class AcpClient:
 
     async def set_thought_level(self, rec: SessionRecord, level: str) -> None:
         res = await self.request("session/set_config_option", {
-            "sessionId": rec.session_id, "configId": "thought_level", "value": level,
+            "sessionId": rec.session_id, "configId": rec.thought_level_option_id or "thought_level",
+            "value": level,
         })
         rec.thought_level = level
         if isinstance(res, dict):

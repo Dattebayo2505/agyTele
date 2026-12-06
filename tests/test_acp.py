@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 from src.acp import client as acp_client, permissions as acp_permissions
-from src.acp.client import AcpClient, AcpStartError, SessionRecord
-from src.acp.turn import REPLY_SEPARATOR, join_replies, map_usage
+from src.acp.client import AcpClient, AcpError, AcpStartError, SessionRecord, session_record_from
+from src.acp.turn import REPLY_SEPARATOR, join_replies, map_usage, run_acp_turn
 from src.agents.agy.acp import (
     UnknownModelError,
     is_subagent_call,
@@ -42,6 +42,8 @@ from src.core.turn import (
 )
 
 FAKE_AGENT = str(Path(__file__).with_name("fake_acp_agent.py"))
+FIXTURES = Path(__file__).parent / "fixtures"
+CLAUDE = json.loads((FIXTURES / "claude_acp_frames.json").read_text(encoding="utf-8"))["frames"]
 
 
 @pytest.fixture(autouse=True)
@@ -838,3 +840,50 @@ async def test_client_uses_injected_command_and_label(tmp_path: Path) -> None:
     with pytest.raises(AcpStartError, match="fake agent"):
         await bad.start()
     await bad.close()
+
+
+# ── Generic turn driver and category-aware config options ──────────────
+
+
+@pytest.fixture
+def fake_client() -> object:
+    return object()  # the profile's open() raises before the client is used
+
+
+def test_session_record_reads_claude_config_options() -> None:
+    res = CLAUDE[1]["msg"]["result"]
+    rec = session_record_from(res, session_id="", cwd="C:/work", generation=1)
+    assert rec.model_option_id == "model" and rec.thought_level_option_id == "effort"
+    assert {"default", "opus", "sonnet", "haiku"} <= set(rec.available_models)
+    assert rec.current_model == "opus"
+    assert "max" in rec.thought_levels and rec.thought_level == "high"
+    assert rec.current_mode == "bypassPermissions"
+
+
+async def test_set_model_uses_config_option_when_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sent = AcpClient("x"), []
+
+    async def fake_request(method: str, params: dict, **k: Any) -> dict:
+        sent.append((method, params))
+        return {}
+
+    monkeypatch.setattr(client, "request", fake_request)
+    rec = SessionRecord("s1", "C:/work", 1, model_option_id="model")
+    await client.set_model(rec, "haiku")
+    assert sent == [("session/set_config_option", {"sessionId": "s1", "configId": "model", "value": "haiku"})]
+
+
+async def test_run_acp_turn_errors_use_profile_label(fake_client: object) -> None:
+    class P:
+        label = "fake"
+
+        async def open(self, client: Any, **k: Any) -> SessionRecord:
+            raise AcpError("boom")
+
+        async def apply(self, *a: Any, **k: Any) -> None: ...
+
+        def translate(self, u: dict, seen: set[str]) -> None:
+            return None
+
+    r = await run_acp_turn(fake_client, P(), "hi", chat_dir="C:/w", has_session=False, model="", mode="auto")
+    assert r.exit_code == 1 and r.stderr == "fake error: boom"
