@@ -17,6 +17,14 @@ prompt text (first word):
 Session ids starting with "missing" can't be resumed or loaded; "loadonly-" ids
 can only be loaded (with replayed history). Every received method is appended
 to $FAKE_ACP_LOG (one per line) when set.
+
+``--profile claude`` mimics claude-agent-acp 0.115.0 instead: model and effort
+are config options (``session/set_model`` is -32601), the default reply is "hi"
+plus a rate-limit ``usage_update``, sessions stay listed after ``session/close``
+(``session/list`` reports ``updatedAt``, bumped by every prompt), and with
+$FAKE_ACP_REMOTE set the first reply after each new/resume starts with the
+Remote Control notice. Test-only requests: ``_fake/bump {sessionId}`` (an
+outside turn) and ``_fake/add_session {sessionId, cwd, title, updatedAt}``.
 """
 from __future__ import annotations
 
@@ -30,6 +38,11 @@ import uuid
 MODELS = ["fake-model-high", "fake-model-low", "fake-model-xhigh", "other-model"]
 MODES = ["default", "accept-edits", "auto", "plan"]
 LEVELS = ["low", "medium", "high", "xhigh"]
+CLAUDE = "--profile" in sys.argv and sys.argv[sys.argv.index("--profile") + 1:][:1] == ["claude"]
+CLAUDE_MODELS = ["default", "opus", "sonnet", "haiku"]
+CLAUDE_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
+CLAUDE_LEVELS = ["default", "low", "medium", "high", "xhigh", "max"]
+REMOTE_URL = "https://claude.ai/code/session_01FAKEREMOTE000000000000"
 
 _out_lock = threading.Lock()
 _sessions: dict[str, dict] = {}
@@ -37,6 +50,8 @@ _cancelled: dict[str, threading.Event] = {}
 _replies: dict[int, dict] = {}
 _reply_events: dict[int, threading.Event] = {}
 _next_id = [1000]
+_known: dict[str, dict] = {}  # claude profile: sessions on "disk", listed even when closed
+_clock = [0]
 LOG_PATH = os.environ.get("FAKE_ACP_LOG")
 FRAMES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "acp_subagent_frames.json")
 
@@ -76,13 +91,43 @@ def agent_request(method: str, params: dict, timeout: float = 30.0) -> dict:
     return _replies.pop(rid, {"error": {"code": 0, "message": "no reply"}})
 
 
+def stamp() -> str:
+    _clock[0] += 1
+    return f"2026-12-05T10:{_clock[0] // 60:02d}:{_clock[0] % 60:02d}.000Z"
+
+
 def session_state(sid: str, cwd: str) -> dict:
+    if CLAUDE:
+        st = {"model": "opus", "mode": "bypassPermissions", "thought": "high", "cwd": cwd,
+              "remote_pending": bool(os.environ.get("FAKE_ACP_REMOTE"))}
+        _sessions[sid] = st
+        return st
     st = {"model": "fake-model-high", "mode": "default", "thought": "high", "cwd": cwd}
     _sessions[sid] = st
     return st
 
 
+def claude_session_result(sid: str) -> dict:
+    st = _sessions[sid]
+    return {
+        "sessionId": sid,
+        "modes": {"currentModeId": st["mode"],
+                  "availableModes": [{"id": m, "name": m} for m in CLAUDE_MODES]},
+        "configOptions": [
+            {"id": "model", "name": "Model", "category": "model", "type": "select",
+             "currentValue": st["model"],
+             "options": [{"value": m, "name": m.capitalize()} for m in CLAUDE_MODELS]},
+            {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+             "currentValue": st["thought"], "options": [{"value": v, "name": v} for v in CLAUDE_LEVELS]},
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+             "currentValue": st["mode"], "options": [{"value": v, "name": v} for v in CLAUDE_MODES]},
+        ],
+    }
+
+
 def session_result(sid: str) -> dict:
+    if CLAUDE:
+        return claude_session_result(sid)
     st = _sessions[sid]
     return {
         "sessionId": sid,
@@ -119,6 +164,13 @@ def handle_prompt(rid, params: dict) -> None:
     cancel = _cancelled.setdefault(sid, threading.Event())
     cancel.clear()
     done = {"stopReason": "end_turn", "usage": usage()}
+    if CLAUDE:
+        st = _sessions[sid]
+        prev = _known.get(sid, {})
+        _known[sid] = {"cwd": st["cwd"], "updatedAt": stamp(), "title": prev.get("title") or text[:40]}
+        if st.pop("remote_pending", False):
+            chunk(sid, f"\n\n> **Remote Control connected:** Continue this session from claude.ai/code "
+                       f"or the Claude mobile app: {REMOTE_URL}\n> Run /remote-control off to disconnect.\n\n")
     if word == "tool" or word == "subagent":
         name = "invoke_subagent" if word == "subagent" else "run_command"
         update(sid, {"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": name,
@@ -161,10 +213,51 @@ def handle_prompt(rid, params: dict) -> None:
     elif word == "settings":
         st = _sessions[sid]
         chunk(sid, f"model={st['model']} mode={st['mode']} thought={st['thought']}")
+    elif CLAUDE:
+        chunk(sid, "hi")
+        update(sid, {"sessionUpdate": "usage_update", "used": 100, "size": 1000000, "_meta": {
+            "_claude/rateLimit": {"unifiedWindows": {
+                "five_hour": {"utilization": 0.95, "resetsAt": 1796493000},
+                "seven_day": {"utilization": 0.72, "resetsAt": 1796706000}}}}})
     else:
         chunk(sid, "Hello ")
         chunk(sid, "world")
     reply(rid, done)
+
+
+def handle_claude(method: str, rid, params: dict) -> bool:
+    """claude-agent-acp behavior for `method`; False when it's shared with agy's."""
+    sid = params.get("sessionId", "")
+    if method == "session/list":
+        cwd = params.get("cwd")
+        items = [{"sessionId": k, **v} for k, v in _known.items() if cwd is None or v["cwd"] == cwd]
+        reply(rid, {"sessions": items})
+    elif method == "session/set_model":
+        reply(rid, error={"code": -32601, "message": "Method not found"})
+    elif method == "session/set_mode":
+        if params.get("modeId") not in CLAUDE_MODES:
+            reply(rid, error={"code": -32602, "message": f"Unknown mode: {params.get('modeId')}"})
+            return True
+        _sessions[sid]["mode"] = params["modeId"]
+        reply(rid, {})
+    elif method == "session/set_config_option":
+        key, allowed = {"model": ("model", CLAUDE_MODELS), "effort": ("thought", CLAUDE_LEVELS)}.get(
+            params.get("configId"), ("", []))
+        if params.get("value") not in allowed:
+            reply(rid, error={"code": -32602, "message": "Invalid value"})
+            return True
+        _sessions[sid][key] = params["value"]
+        reply(rid, {"configOptions": session_result(sid)["configOptions"]})
+    elif method == "_fake/bump":
+        _known[sid]["updatedAt"] = stamp()
+        reply(rid, {})
+    elif method == "_fake/add_session":
+        _known[sid] = {"cwd": params["cwd"], "title": params.get("title", ""),
+                       "updatedAt": params.get("updatedAt") or stamp()}
+        reply(rid, {})
+    else:
+        return False
+    return True
 
 
 def handle(msg: dict) -> None:
@@ -179,6 +272,8 @@ def handle(msg: dict) -> None:
         return
     log(method)
     sid = params.get("sessionId", "")
+    if CLAUDE and handle_claude(method, rid, params):
+        return
     if method == "initialize":
         reply(rid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True},
                     "agentInfo": {"name": "Fake ACP", "version": "0.0.1"}, "authMethods": []})

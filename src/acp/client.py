@@ -44,7 +44,7 @@ from src.core import platform_compat as compat
 from src.acp.proc import iter_lines, kill_tree
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -193,10 +193,12 @@ class AcpConnection:
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         label: str = "agy acp",
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.argv = list(argv)
         self.label = label
         self.cwd = cwd
+        self.env = env
         self._on_notification = on_notification
         self._on_request = on_request
         self._proc: asyncio.subprocess.Process | None = None
@@ -226,7 +228,7 @@ class AcpConnection:
             self._proc = await asyncio.create_subprocess_exec(
                 *self.argv,
                 cwd=self.cwd,
-                env=os.environ.copy(),
+                env=dict(self.env) if self.env is not None else os.environ.copy(),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -386,6 +388,7 @@ class AcpClient:
         args: Sequence[str] = DEFAULT_ARGS,
         label: str = "agy acp",
         cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
         request_timeout: float = _REQUEST_TIMEOUT_S,
         max_starts: int = _MAX_STARTS,
         start_window_s: float = _START_WINDOW_S,
@@ -394,6 +397,7 @@ class AcpClient:
         self.label = label
         self.args = tuple(args)
         self.cwd = cwd
+        self.env = env  # the child's whole environment; None inherits ours
         self.request_timeout = request_timeout
         self._conn: AcpConnection | None = None
         self._start_lock = asyncio.Lock()
@@ -442,6 +446,7 @@ class AcpClient:
             conn = AcpConnection(
                 [exe, *self.args], cwd=self.cwd,
                 on_notification=self._on_notification, on_request=self._on_request, label=self.label,
+                env=self.env,
             )
             await conn.start()
             try:

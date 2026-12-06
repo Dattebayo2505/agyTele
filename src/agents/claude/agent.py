@@ -1,0 +1,296 @@
+"""`ClaudeAgent`: Claude Code over `claude-agent-acp` behind the `Agent` interface.
+
+The adapter starts lazily on first use, so a missing Node install only makes
+Claude unavailable instead of failing the daemon. Sessions stay open with no
+idle limit; `release_session` (and an adapter restart or `close`) drops them.
+Before each prompt the freshness check compares the session's ``updatedAt``
+with what the bridge last saw, and reopens it from disk when a terminal or the
+phone moved it on, so their turns aren't overwritten by a stale branch.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import shutil
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from src.acp.client import AcpClient, AcpError, AcpStartError
+from src.acp.turn import run_acp_turn
+from src.agents.base import TurnResult
+from src.agents.claude import errors, sessions
+from src.agents.claude.acp import ClaudeAcpProfile
+from src.agents.claude.options import ADAPTER_ENV, DEFAULT_ADAPTER, DEFAULT_MODEL, FALLBACK_MODELS
+from src.core.options import DEFAULT_PRINT_TIMEOUT, parse_duration_seconds
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from src.agents.base import FailureKind, ProjectInfo, QuotaWindow, SessionInfo, TurnHooks, TurnRequest
+    from src.core.config import Config
+
+LOG = logging.getLogger("antigravity_telegram_bridge")
+
+ADAPTER_ENV_VAR = "CLAUDE_ACP_BIN"
+_NOT_FOUND = "claude-agent-acp not found (install it or set claude.adapter_path / CLAUDE_ACP_BIN)"
+
+
+def _claude_cfg(cfg: Config | None, key: str) -> str:
+    # getattr: Config gains its `claude` section in Task 2; older configs simply lack it.
+    val = getattr(getattr(cfg, "claude", None), key, "")
+    return val if isinstance(val, str) else ""
+
+
+def _model_options(result: object) -> list[tuple[str, str]]:
+    """(value, name) pairs of a session/new result's model config option."""
+    opts = result.get("configOptions") if isinstance(result, dict) else None
+    for opt in opts if isinstance(opts, list) else []:
+        if isinstance(opt, dict) and (opt.get("id") == "model" or opt.get("category") == "model"):
+            pairs = [(o.get("value"), o.get("name") or o.get("value"))
+                     for o in opt.get("options") or [] if isinstance(o, dict)]
+            return [(v, n) for v, n in pairs if isinstance(v, str) and v and isinstance(n, str)]
+    return []
+
+
+class ClaudeAgent:
+    """Claude Code through one shared, lazily started `claude-agent-acp` process."""
+
+    name = "claude"
+    label = "Claude"
+    fallback_models: list[tuple[str, str]] = FALLBACK_MODELS
+    default_model: str = DEFAULT_MODEL
+
+    def __init__(
+        self,
+        adapter_path: str = DEFAULT_ADAPTER,
+        *,
+        chats_root: Path | None = None,
+        adapter_args: Sequence[str] = (),
+    ) -> None:
+        self.adapter_path = adapter_path
+        self.chats_root = chats_root
+        self.adapter_args = tuple(adapter_args)  # extra argv; tests point this at a fake adapter
+        self._cfg: Config | None = None
+        self._client: AcpClient | None = None
+        self._lock = asyncio.Lock()
+        self._start_error = ""
+        self._models: list[tuple[str, str]] = []
+        self._seen: dict[str, str] = {}  # session id -> updatedAt after our last turn
+        self._remote: dict[str, str] = {}  # session id -> Remote Control URL
+        # (when seen, window -> (utilization, resetsAt)) from the latest turn that reported it.
+        self._rate: tuple[float, dict[str, tuple[float, int]]] | None = None
+
+    # ── Lifecycle ──────────────────────────────────────────────────────
+
+    @property
+    def resolved_path(self) -> str:
+        return (os.environ.get(ADAPTER_ENV_VAR) or _claude_cfg(self._cfg, "adapter_path")
+                or self.adapter_path or DEFAULT_ADAPTER)
+
+    async def start(self, cfg: Config) -> None:
+        self._cfg = cfg  # the adapter itself starts on first use
+
+    def available(self) -> tuple[bool, str]:
+        if shutil.which(self.resolved_path) is None:
+            return False, _NOT_FOUND
+        if self._start_error:
+            return False, self._start_error
+        return True, ""
+
+    async def _ensure(self) -> AcpClient:
+        async with self._lock:
+            if self._client is not None:
+                return self._client  # AcpClient restarts a crashed adapter on its own
+            cwd = str(self.chats_root) if self.chats_root else None
+            client = AcpClient(self.resolved_path, args=self.adapter_args, label="claude", cwd=cwd,
+                               env={**os.environ, **ADAPTER_ENV})
+            try:
+                await client.start()
+            except AcpStartError as exc:
+                self._start_error = str(exc)
+                await client.close()
+                raise
+            self._start_error = ""
+            self._client = client
+            await self._cache_models(client, cwd or os.getcwd())
+            return client
+
+    async def _cache_models(self, client: AcpClient, cwd: str) -> None:
+        # session/new is the only place the account's model list shows up; the session is thrown away.
+        try:
+            res = await client.request("session/new", {"cwd": cwd, "mcpServers": []})
+        except AcpError as exc:
+            LOG.warning("claude model list unavailable: %s", exc.message)
+            return
+        self._models = _model_options(res)
+        sid = res.get("sessionId") if isinstance(res, dict) else None
+        if isinstance(sid, str) and sid:
+            await client.close_session(sid)
+
+    async def close(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.close()
+            except Exception as err:  # noqa: BLE001 - shutdown must continue
+                LOG.warning("claude adapter shutdown failed: %s", err)
+
+    def configured_model(self, cfg: Config) -> str:
+        return _claude_cfg(cfg, "model")
+
+    def version(self) -> str:
+        if self._client is None:
+            return "not started"
+        ver = self._client.agent_info.get("version")
+        return ver if isinstance(ver, str) and ver else "unknown"
+
+    # ── Turns ──────────────────────────────────────────────────────────
+
+    async def _updated_at(self, client: AcpClient, session_id: str, cwd: str) -> str | None:
+        try:
+            listed = await sessions.list_all(client, cwd)
+        except AcpError as exc:
+            LOG.debug("claude session/list failed: %s", exc.message)
+            return None
+        for item in listed:
+            if item["sessionId"] == session_id:
+                val = item.get("updatedAt")
+                return val if isinstance(val, str) else None
+        return None
+
+    async def _reopen_if_changed(self, client: AcpClient, session_id: str, cwd: str) -> None:
+        """Close an attached session that moved on elsewhere, so the turn resumes it from disk."""
+        seen = self._seen.get(session_id)
+        if seen is None:
+            return
+        now = await self._updated_at(client, session_id, cwd)
+        if now is not None and now != seen:
+            LOG.info("claude session %s changed outside the bridge; reopening it", session_id)
+            await client.close_session(session_id)
+
+    async def run_turn(self, req: TurnRequest, hooks: TurnHooks) -> TurnResult:
+        try:
+            client = await self._ensure()
+        except AcpStartError as exc:
+            msg = f"claude unavailable: {exc}"
+            return TurnResult(text="", exit_code=1, stderr=msg, error=msg)
+        if req.session_id and client.attached(req.session_id):
+            # Must run before prompting: a prompt on the stale copy would branch off the outside turn.
+            await self._reopen_if_changed(client, req.session_id, req.chat_dir)
+        try:
+            timeout = parse_duration_seconds(req.timeout or DEFAULT_PRINT_TIMEOUT)
+        except ValueError:
+            timeout = parse_duration_seconds(DEFAULT_PRINT_TIMEOUT)
+
+        sid = req.session_id
+
+        async def on_event(event: dict[str, Any]) -> None:
+            nonlocal sid
+            if event.get("event") == "init" and isinstance(event.get("conversation_id"), str):
+                sid = event["conversation_id"]
+            if hooks.on_event is not None:
+                await hooks.on_event(event)
+
+        profile = ClaudeAcpProfile()
+        try:
+            result = await run_acp_turn(
+                client, profile, req.prompt, chat_dir=req.chat_dir, has_session=req.has_session,
+                model=req.model, mode=req.mode, effort=req.effort, session_id=req.session_id,
+                timeout=timeout, on_event=on_event, stop_event=hooks.stop_event,
+                on_permission=hooks.on_permission,
+            )
+        except AcpStartError as exc:
+            self._start_error = str(exc)
+            msg = f"claude unavailable: {exc}"
+            return TurnResult(text="", exit_code=1, stderr=msg, error=msg)
+        if sid:
+            seen = await self._updated_at(client, sid, req.chat_dir)
+            if seen is not None:
+                self._seen[sid] = seen
+            if profile.remote_url:
+                self._remote[sid] = profile.remote_url
+        if profile.rate_limits:
+            self._rate = (time.time(), dict(profile.rate_limits))
+        return result
+
+    def classify(self, result: TurnResult) -> FailureKind:
+        return errors.classify(result)
+
+    async def list_models(self) -> list[tuple[str, str]]:
+        return list(self._models or self.fallback_models)
+
+    def remote_url(self, session_id: str) -> str:
+        return self._remote.get(session_id, "")
+
+    async def release_session(self, session_id: str) -> None:
+        """Close the session if the adapter holds it and forget what we knew about it."""
+        client = self._client
+        if client is not None and client.alive and client.attached(session_id):
+            try:
+                await client.close_session(session_id)
+            except AcpError as exc:
+                LOG.warning("claude session/close for %s failed: %s", session_id, exc.message)
+        self._seen.pop(session_id, None)
+        self._remote.pop(session_id, None)
+
+    # ── Pickers ────────────────────────────────────────────────────────
+
+    async def _client_or_none(self) -> AcpClient | None:
+        try:
+            return await self._ensure()
+        except AcpStartError as exc:
+            LOG.warning("claude unavailable for session listing: %s", exc)
+            return None
+
+    async def list_projects(self) -> list[ProjectInfo]:
+        client = await self._client_or_none()
+        if client is None:
+            return []
+        try:
+            return await sessions.recent_projects(client)
+        except AcpError as exc:
+            LOG.warning("claude session/list failed: %s", exc.message)
+            return []
+
+    async def list_sessions(self, cwd: str, limit: int = 5) -> list[SessionInfo]:
+        client = await self._client_or_none()
+        if client is None:
+            return []
+        try:
+            return await sessions.project_sessions(client, cwd, limit)
+        except AcpError as exc:
+            LOG.warning("claude session/list failed: %s", exc.message)
+            return []
+
+    async def session_workspace(self, session_id: str) -> tuple[bool, list[str]]:
+        client = await self._client_or_none()
+        if client is None:
+            return False, []
+        try:
+            return await sessions.session_workspace(client, session_id)
+        except AcpError as exc:
+            LOG.warning("claude session/list failed: %s", exc.message)
+            return False, []
+
+    async def find_session_by_hash(self, h: str) -> str | None:
+        client = await self._client_or_none()
+        if client is None:
+            return None
+        try:
+            return await sessions.find_session_by_hash(client, h)
+        except AcpError as exc:
+            LOG.warning("claude session/list failed: %s", exc.message)
+            return None
+
+    # ── Usage and /compact: filled in by Task 6 ───────────────────────
+
+    async def compact(self, session_id: str, cwd: str | None) -> tuple[str, int | None]:
+        return "failed", None
+
+    async def usage_report(self) -> list[QuotaWindow] | None:
+        return None
+
+    async def footer_quota(self, model: str) -> str:
+        return ""
