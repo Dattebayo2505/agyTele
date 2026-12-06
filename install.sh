@@ -56,6 +56,24 @@ if [[ ! -d "${HOME}/.gemini/antigravity-cli" ]]; then
     echo "WARN: ${HOME}/.gemini/antigravity-cli missing — run \`agy\` interactively once to log in" >&2
 fi
 
+echo "==> Claude Code chats (optional)"
+CLAUDE_ADAPTER_PKG="@agentclientprotocol/claude-agent-acp@0.115.0"
+CLAUDE_ADAPTER_HINT="npm install -g ${CLAUDE_ADAPTER_PKG}"
+if command -v claude-agent-acp >/dev/null 2>&1; then
+    echo "    claude-agent-acp already installed: $(command -v claude-agent-acp)"
+elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && [[ -t 0 ]]; then
+    read -r -p "Enable Claude Code chats? (installs claude-agent-acp globally) [y/N] " CLAUDE_ANSWER || CLAUDE_ANSWER=""
+    if [[ "${CLAUDE_ANSWER}" =~ ^[Yy] ]]; then
+        npm install -g "${CLAUDE_ADAPTER_PKG}" \
+            || echo "WARN: npm install failed — run later: ${CLAUDE_ADAPTER_HINT}" >&2
+    else
+        echo "    skipped; to enable later: ${CLAUDE_ADAPTER_HINT}"
+    fi
+else
+    # No Node/npm, or no terminal to ask on: leave it as a later step.
+    echo "    to enable later (needs Node.js and npm): ${CLAUDE_ADAPTER_HINT}"
+fi
+
 echo "==> Registering the agy plugin -> ${AGY_PLUGIN_LINK}"
 mkdir -p "${AGY_PLUGINS_DIR}"
 if [[ "$(cd "${AGY_PLUGIN_LINK}" 2>/dev/null && pwd -P || true)" == "${PLUGIN_DIR}" ]]; then
@@ -107,6 +125,10 @@ if [[ ! -f "${PLUGIN_DIR}/config.json" ]]; then
 
   3. Or, from a shell / agy session (telegram-bridge skill):
        ${PLUGIN_DIR}/bin/agy-telegram-bridge start
+
+  Optional, for Claude Code chats: install Node.js, then
+       ${CLAUDE_ADAPTER_HINT}
+     and log in once with \`claude\`.
 
 EOF
 else

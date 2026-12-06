@@ -18,6 +18,7 @@ About **10 minutes** the first time, including creating the Telegram bot. Subseq
 | `agy` CLI on `PATH` | `agy --version` |
 | Authenticated `agy` session | `~/.gemini/antigravity-cli/` exists after running `agy` once |
 | Outbound HTTPS to `api.telegram.org` | `curl -sSI https://api.telegram.org/` returns `HTTP/2 200` |
+| *Optional, for Claude Code chats:* Node.js, `npm install -g @agentclientprotocol/claude-agent-acp@0.115.0`, and `claude` logged in once | `claude-agent-acp --help` |
 
 The host does not need an inbound port unless you enable webhook mode. Long-poll mode is outbound only.
 
@@ -70,6 +71,8 @@ Set the required fields:
 ```
 
 Pinning `allowed_chat_ids` to your user ID locks the bot to your DM (private chat id equals user id).
+
+Optional keys for Claude Code chats: `"agent": "claude"` makes Claude the default for new chats (default `"agy"`), and `"claude": {"adapter_path": "", "model": ""}` sets a non-`PATH` adapter location and a default Claude model. `CLAUDE_ACP_BIN` in the environment overrides `claude.adapter_path`. Each chat can still switch agents in `/settings` → 🤖 Agent. See the README's "Claude Code chats" section for using a session from Telegram, the phone and a terminal one place at a time.
 
 ## Step 5 — Install
 
@@ -148,6 +151,7 @@ holds `agy`'s OAuth token in `%USERPROFILE%\.gemini\antigravity-cli`.
 - Windows 10 or 11
 - Python ≥ 3.11 and `uv` on `PATH`
 - `agy.exe` on `PATH`, already authenticated (run `agy` once interactively)
+- Optional, for Claude Code chats: Node.js, `npm install -g @agentclientprotocol/claude-agent-acp@0.115.0` (`install.ps1` offers it), and `claude` logged in once
 
 ### Install
 

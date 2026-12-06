@@ -232,7 +232,7 @@ Components are discovered by convention: `skills/telegram-bridge/SKILL.md` is th
 - `stop` → `systemctl --user stop antigravity-telegram-bridge.service`
 - `status` → `systemctl --user status antigravity-telegram-bridge.service`
 - `logs` → tails `$AGY_BRIDGE_LOG_FILE` or `~/.antigravity/bridge/logs/bridge.log` (`lines` clamped to 1–10000)
-- `setup` → checks config.json validity, validates Telegram bot token via `getMe` (token redacted from all output), checks `$AGY_BIN --version`, `uv`, and the agy auth dir
+- `setup` → checks config.json validity, validates Telegram bot token via `getMe` (token redacted from all output), checks `$AGY_BIN --version`, `uv`, the agy auth dir, and (informational only) whether `claude-agent-acp` is found
 
 ## Configuration
 
@@ -263,6 +263,32 @@ Components are discovered by convention: `skills/telegram-bridge/SKILL.md` is th
 - `agy.mode`: `auto` (alias `code`, the default), `accept-edits`, `plan`, or `ask`. ACP: `session/set_mode` (`ask` → agy `default`). Print: `agy --mode`; `plan`/`ask` also omit `--dangerously-skip-permissions`. No OS-level sandbox — see note in "Build `agy` argv" above.
 - `agy.backend`: `acp` (default) or `print`. See "ACP backend".
 - `agy.permission_timeout`: auto-deny delay for approval buttons (default `5m`; `0` = until the turn timeout).
+- `agent`: default agent for new chats, `agy` (default) or `claude`. A chat's own choice is stored in its state.
+- `claude.adapter_path`: path to `claude-agent-acp`; `CLAUDE_ACP_BIN` overrides it, else `PATH` is searched.
+- `claude.model`: default Claude model; same argv-safe validation as `agy.model`.
+
+## Agents (agy and Claude Code)
+
+Each chat runs one agent, chosen in Settings → Agent; core resolves it with
+`src/agents/registry.agent_for(cs, cfg)` and never imports a concrete backend. Chat state keeps
+one `AgentSettings` (model, effort, session id, project list) per agent, so switching agents keeps
+each one's settings. A switch is refused while a turn runs, so a finishing turn can't write into
+the other agent's settings.
+
+Claude Code runs through the ACP adapter `claude-agent-acp` (`npm install -g @agentclientprotocol/claude-agent-acp@0.115.0`), driven by
+the same generic ACP turn loop as agy (`src/acp/turn.py`) with a Claude profile. Points that shaped
+it:
+
+- The adapter is started with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. By default Claude Code runs
+  subagents in the background and delivers their result as an out-of-turn message after the reply;
+  the bridge has no turn left to show it in. With the variable set they finish inside the turn.
+- A Claude session can also be continued from its Remote Control link (phone) or `claude --resume`
+  (terminal). The bridge reopens the session before each Telegram turn when it changed elsewhere.
+  Two places prompting at once still fork the conversation, so the docs say "use one place at a time".
+- Turns started on the phone reach the bridge with no subscriber and are dropped, so they aren't
+  mirrored into Telegram.
+- A missing adapter or Node only disables Claude: the picker shows it as unavailable with the reason,
+  and the doctor reports it without failing.
 
 The config file is read once at daemon start.
 
@@ -282,7 +308,7 @@ This is Option B from the adoption plan (cwd auto-resolution). It keeps the impl
 - **httpx** for Telegram HTTP API, **pyyaml** for OKF memory front matter.
 - `uv` for venv creation in `install.sh`.
 
-No Node, no npm packages, no third-party LLM SDKs.
+No third-party LLM SDKs. Node and the npm package `@agentclientprotocol/claude-agent-acp@0.115.0` are needed only for Claude Code chats.
 
 ## Install flow
 
@@ -295,6 +321,7 @@ No Node, no npm packages, no third-party LLM SDKs.
 5. Links the checkout into `~/.gemini/config/plugins/telegram-bridge` (agy plugin registration).
 6. Renders `systemd/antigravity-telegram-bridge.service.template` with `$HOME`, the checkout path and venv-python path → `~/.config/systemd/user/antigravity-telegram-bridge.service`.
 7. Runs `systemctl --user daemon-reload` and `systemctl --user enable antigravity-telegram-bridge.service`.
+8. If `node` and `npm` are on `PATH` and a terminal is attached, asks whether to enable Claude Code chats and on yes runs `npm install -g @agentclientprotocol/claude-agent-acp@0.115.0`; otherwise it prints that command as a later step.
 
 The installer does **not** start the service.
 

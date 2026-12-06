@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -146,6 +147,32 @@ def _check_agy_auth(report: list[str]) -> None:
         )
 
 
+CLAUDE_ADAPTER_PACKAGE = "@agentclientprotocol/claude-agent-acp@0.115.0"
+
+
+def _claude_adapter_path(cfg: Any) -> str | None:
+    """Adapter on disk: CLAUDE_ACP_BIN, then claude.adapter_path, then PATH; None if missing."""
+    claude_cfg = getattr(cfg, "claude", None)
+    configured = (
+        os.environ.get("CLAUDE_ACP_BIN", "").strip()
+        or getattr(claude_cfg, "adapter_path", "")
+        or "claude-agent-acp"
+    )
+    return shutil.which(configured)
+
+
+def _check_claude_adapter(report: list[str], cfg: Any) -> None:
+    """Informational only: agy chats work without the adapter, so this never adds a ✗ line."""
+    path = _claude_adapter_path(cfg)
+    if path:
+        report.append(f"✓ claude-agent-acp: {path}")
+    else:
+        report.append(
+            "• claude-agent-acp not found — Claude chats disabled "
+            f"(npm install -g {CLAUDE_ADAPTER_PACKAGE})"
+        )
+
+
 def _check_telegram(report: list[str], bot_token: str) -> None:
     try:
         import httpx
@@ -171,6 +198,7 @@ def _action_setup() -> dict[str, Any]:
     _check_agy(report)
     _check_uv(report)
     _check_agy_auth(report)
+    _check_claude_adapter(report, cfg)
     _check_telegram(report, cfg.telegram.bot_token)
     ok = not any(line.startswith("✗") for line in report)
     return {"ok": ok, "output": "\n".join(report)}
