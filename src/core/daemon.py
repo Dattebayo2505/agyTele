@@ -795,7 +795,7 @@ def main() -> None:
     # Select the message catalogue before anything user-facing is emitted.
     set_language(cfg.language)
     chats_root = _resolve_chats_root(cfg)
-    registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root))
+    registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root, cfg=cfg))
     agent = registry.get("agy")
     stop = asyncio.Event()
 

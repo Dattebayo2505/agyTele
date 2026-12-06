@@ -50,3 +50,26 @@ def test_agent_for_falls_back_to_agy(cs: ChatState, cfg: Config) -> None:
     registry.install({"agy": a})
     cs.agent = "claude"
     assert registry.agent_for(cs, cfg) is a
+
+
+def test_default_agents_include_claude(tmp_path, cfg: Config, monkeypatch) -> None:
+    from src.agents.claude.agent import ClaudeAgent
+
+    monkeypatch.delenv("CLAUDE_ACP_BIN", raising=False)
+    agents = registry.default_agents("agy", chats_root=tmp_path, cfg=cfg)
+    assert set(agents) == {"agy", "claude"}
+    assert isinstance(agents["claude"], ClaudeAgent)
+    assert agents["claude"].adapter_path == "claude-agent-acp"
+    assert agents["claude"].chats_root == tmp_path
+
+
+def test_claude_adapter_path_env_overrides_config(monkeypatch, cfg: Config) -> None:
+    from dataclasses import replace
+
+    from src.core.config import ClaudeConfig
+
+    monkeypatch.delenv("CLAUDE_ACP_BIN", raising=False)
+    cfg = replace(cfg, claude=ClaudeConfig(adapter_path="C:/cfg/claude-agent-acp.cmd"))
+    assert registry.default_agents("agy", cfg=cfg)["claude"].adapter_path == "C:/cfg/claude-agent-acp.cmd"
+    monkeypatch.setenv("CLAUDE_ACP_BIN", "C:/env/claude-agent-acp.cmd")
+    assert registry.default_agents("agy", cfg=cfg)["claude"].adapter_path == "C:/env/claude-agent-acp.cmd"
