@@ -11,13 +11,15 @@ from src.core.commands import (
     _render_projects_picker,
     handle_callback,
     handle_text_command,
+    render_status,
 )
 from src.core.options import _normalize_workspace_uri, dir_hash
 from src.core.config import AgyConfig, Config, TelegramConfig
-from src.core.state import ChatState
+from src.core.state import AgentSettings, ChatState
 from src.core.telegram import CallbackQuery
 from src.agents import registry
 from src.agents.agy.agent import AgyAgent
+from tests.fake_agent import FakeAgent
 
 
 def _cfg(model: str = "", mode: str = "code") -> Config:
@@ -864,3 +866,67 @@ def test_display_path_home_collapsing(monkeypatch) -> None:
     assert _display_path(sibling) == sibling
     if os.name == "nt":
         assert _display_path(str(home / "proj").upper()).replace("\\", "/").lower() == "~/proj"
+
+
+# ── Agent picker (Phase 2) ─────────────────────────────────────────────
+
+def _install_claude(**kw: object) -> FakeAgent:
+    fake = FakeAgent("claude", "Claude", **kw)  # type: ignore[arg-type]
+    registry.install({"claude": fake})
+    return fake
+
+
+def _agent_cq(data: str) -> CallbackQuery:
+    return CallbackQuery(update_id=1, callback_query_id="q", user_id=42, chat_id=42, data=data, message_id=1)
+
+
+async def test_settings_keyboard_has_agent_button() -> None:
+    reply = await handle_text_command(_FakeMsg("/settings"), _state(), _cfg())
+    assert reply.keyboard[0] == [{"text": "🤖 Agent: agy", "callback_data": "nav:agent"}]
+
+
+async def test_agent_picker_marks_current_and_unavailable() -> None:
+    _install_claude(ok=False, reason="adapter not found")
+    reply = await handle_callback(_agent_cq("nav:agent"), _state(), _cfg())
+    buttons = [b for row in reply.keyboard for b in row]
+    assert {"text": "✅ agy", "callback_data": "A:agy"} in buttons
+    assert {"text": "🚫 Claude", "callback_data": "A:claude"} in buttons
+    assert buttons[-1]["callback_data"] == "nav:settings"
+    assert "agy" in reply.text
+
+
+async def test_switch_agent_clears_only_target_session() -> None:
+    _install_claude()
+    cs = _state()
+    cs.conversation_id, cs.has_session = "a1", True
+    cs.agents["claude"] = AgentSettings(conversation_id="c1", has_session=True)
+    reply = await handle_callback(_agent_cq("A:claude"), cs, _cfg())
+    assert cs.agent == "claude"
+    assert cs.conversation_id == "" and cs.has_session is False
+    assert cs.agents["agy"].conversation_id == "a1" and cs.agents["agy"].has_session is True
+    assert "Claude" in reply.toast
+
+
+async def test_switch_agent_refused_during_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_claude()
+    monkeypatch.setattr("src.core.turn.is_turn_active", lambda chat_id: True)
+    cs = _state()
+    reply = await handle_callback(_agent_cq("A:claude"), cs, _cfg())
+    assert cs.agent == "agy"
+    assert reply.toast == "Finish or stop the current turn before switching agents."
+
+
+async def test_switch_to_unavailable_agent_shows_reason() -> None:
+    _install_claude(ok=False, reason="adapter not found")
+    cs = _state()
+    reply = await handle_callback(_agent_cq("A:claude"), cs, _cfg())
+    assert cs.agent == "agy"
+    assert reply.toast == "Claude is unavailable: adapter not found"
+
+
+async def test_status_names_agent() -> None:
+    _install_claude()
+    cs = _state()
+    assert "Agent:      agy" in render_status(cs, _cfg())
+    await handle_callback(_agent_cq("A:claude"), cs, _cfg())
+    assert "Agent:      Claude" in render_status(cs, _cfg())

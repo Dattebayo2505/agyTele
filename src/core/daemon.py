@@ -206,7 +206,7 @@ async def _do_turn(
         record_error()
         # On failure execute_turn returns the sanitized agy/API error (or a
         # partial response) as text; prefer it over the generic code message.
-        reply = text or t("agy_failed", code=code)
+        reply = text or t("agy_failed", code=code, agent=registry.agent_for(cs, cfg).label)
     else:
         record_turn()
         if not cs.has_session:
@@ -215,7 +215,10 @@ async def _do_turn(
         reply = text or t("empty_reply")
     # Post-turn maintenance: update OKF memory layer, clean inbox
     try:
-        await asyncio.to_thread(attach_memory, cs.chat_dir, state, chat_id=msg.chat_id)
+        await asyncio.to_thread(
+            attach_memory, cs.chat_dir, state, chat_id=msg.chat_id,
+            agent_label=registry.agent_for(cs, cfg).label,
+        )
     except Exception as err:
         LOG.debug("attach_memory failed: %s", type(err).__name__)
     try:

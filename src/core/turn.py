@@ -131,6 +131,11 @@ class _StopSet(set[asyncio.Event]):
 ACTIVE_STOPS: dict[int, _StopSet] = {}
 
 
+def is_turn_active(chat_id: int) -> bool:
+    """True while a turn for this chat is running (it registered a stop event)."""
+    return bool(ACTIVE_STOPS.get(chat_id))
+
+
 def stop_chat(chat_id: int) -> bool:
     """Trigger all active stop events for a given chat_id.
 
@@ -467,7 +472,7 @@ async def execute_turn(
     async def on_permission(params: dict) -> dict:
         return await acp_permissions.ask(
             params, tg=tg, chat_id=chat_id, updater=updater, timeout_s=permission_timeout,
-            message_thread_id=msg.message_thread_id,
+            message_thread_id=msg.message_thread_id, agent_label=agent.label,
         )
 
     hb_stop = asyncio.Event()
@@ -520,7 +525,7 @@ async def execute_turn(
         elif result.exit_code not in (0, 124, 130):
             detail = _error_detail(result)
             if detail:
-                reply_text = f"{t('agy_failed', code=result.exit_code)}\n\n{detail}"
+                reply_text = f"{t('agy_failed', code=result.exit_code, agent=agent.label)}\n\n{detail}"
 
     if model_before and not cs.model:
         # Only the invalid-model fallback clears the override mid-turn.

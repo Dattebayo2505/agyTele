@@ -114,6 +114,7 @@ def attach_memory(
     bridge_version: str = "",
     *,
     chat_id: int | None = None,
+    agent_label: str = "agy",
 ) -> Path:
     """Write this chat's bridge state as an OKF v0.1 bundle.
 
@@ -151,7 +152,7 @@ def attach_memory(
         session_md = f"""---
 type: status
 title: "Bridge Session State"
-description: "This chat's agy session status"
+description: "This chat's {agent_label} session status"
 tags: [bridge, session, state, runtime]
 timestamp: {ts}
 confidence: high
@@ -224,7 +225,7 @@ confidence: high
         rows.append(f"| [{c['name']}]({c['path']}) | {c['tags']} |")
     index_content = f"""# Agy Bridge Memory Catalog
 
-This is the OKF v0.1 memory layer for the agy-to-im bridge. The agy CLI reads
+This is the OKF v0.1 memory layer for the agy-to-im bridge. The {agent_label} CLI reads
 this catalog to access persistent operational knowledge without consuming
 context window on irrelevant state.
 
