@@ -146,7 +146,7 @@ Example `config.json`:
 | `telegram.allowed_user_ids` | **Yes** | Non-empty list of allowed numeric user IDs. |
 | `telegram.allowed_chat_ids` | Optional | Whitelist of allowed chat IDs (e.g. your DM user ID to prevent group use). |
 | `agy.chats_root` | Optional | Directory root for per-chat sessions (default: `~/.antigravity/bridge/chats`). **This is what controls where `agy` runs.** |
-| `agy.default_workdir` | Optional | Used only by the `/files` command (`src/core/commands.py`). Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
+| `agy.default_workdir` | Optional | Used only by the `/files` and `/tree` commands (`src/core/commands.py`), when the chat has no folder of its own. Despite the name it does **not** set `agy`'s working directory — see [Working Directories](#working-directories--the-agy-workspace). |
 | `agy.model` | Optional | Override model ID (empty string = agy default). |
 | `agy.mode` | Optional | `auto` (alias `code`, default), `accept-edits`, `plan`, or `ask`. ACP: sent as `session/set_mode` (`ask` → agy's `default` mode, which asks via Telegram buttons). Print: passed as `agy --mode`; `plan` and `ask` drop `--dangerously-skip-permissions`. No OS-level isolation. |
 | `agy.backend` | Optional | `acp` (default): persistent `agy acp --process-per-session` client. `print`: one `agy -p` per turn. ACP falls back to print automatically if `agy acp` can't start (log: `agy acp failed to start (...); falling back to print mode`). |

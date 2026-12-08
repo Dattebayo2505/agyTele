@@ -10,7 +10,7 @@ in the chat's work folder. It shows names, sizes and git state only, never file 
 ## Behaviour
 
 - **Root:** `cs.chat_dir`, else `cfg.agy.default_workdir` (same rule as `/files`). Neither set, or the folder is missing → a "no work folder" reply.
-- **Always skipped:** `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`,
+- **Always skipped:** `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.pytest_tmp` (this repo's pytest `--basetemp`), `.mypy_cache`,
   `.ruff_cache`, `.bridge-inbox`. Skipped names that were actually found are listed at the bottom of the page.
 - **Nested repos / worktrees:** a folder that holds its own `.git` entry is one closed row with an "R" marker and is not scanned.
 - **Git-ignored files stay visible**, greyed with an **I** badge. `.gitignore` is never used to hide files.

@@ -20,7 +20,7 @@ from src.core.tree_page import PAGE_TEMPLATE
 
 SKIP_DIRS = frozenset({
     ".git", "node_modules", ".venv", "venv", "__pycache__",
-    ".pytest_cache", ".mypy_cache", ".ruff_cache", INBOX_DIR_NAME,
+    ".pytest_cache", ".pytest_tmp", ".mypy_cache", ".ruff_cache", INBOX_DIR_NAME,
 })
 SCAN_LIMIT = 20_000
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 import sqlite3
 
 import pytest
@@ -17,7 +18,7 @@ from src.core.commands import (
 )
 from src.core.options import _normalize_workspace_uri, dir_hash
 from src.core.config import AgyConfig, Config, LauncherConfig, TelegramConfig
-from src.core.state import AgentSettings, ChatState
+from src.core.state import NO_AGENT, AgentSettings, ChatState
 from src.core.telegram import CallbackQuery
 from src.agents import registry
 from src.agents.agy.agent import AgyAgent
@@ -630,6 +631,38 @@ async def test_files_without_workdir() -> None:
     cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig(default_workdir=""))
     reply = await handle_text_command(_FakeMsg("/files"), ChatState(chat_dir=""), cfg)
     assert reply is not None and "folder" in reply.text.lower()
+
+
+async def test_tree_sends_the_work_folder_as_an_html_document(tmp_path) -> None:
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "a.py").write_text("abc")
+    # No agent picked yet: /tree only reads the folder, so it must still work.
+    cs = ChatState(chat_dir=str(proj), agent=NO_AGENT)
+
+    reply = await handle_text_command(_FakeMsg("/tree"), cs, _cfg())
+
+    assert reply is not None and reply.document is not None
+    try:
+        assert reply.document.suffix == ".html"
+        assert reply.document.name.startswith("proj-tree-")
+        assert "a.py" in reply.document.read_text(encoding="utf-8")
+        assert "`proj`" in reply.text and "1 files" in reply.text and "3 B" in reply.text
+    finally:
+        shutil.rmtree(reply.document.parent)
+
+
+async def test_tree_without_workdir() -> None:
+    cfg = Config(telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]), agy=AgyConfig(default_workdir=""))
+    reply = await handle_text_command(_FakeMsg("/tree"), ChatState(chat_dir=""), cfg)
+    assert reply is not None and reply.document is None
+    assert "folder" in reply.text.lower()
+
+
+async def test_tree_with_missing_workdir(tmp_path) -> None:
+    reply = await handle_text_command(_FakeMsg("/tree"), ChatState(chat_dir=str(tmp_path / "gone")), _cfg())
+    assert reply is not None and reply.document is None
+    assert "gone" in reply.text
 
 
 async def test_queue_command_uses_daemon_queue(monkeypatch) -> None:

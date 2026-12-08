@@ -307,6 +307,22 @@ async def _drain_queue(
                 nxt_fut.set_result(None)
 
 
+async def _send_document_reply(tg: _TelegramLike, msg: InboundMessage, doc: Path, caption: str) -> None:
+    """Send a command's temp document, then delete it and its folder whether or not the send worked."""
+    try:
+        await tg.send_file(msg.chat_id, doc, caption=caption, message_thread_id=msg.message_thread_id)
+    except Exception as err:
+        LOG.error("send document failed: %s", type(err).__name__)
+        with contextlib.suppress(Exception):
+            await tg.send_message(msg.chat_id, t("document_send_failed"), message_thread_id=msg.message_thread_id)
+    finally:
+        with contextlib.suppress(OSError):
+            doc.unlink(missing_ok=True)
+        # rmdir only removes an empty folder, so a document outside its own temp folder is safe.
+        with contextlib.suppress(OSError):
+            doc.parent.rmdir()
+
+
 async def _process_text(
     msg: InboundMessage, tg: _TelegramLike, state: State,
     state_path: Path, chats_root: Path, cfg: Config,
@@ -328,6 +344,9 @@ async def _process_text(
             if is_new:
                 await _register_chat_state(state, msg.chat_id, cs)
             await _save_state_quietly(state_path, state)
+            if reply.document is not None:
+                await _send_document_reply(tg, msg, reply.document, reply.text)
+                return
             try:
                 await tg.send_message(msg.chat_id, reply.text, keyboard=reply.keyboard, message_thread_id=msg.message_thread_id)
             except Exception as err:
