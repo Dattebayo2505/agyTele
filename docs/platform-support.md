@@ -92,6 +92,8 @@ Design limitations, not bugs — recorded so they are not rediscovered:
 | No graceful stop | Windows | `Stop-ScheduledTask` / `schtasks /End` / `stop.ps1` terminate the process outright; `delete_webhook()` and the health-server close do not run. Use `stop.ps1`, which also kills the real interpreter behind uv's `.venv` launcher stub. |
 | No sandboxing | Windows | The systemd hardening directives have no Scheduled Task equivalent. The daemon — and therefore `agy --dangerously-skip-permissions` — runs with the full privileges of the signed-in user. |
 | Stops at sign-out | Windows | The task uses an interactive token by design. Use a Linux host for unattended operation. |
+| No "Open on laptop" | Linux, macOS | The Sessions screen's 💻 button needs `platform_compat.spawn_terminal`, which only Windows implements (Windows Terminal, else a `cmd` console). The button is hidden elsewhere. |
+| Claude launcher unverified | Linux | List, start, stop and the phone link call the same `claude` CLI commands and are expected to work, but `claude --bg` has only been run on Windows 11 (Claude Code 2.1.339). |
 | OOM-gate inert | macOS | `read_rss_bytes()` returns 0 without `/proc`, so `memory_healthy()` is always true. One reason macOS is out of scope rather than claimed. |
 
 ## Keeping the two platforms in step

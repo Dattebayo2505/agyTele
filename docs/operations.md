@@ -11,6 +11,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Get a Telegram Bot Token](#get-a-telegram-bot-token)
    - [Find Your Telegram User ID](#find-your-telegram-user-id)
    - [Configuration Reference](#configuration-reference)
+   - [Claude Code session launcher](#claude-code-session-launcher)
    - [Language](#language)
    - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
 3. [Installation](#installation)
@@ -152,6 +153,9 @@ Example `config.json`:
 | `agent` | Optional | Default agent for **new** chats: `"agy"` (default) or `"claude"`. Each chat can switch in `/settings` → 🤖 Agent. |
 | `claude.adapter_path` | Optional | Path to `claude-agent-acp` when it isn't on `PATH`. The `CLAUDE_ACP_BIN` environment variable overrides it. |
 | `claude.model` | Optional | Default Claude model (e.g. `sonnet`); empty = Claude Code's default. Same argv-safe check as `agy.model`. |
+| `launcher.enabled` | Optional | `true` (default) shows 🚀 Sessions in `/settings` and enables `/sessions`. See [Claude Code session launcher](#claude-code-session-launcher). |
+| `launcher.claude_path` | Optional | Path to the `claude` executable; empty (default) finds it on `PATH`. |
+| `launcher.max_sessions` | Optional | Running background sessions allowed before ➕ Start is refused, 1–20 (default 5). |
 
 ### Claude Code chats
 
@@ -175,6 +179,41 @@ fails the check. The startup log line ends with `claude_adapter=<path> available
   has no turn to show them in.
 - **Session lifetime:** the bridge keeps a Claude session open with no idle limit. It is closed on
   `/reset`, choosing another session or project, switching agent, an adapter crash, or shutdown.
+
+### Claude Code session launcher
+
+Optional, separate from Claude chats: `/sessions` or `/settings` → 🚀 Sessions lists, starts and
+stops Claude Code background sessions (`claude --bg`) on this machine. The bridge never prompts
+these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in as the bridge's user.
+
+- **The screen** reads `claude agents --json` on every render, so it shows sessions started by hand
+  too. Background sessions get 📱 (Remote Control link, read from `claude logs <id>`), 💻 (opens
+  `claude attach <id>` in a new Windows Terminal window, or a `cmd` console without `wt.exe`;
+  Windows only) and ⏹ (`claude stop <id>`). Interactive terminal sessions are listed with 👁 and are
+  never stopped by the bridge.
+- **Starting** runs `claude --bg --name <folder> --remote-control <folder>` in a folder from
+  Claude's project list or the chat's current folder, with every `CLAUDE*`, `CLAUDECODE` and
+  `AI_AGENT` variable removed from the child's environment. `launcher.max_sessions` (default 5)
+  caps running background sessions from any origin.
+- **Trust prompt:** `claude --bg` refuses a folder Claude Code hasn't trusted ("Workspace not
+  trusted"). Trust carries down from a trusted parent folder, but not into a nested git repo. Open
+  `claude` in the folder once on the laptop and accept the prompt, then start it again.
+- **Phone link:** Remote Control takes a few seconds to connect after a start (about 4 s in
+  testing); until then 📱 answers "No phone link yet".
+- **Sessions outlive the bridge.** Claude Code's own background service runs them, outside the
+  bridge's process tree, so `restart.ps1`, `stop.ps1` and a crash leave them running. The bridge
+  keeps no record of them. Clean up from a shell:
+  ```sh
+  claude agents            # list running sessions (add --json for the raw data)
+  claude stop <id>         # stop one; the conversation is kept (claude --resume <uuid>)
+  claude rm <id>           # stop it and remove it from the list
+  ```
+- **Off switch:** `"launcher": {"enabled": false}` hides the button and makes `/sessions` reply
+  that the launcher is turned off. Nothing else in the bridge changes.
+- **Live test:** `AGYTELE_LIVE_CLAUDE_BG=1 AGYTELE_LIVE_CLAUDE_BG_DIR=<trusted folder> uv run pytest
+  tests/test_launcher_live.py -v` starts, lists and stops a real session in a temporary
+  subfolder. It's skipped otherwise. It leaves the temporary folder's transcript under
+  `~/.claude/projects/`.
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.
