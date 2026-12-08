@@ -205,7 +205,7 @@ function rowEl(r, i) {
   } else {
     const ext = k.n.includes('.') ? k.n.split('.').pop().toLowerCase() : '';
     const tile = el('span', 'tile', (ext || 'f').slice(0, 2));
-    tile.style.background = k.g === 'I' ? '#4a525b' : COLORS[ext] || '#8b98a8';
+    tile.style.background = k.g === 'I' ? '#4a525b' : (Object.prototype.hasOwnProperty.call(COLORS, ext) ? COLORS[ext] : '#8b98a8');
     b.append(el('span', 'gap'), tile);
   }
   const name = el('span', 'name', k.n);
@@ -280,6 +280,7 @@ function legacyCopy(text) {
   ta.setAttribute('readonly', '');
   document.body.append(ta);
   ta.select();
+  ta.setSelectionRange(0, text.length);  // iOS Safari ignores select() alone
   try { return document.execCommand('copy'); } catch (e) { return false; } finally { ta.remove(); }
 }
 
@@ -293,6 +294,7 @@ async function copy(text) {
   $('dlg').hidden = false;
   ta.focus();
   ta.select();
+  ta.setSelectionRange(0, text.length);
 }
 
 // Long press copies; moving more than 10px is a scroll, so it cancels.

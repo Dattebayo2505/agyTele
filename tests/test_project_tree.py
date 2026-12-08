@@ -198,6 +198,33 @@ def test_build_tree_html_writes_a_named_temp_file(repo: Path) -> None:
         shutil.rmtree(out.path.parent)
 
 
+def test_render_html_survives_names_that_are_not_valid_unicode() -> None:
+    # Windows allows lone surrogates in names; they must not break writing the page as UTF-8.
+    tree = Node("proj\udc80", True, children=[Node("bad\udc80name.txt", False)])
+
+    page = render_html(Scan(tree, False, []), git=None, generated="x")
+
+    page.encode("utf-8")
+    assert _page_data(page)["tree"]["c"][0]["n"] == "bad\udc80name.txt"
+
+
+def test_build_tree_html_leaves_no_temp_folder_when_the_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    monkeypatch.setattr("tempfile.mkdtemp", lambda prefix="": str(out_dir))
+
+    def disk_full(*args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", disk_full)
+
+    with pytest.raises(OSError):
+        build_tree_html(tmp_path / "missing-is-fine")
+    assert not out_dir.exists()
+
+
 def test_human_size() -> None:
     assert [human_size(n) for n in (0, 1023, 1536, 5 * 1024 * 1024, 3 * 1024 ** 3)] == [
         "0 B", "1023 B", "1.5 KB", "5.0 MB", "3.0 GB",

@@ -14,9 +14,9 @@ in the chat's work folder. It shows names, sizes and git state only, never file 
   `.ruff_cache`, `.bridge-inbox`. Skipped names that were actually found are listed at the bottom of the page.
 - **Nested repos / worktrees:** a folder that holds its own `.git` entry is one closed row with an "R" marker and is not scanned.
 - **Git-ignored files stay visible**, greyed with an **I** badge. `.gitignore` is never used to hide files.
-- **Symlinks** are never followed. A symlink appears as a file row, size 0.
+- **Symlinks and junctions** are never followed. One appears as a file row, size 0. Detection uses the reparse *tag*, so OneDrive placeholder files still show as normal files.
 - **Cap:** 20,000 entries. Past that, scanning stops and the page shows a "list was cut short" banner.
-- **Git:** one `git status --porcelain=v1 -z --ignored=matching --untracked-files=all` call plus `git rev-parse --abbrev-ref HEAD`, each with a timeout.
+- **Git:** one `git status --porcelain=v1 -z --ignored=matching --untracked-files=all` call plus `git rev-parse --show-prefix` (paths come back relative to the repo top) and `git branch --show-current` (works before the first commit; empty when detached, shown as `HEAD`), each with a timeout.
   `??` → U, `!!` → I (an ignored folder marks everything under it), any other code → M. Deleted paths are skipped. Rename entries (`R`/`C`) carry an extra source path in `-z` mode that is consumed and dropped.
   No git (or git fails) → no badges and no Changed filter.
 
@@ -33,7 +33,7 @@ Ported from canvas artboard "B · Status (chosen)", dark code-editor look.
 
 ## Data contract (Python → page)
 
-`render_html` replaces the literal token `__TREE_DATA__` in the page template with one JSON object, with every `<` written as `<`.
+`render_html` replaces the literal token `__TREE_DATA__` in the page template with one ASCII-only JSON object, with every `<` written as `<`.
 The template's `<title>` uses `__TITLE__`, which is replaced with the HTML-escaped folder name.
 
 ```json
@@ -56,7 +56,7 @@ Node keys: `n` name; `d` 1 for a folder; `c` children (folders only, sorted fold
 
 ## Code
 
-- `src/core/project_tree.py`: `parse_porcelain(bytes) -> dict[str, str]`, `scan(root, *, limit, statuses) -> Scan`, `render_html(scan, meta) -> str`, and the one call the command uses, `build_tree_html(root) -> TreeFile`.
+- `src/core/project_tree.py`: `parse_porcelain(bytes) -> dict[str, str]`, `read_git(root) -> GitInfo | None`, `scan(root, *, limit, statuses) -> Scan`, `render_html(scan, *, git, generated) -> str`, and the one call the command uses, `build_tree_html(root) -> TreeFile`.
 - `src/core/tree_page.py`: the page template string.
 - `BridgeReply.document: Path | None`. The daemon's text-command reply path sends it with `tg.send_file` (already on the daemon's Telegram protocol; `.html` goes out as a document) and deletes the temp file afterwards.
 - Temp file name: `<folder>-tree-YYYYMMDD-HHMM.html`. Caption: `🌳 <folder> · N folders · M files · size · branch`.

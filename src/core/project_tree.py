@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -42,20 +43,18 @@ class Scan:
     skipped: list[str]
 
 
-_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+_LINK_TAGS = {getattr(stat, "IO_REPARSE_TAG_SYMLINK", -1), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)}
 
 
 def _is_link(entry: os.DirEntry[str]) -> bool:
-    # Windows junctions are not symlinks to Python 3.11; the reparse-point flag catches both.
+    # Python 3.11 doesn't call junctions symlinks. Matching the tag, not the reparse-point flag, keeps OneDrive files listed.
     if entry.is_symlink():
         return True
-    if not _REPARSE_POINT:
-        return False
     try:
-        attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+        tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
     except OSError:
         return False
-    return bool(attrs & _REPARSE_POINT)
+    return tag in _LINK_TAGS
 
 
 def scan(root: Path, *, limit: int = SCAN_LIMIT, statuses: dict[str, str] | None = None) -> Scan:
@@ -185,8 +184,10 @@ def _page_data(result: Scan, git: GitInfo | None, generated: str) -> dict[str, A
 
 def _render(data: dict[str, Any]) -> str:
     # "<" escaped so no name can close the <script> element it is embedded in.
-    text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return _HEAD + html.escape(data["meta"]["root"]) + _MID + text + _TAIL
+    # ASCII escapes also carry lone-surrogate names, which can't be written as UTF-8.
+    text = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
+    title = data["meta"]["root"].encode("utf-8", "replace").decode("utf-8")
+    return _HEAD + html.escape(title) + _MID + text + _TAIL
 
 
 def render_html(result: Scan, *, git: GitInfo | None, generated: str) -> str:
@@ -208,8 +209,13 @@ def build_tree_html(root: Path, *, now: datetime | None = None) -> TreeFile:
     now = now or datetime.now()
     git = read_git(root)
     data = _page_data(scan(root, statuses=git.statuses if git else None), git, now.strftime("%Y-%m-%d %H:%M"))
-    path = Path(tempfile.mkdtemp(prefix="agytele-tree-")) / f"{root.name}-tree-{now:%Y%m%d-%H%M}.html"
-    path.write_text(_render(data), encoding="utf-8")
+    folder = Path(tempfile.mkdtemp(prefix="agytele-tree-"))
+    path = folder / f"{root.name}-tree-{now:%Y%m%d-%H%M}.html"
+    try:
+        path.write_text(_render(data), encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     meta = data["meta"]
     return TreeFile(path, meta["folders"], meta["files"], meta["bytes"], meta["branch"])
 

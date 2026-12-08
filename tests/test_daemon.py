@@ -409,7 +409,8 @@ async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytes
         chat_actions=[],
     )
     stop = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.2, stop.set)
+    # 0.2s was flaky on a loaded Windows machine: the turn sometimes hadn't sent the file yet.
+    asyncio.get_running_loop().call_later(1.0, stop.set)
 
     await run(
         cfg=_cfg(),

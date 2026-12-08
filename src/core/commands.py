@@ -488,7 +488,7 @@ async def _handle_tree(cs: "ChatState", cfg: "Config") -> BridgeReply:
         return BridgeReply(t("tree_missing", path=_code_safe(_display_path(wd))))
     try:
         out = await asyncio.to_thread(project_tree.build_tree_html, root)
-    except OSError as err:
+    except (OSError, ValueError, RecursionError) as err:
         LOG.warning("/tree failed: %s", type(err).__name__)
         return BridgeReply(t("tree_failed"))
     caption = t("tree_caption", folder=_code_safe(root.name), folders=out.folders, files=out.files,
