@@ -1,0 +1,248 @@
+"""Telegram Sessions screen: lists, starts, stops and opens Claude Code background sessions."""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+from src.agents import registry
+from src.core import platform_compat
+from src.core.commands import (
+    BridgeReply,
+    _DIR_HASH_RE,
+    _code_safe,
+    _is_existing_dir,
+    phone_button,
+)
+from src.core.options import dir_hash
+from src.core.strings import t
+from src.core.telegram import InlineKeyboard
+from src.launcher.cli import (
+    ClaudeCli,
+    LauncherError,
+    LaunchedSession,
+    NotTrustedError,
+    resolve_claude,
+)
+
+if TYPE_CHECKING:
+    from src.agents.base import ProjectInfo
+    from src.core.config import Config
+    from src.core.state import ChatState
+
+LOG = logging.getLogger(__name__)
+
+_SHORT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+_MAX_LINES = 10
+_PAGE = 10
+_MAX_OFFSET = 10_000
+_TOAST_LIMIT = 200  # Telegram's answerCallbackQuery text cap.
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def make_cli(cfg: "Config") -> ClaudeCli | None:
+    claude = resolve_claude(cfg.launcher.claude_path)
+    return ClaudeCli(claude) if claude else None
+
+
+def _is_working(s: LaunchedSession) -> bool:
+    return s.state == "working" or s.status == "busy"
+
+
+def _state_label(s: LaunchedSession) -> tuple[str, str]:
+    if _is_working(s):
+        return "🟡", t("launcher_state_working")
+    if s.state == "blocked":
+        return "⏸", t("launcher_state_waiting")
+    return "🟢", t("launcher_state_idle")
+
+
+def _age(started: datetime | None) -> str:
+    if started is None:
+        return ""
+    minutes = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
+    if minutes < 1:
+        return "<1m"
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    return f"{hours}h" if hours < 48 else f"{hours // 24}d"
+
+
+def _back_row() -> list[dict]:
+    return [{"text": t("btn_back_to_sessions"), "callback_data": "L:list"}]
+
+
+def _failed_toast(exc: Exception) -> str:
+    text = t("toast_launch_failed", reason=str(exc))
+    return text if len(text) <= _TOAST_LIMIT else text[: _TOAST_LIMIT - 1] + "…"
+
+
+def _unavailable(reason: str, toast: str = "") -> BridgeReply:
+    keyboard: InlineKeyboard = [[
+        {"text": t("btn_refresh"), "callback_data": "L:list"},
+        {"text": t("btn_back_to_settings"), "callback_data": "nav:settings"},
+    ]]
+    return BridgeReply(t("launcher_unavailable", reason=reason), keyboard=keyboard, toast=toast)
+
+
+async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast: str = "") -> BridgeReply:
+    cli = cli or make_cli(cfg)
+    if cli is None:
+        return _unavailable("claude not found", toast)
+    try:
+        sessions = await cli.list_sessions()
+    except LauncherError as exc:
+        return _unavailable(str(exc), toast)
+
+    ordered = sorted(sessions, key=lambda s: s.started_at or _EPOCH, reverse=True)
+    background = [s for s in ordered if s.kind == "background"]
+    shown = ordered[:_MAX_LINES]
+    can_open = platform_compat.terminal_supported()
+
+    lines: list[str] = []
+    rows: InlineKeyboard = []
+    for n, s in enumerate(shown, start=1):
+        icon, label = _state_label(s)
+        if s.kind == "background":
+            line = f"{n}. {icon} `{_code_safe(s.name)[:40]}` · {label}"
+            age = _age(s.started_at)
+            lines.append(f"{line} · {age}" if age else line)
+            row = [{"text": t("btn_launch_phone", n=n), "callback_data": f"L:rc:{s.short_id}"}]
+            if can_open:
+                row.append({"text": t("btn_launch_open", n=n), "callback_data": f"L:open:{s.short_id}"})
+            row.append({"text": t("btn_launch_stop", n=n), "callback_data": f"L:stop:{s.short_id}"})
+            rows.append(row)
+        else:
+            lines.append(f"{n}. 👁 `{_code_safe(s.name)[:40]}` {t('launcher_terminal')} · {label}")
+    if len(ordered) > _MAX_LINES:
+        lines.append(t("launcher_more", count=len(ordered) - _MAX_LINES))
+
+    rows.append([{"text": t("btn_launch_start"), "callback_data": "L:new"}])
+    rows.append([
+        {"text": t("btn_refresh"), "callback_data": "L:list"},
+        {"text": t("btn_back_to_settings"), "callback_data": "nav:settings"},
+    ])
+    if not lines:
+        return BridgeReply(t("launcher_none"), keyboard=rows, toast=toast)
+    title = t("launcher_title", count=len(background))
+    return BridgeReply("\n".join([title, *lines]), keyboard=rows, toast=toast)
+
+
+async def launch_projects(cs: "ChatState") -> list["ProjectInfo"]:
+    try:
+        projects: list = list(await registry.get("claude").list_projects())
+    except KeyError:
+        projects = []
+    except Exception:
+        LOG.warning("launcher: claude list_projects failed", exc_info=True)
+        projects = []
+    chat_dir = cs.chat_dir
+    if _is_existing_dir(chat_dir):
+        h = dir_hash(chat_dir)
+        if not any(p["dir_hash"] == h for p in projects):
+            projects.append({
+                "dir_path": chat_dir,
+                "folder_name": os.path.basename(os.path.normpath(chat_dir)) or chat_dir,
+                "dir_hash": h,
+                "last_modified_time": "",
+            })
+    return projects
+
+
+async def _render_picker(cs: "ChatState", offset: int) -> BridgeReply:
+    projects = await launch_projects(cs)
+    offset = max(0, offset)
+    page = projects[offset : offset + _PAGE]
+    rows: InlineKeyboard = [
+        [{"text": f"📁 {p['folder_name']}"[:40], "callback_data": f"L:start:{p['dir_hash']}"}]
+        for p in page
+    ]
+    nav = _back_row()
+    if offset > 0:
+        nav.append({"text": t("btn_prev"), "callback_data": f"L:new:{max(0, offset - _PAGE)}"})
+    if len(projects) > offset + _PAGE:
+        nav.append({"text": t("btn_more"), "callback_data": f"L:new:{offset + _PAGE}"})
+    rows.append(nav)
+    title = t("launcher_pick_title") if projects else t("projects_none")
+    return BridgeReply(title, keyboard=rows)
+
+
+async def handle_launcher_callback(
+    data: str, cs: "ChatState", cfg: "Config", *, cli: ClaudeCli | None = None,
+) -> BridgeReply:
+    cli = cli or make_cli(cfg)
+    if cli is None:
+        return _unavailable("claude not found")
+    parts = data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    arg = parts[2] if len(parts) > 2 else ""
+
+    if action == "list" and not arg:
+        return await render_sessions(cfg, cli=cli)
+    if action == "new":
+        if arg and not arg.isdigit():
+            return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
+        return await _render_picker(cs, min(int(arg), _MAX_OFFSET) if arg else 0)
+    if action == "start" and _DIR_HASH_RE.match(arg):
+        return await _start(arg, cs, cfg, cli)
+    if action in ("stop", "open", "rc") and _SHORT_ID_RE.match(arg):
+        return await _act_on_session(action, arg, cfg, cli)
+    return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
+
+
+async def _start(target_hash: str, cs: "ChatState", cfg: "Config", cli: ClaudeCli) -> BridgeReply:
+    project = next((p for p in await launch_projects(cs) if p["dir_hash"] == target_hash), None)
+    if project is None:
+        return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
+    if not _is_existing_dir(project["dir_path"]):
+        return await render_sessions(cfg, cli=cli, toast=t("toast_project_missing"))
+    try:
+        running = [s for s in await cli.list_sessions() if s.kind == "background"]
+    except LauncherError as exc:
+        return _unavailable(str(exc))
+    if len(running) >= cfg.launcher.max_sessions:
+        return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
+    folder = project["folder_name"]
+    try:
+        await cli.start(project["dir_path"], folder)
+    except NotTrustedError:
+        return BridgeReply(t("launcher_not_trusted", folder=folder), keyboard=[_back_row()])
+    except LauncherError as exc:
+        return await render_sessions(cfg, cli=cli, toast=_failed_toast(exc))
+    return await render_sessions(cfg, cli=cli, toast=t("toast_launch_started", name=folder))
+
+
+async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
+    try:
+        sessions = await cli.list_sessions()
+    except LauncherError as exc:
+        return _unavailable(str(exc))
+    session = next((s for s in sessions if s.kind == "background" and s.short_id == short_id), None)
+    if session is None:
+        return await render_sessions(cfg, cli=cli, toast=t("toast_launch_gone"))
+
+    if action == "rc":
+        try:
+            url = await cli.remote_url(short_id)
+        except LauncherError as exc:
+            return await render_sessions(cfg, cli=cli, toast=_failed_toast(exc))
+        if not url:
+            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_no_url"))
+        return BridgeReply(
+            t("launcher_phone_title", name=session.name),
+            keyboard=phone_button(url) + [_back_row()],
+        )
+    try:
+        if action == "open":
+            cli.open_on_laptop(session)
+            toast = t("toast_launch_opened")
+        else:
+            stopped = await cli.stop(short_id)
+            toast = (t("toast_launch_stopped", name=session.name) if stopped
+                     else t("toast_launch_already_stopped"))
+    except LauncherError as exc:
+        toast = _failed_toast(exc)
+    return await render_sessions(cfg, cli=cli, toast=toast)
