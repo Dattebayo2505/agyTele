@@ -149,6 +149,7 @@ Type `/` in Telegram to see the command menu (the bot registers it at startup). 
 * `/thinking` — Info on thinking-process display.
 * `/image on|off` — Toggle image processing.
 * `/files` — List files in the session's inbox. `/files clean` purges them.
+* `/tree` — Send the work folder's file tree as an offline HTML page: tap folders to open them, hold a row to copy its path, git badges show changed and ignored files.
 * `/queue` — Internal message queue statistics.
 * `/help` — Full help.
 

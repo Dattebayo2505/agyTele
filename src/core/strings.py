@@ -34,7 +34,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Each chat or topic gets its own separate session.\n\n"
             "Commands: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
-            "/files · /thinking · /sessions"
+            "/files · /tree · /thinking · /sessions"
         ),
         "help": (
             "📖 Antigravity bridge help\n\n"
@@ -54,6 +54,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/info     — same as /status\n"
             "/image on|off — turn photo processing on or off\n"
             "/files    — list recent files (/files clean empties the inbox)\n"
+            "/tree     — the work folder as a tappable HTML file tree\n"
             "/thinking — thinking-process display info\n"
             "/sessions — start, stop or open Claude Code sessions on the laptop\n"
             "/start, /help — show these messages\n\n"
@@ -169,6 +170,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "image_toggle_unavailable": "📸 Photo processing can't be toggled.",
         "files_empty": "📂 The folder is empty.",
         "files_recent": "📂 Recent files:",
+        "tree_missing": "📂 The working folder `{path}` doesn't exist.",
+        "tree_failed": "🌳 Couldn't build the file tree.",
+        "document_send_failed": "⚠️ Couldn't send the file. Try again in a moment.",
+        "tree_caption": "🌳 `{folder}` · {folders} folders · {files} files · {size}{branch}",
         "queue_in_logs": "📋 Queue status is available in the server logs.",
 
         # ── Callback toasts ────────────────────────────────────────────
@@ -287,6 +292,7 @@ BOT_COMMANDS: dict[str, list[tuple[str, str]]] = {
         ("timeout", "Agent run timeout, e.g. 30m, 1h, 0 = unlimited"),
         ("image", "Turn photo processing on or off"),
         ("files", "List recent files (/files clean empties the inbox)"),
+        ("tree", "The work folder as a tappable file tree"),
         ("thinking", "Thinking-process display info"),
         ("sessions", "Start, stop or open Claude Code sessions"),
         ("info", "Same as /status"),

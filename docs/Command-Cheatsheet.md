@@ -28,6 +28,7 @@ Every slash command the bot understands. Anything that isn't a command goes to t
 | `/compact` | — | Compacts the current conversation's context |
 | `/image` | `on` · `off` | Turns photo processing on or off for this chat |
 | `/files` | *(none)* or `clean` | Lists recent files in the chat's inbox. `clean` empties it |
+| `/tree` | — | Sends the work folder's file tree as an HTML file to open on the phone. Works before an agent is picked |
 | `/thinking` | *(none)* · `on` · `off` | Information about thinking display. The thinking process is always hidden and can't be turned on |
 | `/sessions` | — | Start, stop or open Claude Code sessions on the laptop. Needs `launcher.enabled` |
 | `/help` | — | Full help |

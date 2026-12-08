@@ -22,6 +22,7 @@ from src.core.options import (
     dir_hash as _dir_hash,
     normalize_mode,
 )
+from src.core import project_tree
 from src.core.media import clean_inbox, list_inbox
 from src.core.state import NO_AGENT, is_valid_model
 from src.core.strings import t
@@ -71,6 +72,8 @@ class BridgeReply:
     toast: str = ""
     # False → daemon answers the callback toast only and leaves the message alone.
     edit_message: bool = True
+    # A temp file the daemon sends with `text` as its caption, then deletes along with its now-empty folder.
+    document: Path | None = None
 
 
 def _effective_model(cs: "ChatState", cfg: "Config") -> tuple[str, str]:
@@ -476,6 +479,24 @@ async def _handle_files(cs: "ChatState", cfg: "Config", args: str) -> BridgeRepl
     return BridgeReply(t("files_recent") + "\n" + "\n".join(f"• `{_code_safe(f)}`" for f in files))
 
 
+async def _handle_tree(cs: "ChatState", cfg: "Config") -> BridgeReply:
+    wd = cs.chat_dir or getattr(cfg.agy, "default_workdir", "") or ""
+    if not wd:
+        return BridgeReply(t("files_no_workdir"))
+    root = Path(wd)
+    if not root.is_dir():
+        return BridgeReply(t("tree_missing", path=_code_safe(_display_path(wd))))
+    try:
+        out = await asyncio.to_thread(project_tree.build_tree_html, root)
+    except (OSError, ValueError, RecursionError) as err:
+        LOG.warning("/tree failed: %s", type(err).__name__)
+        return BridgeReply(t("tree_failed"))
+    caption = t("tree_caption", folder=_code_safe(root.name), folders=out.folders, files=out.files,
+                size=project_tree.human_size(out.bytes),
+                branch=f" · `{_code_safe(out.branch)}`" if out.branch else "")
+    return BridgeReply(caption, document=out.path)
+
+
 def _queue_status() -> BridgeReply:
     import src.core.daemon as _daemon  # lazy: daemon imports this module
 
@@ -615,6 +636,8 @@ async def handle_text_command(
         return BridgeReply(t("image_toggle_unavailable"))
     if cmd == "/files":
         return await _handle_files(cs, cfg, args)
+    if cmd == "/tree":
+        return await _handle_tree(cs, cfg)
     if cmd == "/queue":
         return _queue_status()
     return None

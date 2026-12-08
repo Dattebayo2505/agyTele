@@ -24,6 +24,7 @@ class _FakeTelegram:
     chat_actions: list[tuple[int, str]]
     sent_files: list[tuple[int, Any]] = field(default_factory=list)
     send_file_error: Exception | None = None
+    file_captions: list[str] = field(default_factory=list)
 
     async def __aenter__(self) -> "_FakeTelegram":
         return self
@@ -45,6 +46,7 @@ class _FakeTelegram:
         if self.send_file_error:
             raise self.send_file_error
         self.sent_files.append((chat_id, file_path))
+        self.file_captions.append(kwargs.get("caption", ""))
         return None
 
     async def edit_message_text(self, chat_id: int, message_id: int, text: str, *, keyboard: Any | None = None) -> None:
@@ -407,7 +409,8 @@ async def test_do_turn_sends_at_most_one_file(tmp_path: Path, monkeypatch: pytes
         chat_actions=[],
     )
     stop = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.2, stop.set)
+    # 0.2s was flaky on a loaded Windows machine: the turn sometimes hadn't sent the file yet.
+    asyncio.get_running_loop().call_later(1.0, stop.set)
 
     await run(
         cfg=_cfg(),
@@ -455,6 +458,51 @@ async def test_do_turn_file_sending_error_does_not_crash_turn(tmp_path: Path, mo
     # File sending failed, but text message should still be delivered
     assert len(tg.sent_messages) == 1
     assert "chart" in tg.sent_messages[0][1].lower()
+
+
+def _doc_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from src.core.commands import BridgeReply
+
+    doc = tmp_path / "doc-folder" / "proj-tree.html"
+    doc.parent.mkdir()
+    doc.write_text("<html></html>")
+
+    async def fake_command(*args: Any, **kwargs: Any) -> BridgeReply:
+        return BridgeReply("🌳 caption", document=doc)
+
+    monkeypatch.setattr("src.core.daemon.handle_text_command", fake_command)
+    return doc
+
+
+async def _send_command(tmp_path: Path, tg: _FakeTelegram) -> None:
+    from src.core.daemon import InboundMessage, _process_text
+    from src.core.state import State
+
+    msg = InboundMessage(update_id=1, chat_id=10, user_id=42, message_id=1, text="/tree")
+    info = DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0")
+    await _process_text(msg, tg, State(), tmp_path / "state.json", tmp_path / "chats", _cfg(), info)
+
+
+async def test_command_document_is_sent_with_caption_then_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = _doc_reply(tmp_path, monkeypatch)
+    tg = _FakeTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
+
+    await _send_command(tmp_path, tg)
+
+    assert tg.sent_files == [(10, doc)]
+    assert tg.file_captions == ["🌳 caption"]
+    assert tg.sent_messages == []
+    assert not doc.parent.exists()
+
+
+async def test_command_document_failure_still_deletes_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = _doc_reply(tmp_path, monkeypatch)
+    tg = _FakeTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[], send_file_error=RuntimeError("boom"))
+
+    await _send_command(tmp_path, tg)
+
+    assert len(tg.sent_messages) == 1 and "file" in tg.sent_messages[0][1].lower()
+    assert not doc.parent.exists()
 
 
 async def test_turn_exception_does_not_deadlock_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
