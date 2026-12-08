@@ -7,6 +7,7 @@ inside function bodies, never at module scope.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from pathlib import Path
 # scope (this module must import on Linux too).
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_NO_WINDOW = 0x08000000
+_CREATE_NEW_CONSOLE = 0x00000010
 _TASKKILL_TIMEOUT_S = 10.0
 
 
@@ -198,3 +200,22 @@ def service_logs(lines: int, log_file: Path) -> tuple[bool, str]:
         text = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
         return True, "\n".join(text[-lines:])
     return False, f"no log file at {log_file}"
+
+
+def terminal_supported() -> bool:
+    return True
+
+
+def spawn_terminal(cwd: str, title: str, argv: list[str], env: dict[str, str]) -> None:
+    """Open `argv` in a new terminal window without waiting for it."""
+    wt = shutil.which("wt.exe")
+    if wt:
+        # wt treats ';' as its own command separator, so literal ones are escaped.
+        def esc(text: str) -> str:
+            return text.replace(";", "\\;")
+        subprocess.Popen([wt, "-w", "new", "-d", esc(cwd), "--title", esc(title), *argv], env=env)
+        return
+    subprocess.Popen(
+        ["cmd", "/k", *argv], cwd=cwd, env=env,
+        creationflags=_CREATE_NEW_CONSOLE | _CREATE_NEW_PROCESS_GROUP,
+    )

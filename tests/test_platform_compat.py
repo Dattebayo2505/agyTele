@@ -26,6 +26,8 @@ PUBLIC_API = [
     "service_stop",
     "service_status",
     "service_logs",
+    "terminal_supported",
+    "spawn_terminal",
 ]
 
 
@@ -287,3 +289,36 @@ def test_posix_kill_tree_skips_exited_process(monkeypatch: pytest.MonkeyPatch) -
     asyncio.run(_posix.kill_process_tree(proc))
     assert killed == []
     assert proc.kill_calls == 0
+
+
+def test_windows_spawn_terminal_uses_wt_and_escapes_semicolon(monkeypatch) -> None:
+    win = _backend("_windows")
+    calls = []
+    monkeypatch.setattr(win.shutil, "which", lambda name: "C:/wt.exe" if name == "wt.exe" else None)
+    monkeypatch.setattr(win.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    win.spawn_terminal("E:/a;b", "t;1", ["claude", "attach", "62f34698"], {"PATH": "p"})
+    assert calls[0][0] == ["C:/wt.exe", "-w", "new", "-d", "E:/a\\;b", "--title", "t\\;1",
+                           "claude", "attach", "62f34698"]
+    assert calls[0][1]["env"] == {"PATH": "p"}
+
+
+def test_windows_spawn_terminal_falls_back_to_new_console(monkeypatch) -> None:
+    win = _backend("_windows")
+    calls = []
+    monkeypatch.setattr(win.shutil, "which", lambda name: None)
+    monkeypatch.setattr(win.subprocess, "Popen", lambda argv, **kw: calls.append((argv, kw)))
+    win.spawn_terminal("E:/a", "t", ["claude", "attach", "62f34698"], {})
+    assert calls[0][0] == ["cmd", "/k", "claude", "attach", "62f34698"]
+    assert calls[0][1]["cwd"] == "E:/a" and calls[0][1]["creationflags"] & 0x10
+
+
+def test_terminal_supported_flags() -> None:
+    assert _backend("_windows").terminal_supported() is True
+    assert _backend("_posix").terminal_supported() is False
+
+
+def test_posix_terminal_unsupported() -> None:
+    posix = _backend("_posix")
+    assert posix.terminal_supported() is False
+    with pytest.raises(NotImplementedError):
+        posix.spawn_terminal("/tmp", "t", ["claude"], {})

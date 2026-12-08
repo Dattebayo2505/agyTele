@@ -168,3 +168,29 @@ def test_resolve_claude(tmp_path, monkeypatch):
     monkeypatch.setattr("src.launcher.cli.shutil.which", lambda name: "/usr/bin/claude")
     assert resolve_claude("") == "/usr/bin/claude"
     assert resolve_claude(str(tmp_path / "missing")) == "/usr/bin/claude"
+
+
+def _session():
+    from src.launcher.cli import LaunchedSession
+    return LaunchedSession(1, "62f34698", "62f34698-x", "proj", "E:/p", "background", "idle", "done", None)
+
+
+def test_open_on_laptop_spawns_attach_with_clean_env(monkeypatch):
+    import src.launcher.cli as cli_mod
+    monkeypatch.setenv("CLAUDECODE", "1")
+    calls = []
+    monkeypatch.setattr(cli_mod.platform_compat, "spawn_terminal", lambda *a: calls.append(a))
+    ClaudeCli("claude").open_on_laptop(_session())
+    cwd, title, argv, env = calls[0]
+    assert (cwd, title, argv) == ("E:/p", "proj", ["claude", "attach", "62f34698"])
+    assert "CLAUDECODE" not in env
+
+
+def test_open_on_laptop_wraps_oserror(monkeypatch):
+    import src.launcher.cli as cli_mod
+
+    def boom(*a):
+        raise OSError("x")
+    monkeypatch.setattr(cli_mod.platform_compat, "spawn_terminal", boom)
+    with pytest.raises(LauncherError, match="x"):
+        ClaudeCli("claude").open_on_laptop(_session())

@@ -128,3 +128,11 @@ def service_logs(lines: int, log_file: Path) -> tuple[bool, str]:
         capture_output=True, text=True, check=False,
     )
     return res.returncode == 0, res.stdout.strip() or res.stderr.strip()
+
+
+def terminal_supported() -> bool:
+    return False
+
+
+def spawn_terminal(cwd: str, title: str, argv: list[str], env: dict[str, str]) -> None:
+    raise NotImplementedError("opening a terminal window is only supported on Windows")

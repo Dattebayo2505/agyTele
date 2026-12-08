@@ -220,3 +220,13 @@ class ClaudeCli:
         if res.returncode != 0:
             return None
         return extract_remote_url(res.stdout)
+
+    def open_on_laptop(self, session: LaunchedSession) -> None:
+        try:
+            platform_compat.spawn_terminal(
+                session.cwd, session.name,
+                [self.claude, "attach", session.short_id],
+                clean_env(os.environ),
+            )
+        except OSError as exc:
+            raise LauncherError(str(exc)[:_MAX_REASON] or "could not open a terminal") from exc

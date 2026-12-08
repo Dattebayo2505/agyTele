@@ -33,6 +33,8 @@ service_start = _backend.service_start
 service_stop = _backend.service_stop
 service_status = _backend.service_status
 service_logs = _backend.service_logs
+terminal_supported = _backend.terminal_supported
+spawn_terminal = _backend.spawn_terminal
 
 __all__ = [
     "spawn_kwargs",
@@ -45,4 +47,6 @@ __all__ = [
     "service_stop",
     "service_status",
     "service_logs",
+    "terminal_supported",
+    "spawn_terminal",
 ]
