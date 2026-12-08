@@ -760,3 +760,32 @@ async def test_client_outside_context_raises_runtime_error() -> None:
     tg = TelegramClient("TOKEN")
     with pytest.raises(RuntimeError, match="async with"):
         await tg.get_me()
+
+
+async def test_set_my_commands_posts_command_list(httpx_mock: HTTPXMock) -> None:
+    import json
+
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/setMyCommands",
+        method="POST",
+        json={"ok": True, "result": True},
+    )
+    async with TelegramClient("TOKEN") as tg:
+        await tg.set_my_commands([("status", "Status"), ("help", "Help")])
+    body = json.loads(httpx_mock.get_requests()[0].content)
+    assert body == {"commands": [
+        {"command": "status", "description": "Status"},
+        {"command": "help", "description": "Help"},
+    ]}
+
+
+async def test_set_my_commands_raises_on_telegram_error(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url="https://api.telegram.org/botTOKEN/setMyCommands",
+        method="POST",
+        json={"ok": False, "description": "Bad Request: command is invalid"},
+        status_code=400,
+    )
+    async with TelegramClient("TOKEN") as tg:
+        with pytest.raises(RuntimeError, match="command is invalid"):
+            await tg.set_my_commands([("Bad!", "x")])

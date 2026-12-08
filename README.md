@@ -142,6 +142,8 @@ Optional `config.json` keys:
 * `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
 ### Commands
+Type `/` in Telegram to see the command menu (the bot registers it at startup). Full reference: [docs/Command-Cheatsheet.md](docs/Command-Cheatsheet.md).
+
 * `/settings` — Interactive settings menu (agent, model, mode, effort, timeouts).
 * `/model`, `/mode`, `/effort`, `/timeout` — Set one option directly.
 * `/sessions` — Start, stop or open Claude Code sessions on the laptop.
@@ -336,6 +338,8 @@ pip install -e .
 * `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
 ### Доступные команды
+Введите `/` в Telegram, чтобы увидеть меню команд (бот регистрирует его при запуске). Полный справочник: [docs/Command-Cheatsheet.md](docs/Command-Cheatsheet.md).
+
 * `/settings` — меню настроек (агент, модель, режим, effort, таймауты).
 * `/model`, `/mode`, `/effort`, `/timeout` — задать параметр напрямую.
 * `/sessions` — запуск, остановка и открытие сессий Claude Code на ноутбуке.

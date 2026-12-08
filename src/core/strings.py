@@ -458,7 +458,57 @@ STRINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# The "/" menu Telegram shows in the message box, registered at startup via
+# setMyCommands. Names are lowercase without the slash; keep in step with "help".
+BOT_COMMANDS: dict[str, list[tuple[str, str]]] = {
+    "en": [
+        ("status", "System and current chat summary"),
+        ("settings", "Control panel with buttons"),
+        ("model", "Choose a model for this chat"),
+        ("effort", "Choose an effort level"),
+        ("mode", "Choose a mode: auto, accept-edits, plan or ask"),
+        ("reset", "Start a clean session for this chat"),
+        ("stop", "Stop the running agent task"),
+        ("queue", "Show the message queue"),
+        ("usage", "Show remaining agent quota"),
+        ("compact", "Compact the conversation's context"),
+        ("timeout", "Agent run timeout, e.g. 30m, 1h, 0 = unlimited"),
+        ("image", "Turn photo processing on or off"),
+        ("files", "List recent files (/files clean empties the inbox)"),
+        ("thinking", "Thinking-process display info"),
+        ("sessions", "Start, stop or open Claude Code sessions"),
+        ("info", "Same as /status"),
+        ("help", "Full help"),
+        ("start", "Welcome message"),
+    ],
+    "ru": [
+        ("status", "Сводка по системе и текущему чату"),
+        ("settings", "Панель управления с кнопками"),
+        ("model", "Выбрать модель для этого чата"),
+        ("effort", "Выбрать уровень effort"),
+        ("mode", "Выбрать режим: auto, accept-edits, plan или ask"),
+        ("reset", "Начать чистую сессию для этого чата"),
+        ("stop", "Остановить текущую задачу агента"),
+        ("queue", "Показать очередь сообщений"),
+        ("usage", "Показать оставшуюся квоту агента"),
+        ("compact", "Сжать контекст диалога"),
+        ("timeout", "Таймаут агента, напр. 30m, 1h, 0 = без лимита"),
+        ("image", "Вкл/выкл обработку фото"),
+        ("files", "Недавние файлы (/files clean очищает входящие)"),
+        ("thinking", "Информация об отображении мышления"),
+        ("sessions", "Запуск, остановка и открытие сессий Claude Code"),
+        ("info", "То же, что и /status"),
+        ("help", "Полная справка"),
+        ("start", "Приветствие"),
+    ],
+}
+
 _active_language = DEFAULT_LANGUAGE
+
+
+def bot_commands() -> list[tuple[str, str]]:
+    """The command menu for the active language, as (name, description) pairs."""
+    return list(BOT_COMMANDS.get(_active_language, BOT_COMMANDS[DEFAULT_LANGUAGE]))
 
 
 def set_language(code: str) -> None:

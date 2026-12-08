@@ -223,7 +223,7 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
 `"language"` controls two separate things:
 
 1. **Every message the bot sends** — `/start`, `/help`, `/settings`, button labels, queue and
-   error messages.
+   error messages, and the `/` command menu registered at startup (`BOT_COMMANDS`).
 2. **The language agy is asked to reply in.** agy's system prompt ignores the account's
    preferred-language setting, so `src/core/media.py` appends an explicit directive to every
    prompt — `[Please respond in English.]` for `en`. Without it, replies drift.

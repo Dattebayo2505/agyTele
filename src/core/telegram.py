@@ -1113,6 +1113,14 @@ class TelegramClient:
             raise self._fail("setWebhook", data)
         return data
 
+    async def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Register the bot's "/" menu; replaces any list set earlier (e.g. via BotFather)."""
+        payload = {"commands": [{"command": c, "description": d} for c, d in commands]}
+        r = await self._post("setMyCommands", json=payload)
+        data = self._json(r, "setMyCommands")
+        if not data.get("ok"):
+            raise self._fail("setMyCommands", data)
+
     async def delete_webhook(self) -> dict[str, Any]:
         r = await self._get("deleteWebhook")
         data = self._json(r, "deleteWebhook")
