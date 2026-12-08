@@ -10,6 +10,7 @@ Forked and optimized for `agy`. The core feature is strict session isolation. Ea
 * **Full agy Proxying:** Forwards prompts, photos, documents, voice/audio/video messages, and reply context.
 * **Environment Isolation:** Separate folders per chat. Supports `--new-project` and `--continue`.
 * **Claude Code launcher:** Start, stop and open Claude Code background sessions on the laptop from `/sessions`, and get their Remote Control link for the phone.
+* **Start menu:** After a deliberate start or restart, the bot posts "Bridge started" with **Choose agent** and **Choose project** buttons. No agent or folder is picked yet. Claude then offers a Telegram bridge chat or a Remote Control session. A crash restart keeps each chat as it was.
 * **Inline Control Panel:** Select the agent (agy or Claude Code), AI model, execution mode, reasoning effort, and timeouts directly in the chat via `/settings`.
 * **Quota at a glance:** `/usage` shows your `agy usage --json` buckets; `/compact` compacts the current conversation.
 * **Group Chat Ready:** Correctly handles bot mentions (e.g., `/command@botname`) and forum topics.
@@ -105,7 +106,7 @@ The bridge talks to Claude Code through the ACP adapter `claude-agent-acp`. Pyth
    "agent": "agy",
    "claude": { "adapter_path": "", "model": "" }
    ```
-   `agent` is the default agent for **new** chats (`"agy"` or `"claude"`, default `"agy"`). `claude.adapter_path` points at an adapter that isn't on `PATH`; the `CLAUDE_ACP_BIN` environment variable overrides it. `claude.model` is the default Claude model (e.g. `sonnet`; empty = Claude Code's default).
+   `agent` is the default agent for chats the bot hasn't seen before (`"agy"` or `"claude"`, default `"agy"`). After a fresh start, every known chat picks its agent from the start menu instead. `claude.adapter_path` points at an adapter that isn't on `PATH`; the `CLAUDE_ACP_BIN` environment variable overrides it. `claude.model` is the default Claude model (e.g. `sonnet`; empty = Claude Code's default).
 4. Restart the bridge. `bin/agy-telegram-bridge setup` reports `✓ claude-agent-acp: <path>`, or that Claude chats are disabled. A missing adapter never fails the self-test and never affects agy chats; the Agent picker then marks Claude 🚫 with the reason.
 
 Good to know:

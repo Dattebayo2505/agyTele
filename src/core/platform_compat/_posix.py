@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -81,6 +82,15 @@ def read_rss_bytes() -> int:
     except Exception:
         pass
     return 0
+
+
+def boot_time() -> float | None:
+    """When the machine booted, as a Unix timestamp, or None if unknown (no /proc on macOS)."""
+    try:
+        with open("/proc/uptime", encoding="utf-8") as f:
+            return time.time() - float(f.read().split()[0])
+    except Exception:
+        return None
 
 
 def install_stop_handlers(loop: object, callback: object) -> None:

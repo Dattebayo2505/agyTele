@@ -72,7 +72,7 @@ Set the required fields:
 
 Pinning `allowed_chat_ids` to your user ID locks the bot to your DM (private chat id equals user id).
 
-Optional keys for Claude Code chats: `"agent": "claude"` makes Claude the default for new chats (default `"agy"`), and `"claude": {"adapter_path": "", "model": ""}` sets a non-`PATH` adapter location and a default Claude model. `CLAUDE_ACP_BIN` in the environment overrides `claude.adapter_path`. Each chat can still switch agents in `/settings` → 🤖 Agent. See the README's "Claude Code chats" section for using a session from Telegram, the phone and a terminal one place at a time.
+Optional keys for Claude Code chats: `"agent": "claude"` makes Claude the default for chats the bot hasn't seen before (default `"agy"`; after a fresh start every known chat picks its agent from the start menu), and `"claude": {"adapter_path": "", "model": ""}` sets a non-`PATH` adapter location and a default Claude model. `CLAUDE_ACP_BIN` in the environment overrides `claude.adapter_path`. Each chat can still switch agents in `/settings` → 🤖 Agent. See the README's "Claude Code chats" section for using a session from Telegram, the phone and a terminal one place at a time.
 
 ## Step 5 — Install
 
@@ -112,7 +112,7 @@ Expected: `active`.
 
 ## Step 8 — End-to-end smoke test
 
-From your phone, open the bot in Telegram and send `/start` or `hello`. Within ~10 seconds you should see the typing indicator, then an `agy` reply.
+From your phone, open the bot in Telegram. After each deliberate start or restart it posts **🟢 Bridge started** with **Choose agent** and **Choose project** buttons (send `/start` if you had never opened the chat before). Pick agy, then send `hello`. Within ~10 seconds you should see the typing indicator, then an `agy` reply.
 
 Check the log:
 

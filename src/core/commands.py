@@ -23,7 +23,7 @@ from src.core.options import (
     normalize_mode,
 )
 from src.core.media import clean_inbox, list_inbox
-from src.core.state import is_valid_model
+from src.core.state import NO_AGENT, is_valid_model
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard
 
@@ -49,6 +49,8 @@ _MAX_TIMEOUT_LEN = 16
 _CALLBACK_MAX_BYTES = 64
 _DIR_HASH_RE = re.compile(r"^[0-9a-f]{8}$")
 _MAX_PROJECT_OFFSET = 10_000
+# Commands that act on the chat's agent; before one is picked they show the start menu.
+_NEEDS_AGENT = frozenset({"/status", "/info", "/settings", "/model", "/effort", "/compact", "/usage"})
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 
@@ -208,6 +210,11 @@ def phone_button(url: str) -> InlineKeyboard:
 
 
 def _render_settings(cs: "ChatState", cfg: "Config", toast: str = "") -> BridgeReply:
+    if cs.agent == NO_AGENT:
+        # The control panel needs an agent; until one is picked the start menu stands in.
+        from src.core import start_menu  # lazy: start_menu imports this module
+
+        return start_menu.render_start_menu(cs, cfg, toast=toast)
     agent = registry.agent_for(cs, cfg)
     keyboard = _settings_keyboard(agent.label, cfg.launcher.enabled)
     url = agent.remote_url(cs.conversation_id) if cs.conversation_id else ""
@@ -519,7 +526,15 @@ async def handle_text_command(
 
     agent = registry.agent_for(cs, cfg)
 
+    if cs.agent == NO_AGENT and cmd in _NEEDS_AGENT:
+        from src.core import start_menu  # lazy: start_menu imports this module
+
+        return start_menu.render_start_menu(cs, cfg, header="pick_first")
     if cmd == "/start":
+        if cs.agent == NO_AGENT:
+            from src.core import start_menu  # lazy: start_menu imports this module
+
+            return start_menu.render_start_menu(cs, cfg)
         return BridgeReply(t("welcome", agent=agent.label))
     if cmd == "/help":
         return BridgeReply(t("help", agent=agent.label))
@@ -656,6 +671,10 @@ async def handle_callback(
         from src.launcher import menu as launcher_menu  # lazy: menu imports this module
 
         return await launcher_menu.handle_launcher_callback(data, cs, cfg)
+    if data.startswith("S:"):
+        from src.core import start_menu  # lazy: start_menu imports this module
+
+        return await start_menu.handle_start_callback(data, cs, cfg, cq.chat_id)
 
     if data == "nav:status":
         return BridgeReply(render_status(cs, cfg))

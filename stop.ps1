@@ -84,5 +84,10 @@ if ($tree.All.Count -gt 0) {
     }
 }
 
+# A deliberate stop: the next start is a fresh one (start menu, no agent or project picked).
+# taskkill /F gives the daemon no chance to remove this itself.
+$StateFile = if ($env:AGY_BRIDGE_STATE) { $env:AGY_BRIDGE_STATE } else { Join-Path $HOME '.antigravity\bridge\state.json' }
+Remove-Item -LiteralPath (Join-Path (Split-Path $StateFile -Parent) 'running.json') -Force -ErrorAction SilentlyContinue
+
 Write-Host "==> Antigravity Telegram Bridge is stopped." -ForegroundColor Green
 exit 0

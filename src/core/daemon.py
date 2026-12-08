@@ -23,16 +23,24 @@ from src.core.health import memory_healthy, record_error, record_latency, record
 from src.core.media import build_media_prompt, clean_inbox, detect_output_files
 from src.core.okf_memory import attach_memory
 from src.core.queue import TurnQueue
-from src.core.state import ChatState, State, async_save_state, load_state
+from src.core import run_marker
+from src.core.state import (
+    DEFAULT_STATE_PATH,
+    NO_AGENT,
+    ChatState,
+    State,
+    async_save_state,
+    load_state,
+    reset_for_fresh_start,
+    resolve_chats_root,
+)
 from src.core.strings import bot_commands, set_language, t
-from src.core.telegram import CallbackQuery, InboundMessage, TelegramClient, is_authorized
+from src.core.telegram import CallbackQuery, InboundMessage, TelegramClient, is_authorized, is_authorized_chat
 from src.core.turn import execute_turn
 from src.core.webhook import drain_webhook_updates, start_webhook_server, webhook_wakeup
 
 LOG = logging.getLogger("antigravity_telegram_bridge")
 DEFAULT_CONFIG_PATH = Path(__file__).parents[2] / "config.json"
-DEFAULT_STATE_PATH = Path.home() / ".antigravity" / "bridge" / "state.json"
-DEFAULT_CHATS_ROOT = Path.home() / ".antigravity" / "bridge" / "chats"
 DEFAULT_AGY_BIN = "agy"
 LONG_POLL_TIMEOUT = 30
 MEMORY_CHECK_INTERVAL_S = 30.0
@@ -102,9 +110,7 @@ def _resolve_agy_path() -> str:
 
 
 def _resolve_chats_root(cfg: Config) -> Path:
-    if cfg.agy.chats_root:
-        return Path(cfg.agy.chats_root).expanduser()
-    return DEFAULT_CHATS_ROOT
+    return resolve_chats_root(cfg)
 
 
 def _peek_chat_state(state: State, chat_id: int, chats_root: Path, cfg: Config) -> tuple[ChatState, bool]:
@@ -344,6 +350,18 @@ async def _process_text(
             msg = dataclasses.replace(msg, text=cleaned_text)
             if not msg.text and not _has_media(msg):
                 return
+
+    cs, _new = _peek_chat_state(state, msg.chat_id, chats_root, cfg)
+    if cs.agent == NO_AGENT:
+        from src.core.start_menu import render_start_menu  # lazy: imports commands
+
+        reply = render_start_menu(cs, cfg, header="pick_first")
+        try:
+            await tg.send_message(msg.chat_id, reply.text, keyboard=reply.keyboard,
+                                  message_thread_id=msg.message_thread_id)
+        except Exception as err:
+            LOG.warning("start menu send failed: %s", type(err).__name__)
+        return
 
     queue = _QUEUE
     holds_slot = not queue.bypasses_queue(msg.user_id)
@@ -769,6 +787,35 @@ def _webhook_settings() -> tuple[str, int]:
     return url, port
 
 
+def _start_menu_chats(cfg: Config) -> list[int]:
+    """Private chats with each allowed user, where the start menu goes after a fresh start."""
+    return [uid for uid in cfg.telegram.allowed_user_ids if is_authorized_chat(uid, cfg.telegram)]
+
+
+async def _prepare_fresh_start(state_path: Path, chats_root: Path, cfg: Config) -> State:
+    """Clear every chat's agent, project and session, and save that before polling starts."""
+    state = await asyncio.to_thread(load_state, state_path, chats_root)
+    reset_for_fresh_start(state, chats_root, _start_menu_chats(cfg))
+    await _save_state_quietly(state_path, state)
+    LOG.info("fresh start: cleared agent and project for %d chat(s)", len(state.chats))
+    return state
+
+
+async def _announce_fresh_start(tg: _TelegramLike, state: State, cfg: Config) -> None:
+    from src.core.start_menu import render_start_menu  # lazy: imports commands
+
+    for chat_id in _start_menu_chats(cfg):
+        cs = state.chats.get(chat_id)
+        if cs is None:
+            continue
+        reply = render_start_menu(cs, cfg, header="started")
+        try:
+            await tg.send_message(chat_id, reply.text, keyboard=reply.keyboard)
+        except Exception as err:
+            # Telegram refuses chats the user never opened with the bot; that is not an error here.
+            LOG.warning("start menu not sent to chat %d: %s", chat_id, type(err).__name__)
+
+
 async def _start_agents(cfg: Config) -> None:
     """Start every installed agent; one failing start must not keep the others down."""
     for a in registry.all_agents():
@@ -813,10 +860,17 @@ def main() -> None:
     registry.install(registry.default_agents(_resolve_agy_path(), chats_root=chats_root, cfg=cfg))
     agent = registry.get("agy")
     stop = asyncio.Event()
+    marker = run_marker.marker_path(state_path)
+    stop_requested = False
+
+    def _request_stop() -> None:
+        nonlocal stop_requested
+        stop_requested = True
+        stop.set()
 
     async def _go() -> None:
         loop = asyncio.get_running_loop()
-        compat.install_stop_handlers(loop, stop.set)
+        compat.install_stop_handlers(loop, _request_stop)
 
         health_srv: asyncio.AbstractServer | None = None
         try:
@@ -876,7 +930,14 @@ def main() -> None:
                             pass
 
                 await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
+                fresh = await asyncio.to_thread(run_marker.is_fresh_start, marker, compat.boot_time())
+                await asyncio.to_thread(run_marker.write_marker, marker)
+                fresh_state = await _prepare_fresh_start(state_path, chats_root, cfg) if fresh else None
+                if not fresh:
+                    LOG.info("restart after an unclean exit: keeping each chat's agent and project")
                 await _start_agents(cfg)
+                if fresh_state is not None:
+                    await _announce_fresh_start(tg, fresh_state, cfg)
                 try:
                     await run(
                         cfg=cfg, state_path=state_path, chats_root=chats_root,
@@ -898,7 +959,12 @@ def main() -> None:
                 health_srv.close()
                 await health_srv.wait_closed()
 
-    asyncio.run(_go())
+    try:
+        asyncio.run(_go())
+    finally:
+        # Only a requested stop is clean; a memory self-restart or a crash keeps the marker.
+        if stop_requested:
+            run_marker.clear_marker(marker)
 
 
 if __name__ == "__main__":

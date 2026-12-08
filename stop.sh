@@ -7,11 +7,15 @@ SERVICE="antigravity-telegram-bridge.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PID_FILE="${HOME}/.antigravity/bridge/runtime/bridge-manual.pid"
 TIMEOUT_S="${STOP_TIMEOUT_S:-15}"
+# A deliberate stop makes the next start a fresh one (start menu); see src/core/run_marker.py.
+STATE_FILE="${AGY_BRIDGE_STATE:-${HOME}/.antigravity/bridge/state.json}"
+RUN_MARKER="$(dirname "${STATE_FILE}")/running.json"
 
 if command -v systemctl >/dev/null 2>&1 \
     && systemctl --user cat "${SERVICE}" >/dev/null 2>&1; then
     echo "==> Stopping ${SERVICE} via systemd..."
     systemctl --user stop "${SERVICE}"
+    rm -f "${RUN_MARKER}"
     echo "==> ${SERVICE} stopped."
     exit 0
 fi
@@ -36,7 +40,7 @@ fi
 
 if [[ ${#pids[@]} -eq 0 ]]; then
     echo "==> No bridge daemon from ${SCRIPT_DIR} is running."
-    rm -f "${PID_FILE}"
+    rm -f "${PID_FILE}" "${RUN_MARKER}"
     exit 0
 fi
 
@@ -72,5 +76,5 @@ if [[ ${#alive[@]} -gt 0 ]]; then
     done
 fi
 
-rm -f "${PID_FILE}"
+rm -f "${PID_FILE}" "${RUN_MARKER}"
 echo "==> Stopped."

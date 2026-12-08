@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core import platform_compat as compat
+from src.core import run_marker
 from src.core.telegram import sanitize_token
 
 LOG_FILE = Path.home() / ".antigravity" / "bridge" / "logs" / "bridge.log"
@@ -57,6 +58,9 @@ def _action_start() -> dict[str, Any]:
 
 def _action_stop() -> dict[str, Any]:
     ok, output = compat.service_stop()
+    if ok:
+        # The service may be killed before it can clean up; this stop was deliberate.
+        run_marker.clear_marker(run_marker.default_marker_path())
     return {"ok": ok, "output": output}
 
 

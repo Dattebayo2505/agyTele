@@ -77,6 +77,30 @@ STRINGS: dict[str, dict[str, str]] = {
             "  Folder:   `{workdir}`"
         ),
 
+        # ── Start menu (after a fresh start, until an agent is picked) ──
+        "start_menu_started": "🟢 **Bridge started.** Pick an agent and a project for this chat.",
+        "start_menu_title": "👋 **Pick an agent and a project for this chat.**",
+        "start_menu_pick_first": "👋 **Pick an agent first,** then send your message again.",
+        "start_menu_picks": "Agent: {agent}\nProject: {project}",
+        "start_menu_not_chosen": "not chosen",
+        "btn_start_choose_agent": "🤖 Choose agent",
+        "btn_start_choose_project": "📁 Choose project",
+        "start_agent_picker": "🤖 **Choose an agent for this chat:**",
+        "start_claude_picker": (
+            "🤖 **How do you want to use Claude?**\n\n"
+            "💬 Telegram bridge chat: talk to Claude here; replies come back to this chat.\n"
+            "📱 Remote Control session: start a Claude Code session on the laptop and "
+            "continue it on your phone."
+        ),
+        "btn_start_claude_chat": "💬 Telegram bridge chat",
+        "btn_start_claude_rc": "📱 Remote Control session",
+        "start_project_picker": "📁 **Choose a project folder for this chat:**",
+        "start_no_projects": (
+            "📁 No projects yet. Open an agent in a folder on the laptop once, "
+            "or pick an agent and work in this chat's own folder."
+        ),
+        "toast_start_project": "Project: {project}",
+
         # ── Keyboards ──────────────────────────────────────────────────
         "btn_change_agent": "🤖 Agent: {agent}",
         "agent_picker": "🤖 **Choose the agent for this chat** (now: {current}):",

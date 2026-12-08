@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,12 @@ _MODEL_RE = re.compile(r"^[a-zA-Z0-9._][a-zA-Z0-9._\-]*$")
 
 # Bounds a tampered/oversized state file; the projects list is display-only.
 _MAX_PROJECTS = 50
+
+# A chat whose agent is not chosen yet: a fresh start leaves every chat like this.
+NO_AGENT = ""
+
+DEFAULT_STATE_PATH = Path.home() / ".antigravity" / "bridge" / "state.json"
+DEFAULT_CHATS_ROOT = Path.home() / ".antigravity" / "bridge" / "chats"
 
 
 @dataclass
@@ -64,7 +71,7 @@ def _agent_field(name: str) -> property:
 @dataclass(init=False)
 class ChatState:
     chat_dir: str  # absolute path; verified-on-load to be under chats_root
-    agent: str  # one of AGENT_NAMES
+    agent: str  # one of AGENT_NAMES, or NO_AGENT until the chat picks one from the start menu
     mode: str  # "" → use cfg.agy.mode; values: "auto" | "accept-edits" | "plan" | "ask"
     photo_enabled: bool  # toggle for photo processing
     turn_count: int  # successful turns served on this chat
@@ -104,6 +111,9 @@ class ChatState:
             s.projects = list(projects) if projects else s.projects
 
     def active_settings(self) -> AgentSettings:
+        if self.agent == NO_AGENT:
+            # Nothing to keep until an agent is picked, so don't store a settings entry.
+            return AgentSettings()
         return self.agents.setdefault(self.agent, AgentSettings())
 
     model = _agent_field("model")
@@ -228,13 +238,49 @@ def _safe_chat_state(chats_root: Path, raw: dict) -> ChatState | None:
     agent = raw.get("agent", "agy")
     return ChatState(
         chat_dir=chat_dir,
-        agent=agent if agent in AGENT_NAMES else "agy",
+        agent=agent if agent in AGENT_NAMES or agent == NO_AGENT else "agy",
         mode=_safe_mode(raw.get("mode", "")),
         photo_enabled=_safe_bool(raw.get("photo_enabled", True)),
         turn_count=_safe_turn_count(raw.get("turn_count", 0)),
         print_timeout=_safe_print_timeout(raw.get("print_timeout", "")),
         agents=agents,
     )
+
+
+def resolve_chats_root(cfg: Any) -> Path:
+    """Where per-chat scratch folders live: `agy.chats_root` from config, else the default."""
+    configured = getattr(getattr(cfg, "agy", None), "chats_root", "")
+    return Path(configured).expanduser() if configured else DEFAULT_CHATS_ROOT
+
+
+def scratch_dir(chats_root: Path, chat_id: int) -> str:
+    """The chat's own folder, used while no project is chosen."""
+    return str(chats_root / str(chat_id))
+
+
+def has_project(cs: ChatState, chats_root: Path) -> bool:
+    """True when the chat works in a chosen project rather than its scratch folder."""
+    try:
+        return os.path.normcase(str(Path(cs.chat_dir).resolve().parent)) != os.path.normcase(
+            str(chats_root.resolve()))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def reset_for_fresh_start(state: State, chats_root: Path, chat_ids: Iterable[int] = ()) -> None:
+    """Clear every chat's agent, project and sessions; models, modes and efforts stay.
+
+    `chat_ids` are chats the start menu is sent to; any not yet known are added
+    unchosen so the menu doesn't show the config's default agent as picked.
+    """
+    for chat_id in chat_ids:
+        state.chats.setdefault(chat_id, ChatState(chat_dir=scratch_dir(chats_root, chat_id), agent=NO_AGENT))
+    for chat_id, cs in state.chats.items():
+        cs.agent = NO_AGENT
+        cs.chat_dir = scratch_dir(chats_root, chat_id)
+        for settings in cs.agents.values():
+            settings.conversation_id = ""
+            settings.has_session = False
 
 
 def _safe_last_update_id(raw: object) -> int:

@@ -1044,3 +1044,63 @@ async def test_register_bot_commands_failure_is_not_fatal() -> None:
             raise RuntimeError("network")
 
     await _register_bot_commands(_Tg())  # must not raise
+
+
+async def test_chat_without_agent_gets_start_menu_not_a_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.core.state import NO_AGENT, ChatState, State, save_state
+    from src.core.strings import t
+
+    calls: list[str] = []
+
+    async def recording(tg: Any, chat_id: int, prompt: str, *args: Any) -> tuple[str, int, str]:
+        calls.append(prompt)
+        return "ok", 0, ""
+
+    monkeypatch.setattr("src.core.daemon.execute_turn", recording)
+    chats = tmp_path / "chats"
+    (chats / "10").mkdir(parents=True)
+    save_state(tmp_path / "state.json",
+               State(chats={10: ChatState(chat_dir=str(chats / "10"), agent=NO_AGENT)}))
+    tg = _tg([_msg("hello", update_id=1600)])
+    await _run_for(tg, tmp_path, 0.3)
+    assert calls == []
+    assert len(tg.sent_messages) == 1 and t("start_menu_pick_first") in tg.sent_messages[0][1]
+
+
+async def test_fresh_start_resets_chats_and_announces(tmp_path: Path) -> None:
+    from src.core.daemon import _announce_fresh_start, _prepare_fresh_start
+    from src.core.state import NO_AGENT, ChatState, State, save_state
+    from src.core.strings import t
+
+    chats = tmp_path / "chats"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    save_state(tmp_path / "state.json", State(chats={-5: ChatState(chat_dir=str(proj), agent="claude")}))
+    state = await _prepare_fresh_start(tmp_path / "state.json", chats, _cfg())
+    on_disk = load_state(tmp_path / "state.json", chats)
+    assert {c: s.agent for c, s in on_disk.chats.items()} == {-5: NO_AGENT, 42: NO_AGENT}
+    assert on_disk.chats[-5].chat_dir == str(chats / "-5")
+
+    tg = _tg()
+    await _announce_fresh_start(tg, state, _cfg())
+    assert [c for c, _ in tg.sent_messages] == [42]
+    assert t("start_menu_started") in tg.sent_messages[0][1]
+
+
+async def test_announce_survives_telegram_refusal(tmp_path: Path) -> None:
+    from src.core.daemon import _announce_fresh_start, _prepare_fresh_start
+
+    class _Refusing(_FakeTelegram):
+        async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int | None:
+            raise RuntimeError("chat not found")
+
+    state = await _prepare_fresh_start(tmp_path / "state.json", tmp_path / "chats", _cfg())
+    await _announce_fresh_start(_Refusing(updates_to_serve=[], sent_messages=[], chat_actions=[]), state, _cfg())
+
+
+async def test_start_menu_skips_users_outside_allowed_chats() -> None:
+    from src.core.daemon import _start_menu_chats
+
+    cfg = Config(telegram=TelegramConfig(bot_token="T", allowed_user_ids=[42, 43], allowed_chat_ids=[43, -9]),
+                 agy=AgyConfig(default_workdir="/tmp"))
+    assert _start_menu_chats(cfg) == [43]
