@@ -311,3 +311,22 @@ shell), `docs/platform-support.md` (Open on laptop is Windows-only),
 - Phone link is fetched on tap, not shown as a URL button in the list, and it replaces
   the Sessions message with a phone card that has a "← Sessions" button.
 - Interactive sessions are listed read-only.
+
+## Verification results (2026-12-08)
+
+Claude Code 2.1.339, Windows 11, run unattended from a script with `CLAUDE*`,
+`CLAUDECODE` and `AI_AGENT` stripped, in a fresh non-git folder under a trusted parent.
+
+1. **Start from the bridge's own kind of process** (item 3): `asyncio.create_subprocess_exec`
+   with `CREATE_NO_WINDOW` and a cleaned env → exit 0 in 2.5 s (background service cold
+   start). Stdout is UTF-8 (`·` is `C2 B7`): `backgrounded · <id> · lp (idle — send a prompt
+   to start)` followed by four indented hint lines. Stderr: `Starting background service…`.
+2. **RC URL delay** (item 2): the `https://claude.ai/code/session_…` URL appeared in
+   `claude logs <id>` 4.1 s after start returned. The "not yet" toast wording stands.
+3. **Attach in a new window** (item 1): `wt.exe -w new -d <dir> --title lp claude attach <id>`
+   opens a window. A second attach to the same session also opens its own window. Closing
+   a window (WM_CLOSE) leaves the session listed as `kind: background`, `idle`/`blocked`.
+   `claude attach` replaces the window title with its own, so `--title` only shows until the
+   TUI starts. The content of the second attach window wasn't inspected (unattended run),
+   and attach from the hidden scheduled task is still unprobed.
+4. A fresh no-prompt session reports `status: idle`, `state: blocked`, as in the probe.
