@@ -34,7 +34,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Each chat or topic gets its own separate session.\n\n"
             "Commands: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
-            "/files · /thinking"
+            "/files · /thinking · /sessions"
         ),
         "help": (
             "📖 Antigravity bridge help\n\n"
@@ -55,6 +55,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/image on|off — turn photo processing on or off\n"
             "/files    — list recent files (/files clean empties the inbox)\n"
             "/thinking — thinking-process display info\n"
+            "/sessions — start, stop or open Claude Code sessions on the laptop\n"
             "/start, /help — show these messages\n\n"
             "Per-chat settings take priority over config.json."
         ),
@@ -254,7 +255,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Для каждого чата или темы создается своя отдельная сессия.\n\n"
             "Команды: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
-            "/files · /thinking"
+            "/files · /thinking · /sessions"
         ),
         "help": (
             "📖 Справка по мосту Antigravity\n\n"
@@ -275,6 +276,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/image on|off — вкл/выкл обработку фото\n"
             "/files    — список недавних файлов (/files clean очищает папку входящих)\n"
             "/thinking — информация об отображении мышления\n"
+            "/sessions — запускать, останавливать и открывать сессии Claude Code на ноутбуке\n"
             "/start, /help — показать эти сообщения\n\n"
             "Настройки для конкретного чата имеют приоритет над config.json."
         ),

@@ -1,12 +1,14 @@
 """Unit tests for src.core.commands — bridge command handlers."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 
 import pytest
 
 from src.core.commands import (
+    BridgeReply,
     _render_project_chats_picker,
     _render_projects_picker,
     handle_callback,
@@ -14,7 +16,7 @@ from src.core.commands import (
     render_status,
 )
 from src.core.options import _normalize_workspace_uri, dir_hash
-from src.core.config import AgyConfig, Config, TelegramConfig
+from src.core.config import AgyConfig, Config, LauncherConfig, TelegramConfig
 from src.core.state import AgentSettings, ChatState
 from src.core.telegram import CallbackQuery
 from src.agents import registry
@@ -1000,3 +1002,52 @@ async def test_settings_shows_phone_button_while_session_open() -> None:
     assert reply.keyboard[-1] == [{"text": "📱 Continue on phone", "url": fake.remote}]
     plain = await handle_text_command(_FakeMsg("/settings"), ChatState(chat_dir="/tmp/chat", agent="claude"), _cfg())
     assert all("url" not in b for row in plain.keyboard for b in row)
+
+
+async def test_settings_has_sessions_button() -> None:
+    reply = await handle_text_command(_FakeMsg("/settings"), _state(), _cfg())
+    assert any(b["callback_data"] == "L:list" for row in reply.keyboard for b in row)
+
+
+async def test_settings_hides_sessions_when_disabled() -> None:
+    cfg = dataclasses.replace(_cfg(), launcher=LauncherConfig(enabled=False))
+    reply = await handle_text_command(_FakeMsg("/settings"), _state(), cfg)
+    assert not any(b.get("callback_data") == "L:list" for row in reply.keyboard for b in row)
+
+
+async def test_sessions_command_routes_to_launcher(monkeypatch) -> None:
+    async def fake_render(cfg, **kw):
+        return BridgeReply("SESSIONS")
+
+    monkeypatch.setattr("src.launcher.menu.render_sessions", fake_render)
+    assert (await handle_text_command(_FakeMsg("/sessions"), _state(), _cfg())).text == "SESSIONS"
+
+
+async def test_sessions_disabled_reply() -> None:
+    from src.core.strings import t
+
+    cfg = dataclasses.replace(_cfg(), launcher=LauncherConfig(enabled=False))
+    reply = await handle_text_command(_FakeMsg("/sessions"), _state(), cfg)
+    assert reply.text == t("launcher_disabled")
+
+
+async def test_launcher_callback_routes(monkeypatch) -> None:
+    seen: list[str] = []
+
+    async def fake_cb(data, cs, cfg, **kw):
+        seen.append(data)
+        return BridgeReply("X")
+
+    monkeypatch.setattr("src.launcher.menu.handle_launcher_callback", fake_cb)
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="L:list")
+    assert (await handle_callback(cq, _state(), _cfg())).text == "X"
+    assert seen == ["L:list"]
+
+
+async def test_launcher_callback_disabled() -> None:
+    from src.core.strings import t
+
+    cfg = dataclasses.replace(_cfg(), launcher=LauncherConfig(enabled=False))
+    cq = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data="L:stop:62f34698")
+    reply = await handle_callback(cq, _state(), cfg)
+    assert reply.text == reply.toast == t("launcher_disabled")

@@ -139,6 +139,7 @@ def test_t_survives_malformed_format_string(monkeypatch) -> None:
 _ACTIVE_COMMANDS = (
     "/start", "/help", "/status", "/info", "/settings", "/model", "/effort", "/timeout",
     "/mode", "/reset", "/stop", "/queue", "/usage", "/compact", "/image", "/files", "/thinking",
+    "/sessions",
 )
 
 
