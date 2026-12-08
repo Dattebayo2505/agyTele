@@ -305,7 +305,7 @@ async def test_handle_callback_select_conversation(tmp_path, monkeypatch, dirs_e
     assert cs.conversation_id == "cid-1"
     assert cs.has_session is True
     assert cs.chat_dir.replace("\\", "/").lower() == "e:/projects/linkedtrack"
-    assert "selected" in reply.toast.lower() or "выбран" in reply.toast.lower()
+    assert "selected" in reply.toast.lower()
 
 
 async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch, dirs_exist) -> None:
@@ -328,7 +328,7 @@ async def test_settings_projects_full_navigation_cycle(tmp_path, monkeypatch, di
                 projects_btn = btn
                 break
     assert projects_btn is not None
-    assert "Projects" in projects_btn["text"] or "Проекты" in projects_btn["text"]
+    assert "Projects" in projects_btn["text"]
 
     # 2. Click Projects button (nav:projects)
     cq_proj = CallbackQuery(update_id=1, callback_query_id="q", chat_id=42, user_id=42, message_id=1, data=projects_btn["callback_data"])
@@ -377,12 +377,12 @@ async def test_effort_command_validation() -> None:
     # Invalid choices
     reply = await handle_text_command(_FakeMsg("/effort maximum"), cs, cfg)
     assert reply is not None
-    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert "Usage" in reply.text
     assert cs.effort == ""
 
     reply = await handle_text_command(_FakeMsg("/effort"), cs, cfg)
     assert reply is not None
-    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert "Usage" in reply.text
 
 
 async def test_timeout_command_validation() -> None:
@@ -398,12 +398,12 @@ async def test_timeout_command_validation() -> None:
     # Invalid timeouts
     reply = await handle_text_command(_FakeMsg("/timeout 10x"), cs, cfg)
     assert reply is not None
-    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert "Usage" in reply.text
     assert cs.print_timeout == "100"  # unchanged
 
     reply = await handle_text_command(_FakeMsg("/timeout"), cs, cfg)
     assert reply is not None
-    assert "Usage" in reply.text or "Используйте" in reply.text
+    assert "Usage" in reply.text
 
 
 async def test_files_command_uses_chat_dir(tmp_path) -> None:

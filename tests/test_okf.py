@@ -300,13 +300,13 @@ def test_export_deduplicates_colliding_community_dirs(tmp_path: Path) -> None:
 
 
 def test_export_keeps_unicode_readable(tmp_path: Path) -> None:
-    graph = {"nodes": [{"id": "u", "label": "Привет", "file_type": "document"}], "links": []}
+    graph = {"nodes": [{"id": "u", "label": "Café ☕", "file_type": "document"}], "links": []}
     gfile = tmp_path / "graph.json"
     gfile.write_text(json.dumps(graph), encoding="utf-8")
     bundle = tmp_path / "bundle"
     export_to_okf_bundle(gfile, bundle)
     concept = next((bundle / "concepts").rglob("*.md")).read_text(encoding="utf-8")
-    assert "title: Привет" in concept
+    assert "title: Café ☕" in concept
 
 
 def test_attach_memory_isolates_chats(tmp_path: Path, _isolated_memory_root: Path) -> None:

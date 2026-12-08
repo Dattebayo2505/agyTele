@@ -122,11 +122,11 @@ def test_load_config_reads_non_ascii_as_utf8(tmp_path, sample_config_dict) -> No
 
     from src.core.config import load_config
 
-    sample_config_dict["agy"]["default_workdir"] = "C:/Проекты/мост"
+    sample_config_dict["agy"]["default_workdir"] = "C:/Projets/café/naïve"
     p = tmp_path / "config.json"
     p.write_text(json.dumps(sample_config_dict, ensure_ascii=False), encoding="utf-8")
     cfg = load_config(p)
-    assert cfg.agy.default_workdir == "C:/Проекты/мост"
+    assert cfg.agy.default_workdir == "C:/Projets/café/naïve"
 
 def test_language_defaults_to_english(config_file) -> None:
     from src.core.config import load_config
@@ -134,15 +134,19 @@ def test_language_defaults_to_english(config_file) -> None:
     assert load_config(config_file).language == "en"
 
 
-def test_language_accepts_ru(tmp_path, sample_config_dict) -> None:
+def test_language_rejects_ru(tmp_path, sample_config_dict) -> None:
+    """Only English ships, so a config still set to "ru" must fail loudly."""
     import json
 
-    from src.core.config import load_config
+    import pytest as _pytest
+
+    from src.core.config import ConfigError, load_config
 
     sample_config_dict["language"] = "ru"
     p = tmp_path / "config.json"
     p.write_text(json.dumps(sample_config_dict), encoding="utf-8")
-    assert load_config(p).language == "ru"
+    with _pytest.raises(ConfigError, match="language must be one of"):
+        load_config(p)
 
 
 def test_language_rejects_unknown_code(tmp_path, sample_config_dict) -> None:

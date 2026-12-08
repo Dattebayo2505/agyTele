@@ -201,7 +201,7 @@ def test_open_on_laptop_wraps_oserror(monkeypatch):
     ("-foo", "foo"),
     ("  --x ", "x"),
     ("a`b;c", "a_b_c"),
-    ("проект", "проект"),
+    ("café", "café"),
     ("a" * 60, "a" * 40),
     ("---", "session"),
     ("", "session"),

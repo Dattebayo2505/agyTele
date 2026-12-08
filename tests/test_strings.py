@@ -63,8 +63,8 @@ def test_placeholders_match_across_languages(lang: str) -> None:
 
 
 def test_english_catalogue_has_no_cyrillic() -> None:
-    """Guards the actual regression: Russian leaking into the English UI."""
-    cyrillic = re.compile(r"[А-Яа-яЁё]")
+    """Guards against non-English text leaking back into the English UI."""
+    cyrillic = re.compile(r"[\u0400-\u04ff]")
     offenders = [k for k, v in STRINGS["en"].items() if cyrillic.search(v)]
     assert not offenders, f"Cyrillic in English catalogue: {offenders}"
 
@@ -73,19 +73,13 @@ def test_t_returns_english_by_default() -> None:
     assert t("thinking") == "🔄 Thinking..."
 
 
-def test_t_honours_the_selected_language() -> None:
-    set_language("ru")
-    assert t("thinking") == "🔄 Думаю..."
-
-
 def test_t_interpolates_params() -> None:
     assert t("toast_model", value="gemini-3.7-flash") == "Model: gemini-3.7-flash"
 
 
 def test_t_falls_back_to_english_for_a_missing_translation(monkeypatch) -> None:
-    monkeypatch.setitem(STRINGS, "ru", {**STRINGS["ru"]})
-    STRINGS["ru"].pop("thinking")
-    set_language("ru")
+    monkeypatch.setitem(STRINGS, "xx", {})
+    set_language("xx")
     assert t("thinking") == "🔄 Thinking..."
 
 
@@ -106,14 +100,12 @@ def test_unknown_language_falls_back_to_default() -> None:
 
 
 def test_prompt_directive_steers_english_by_default() -> None:
-    """The bug report: agy replied in Russian because every prompt said to."""
+    """agy ignores the account's preferred language, so every prompt must steer it."""
     assert "English" in t("prompt_language_directive")
-    set_language("ru")
-    assert "Russian" in t("prompt_language_directive")
 
 
 def test_projects_strings_defined_in_all_languages() -> None:
-    for lang in ("en", "ru"):
+    for lang in SUPPORTED_LANGUAGES:
         assert "btn_projects" in STRINGS[lang]
         assert "btn_new_chat" in STRINGS[lang]
         assert "btn_back_to_projects" in STRINGS[lang]
@@ -121,13 +113,6 @@ def test_projects_strings_defined_in_all_languages() -> None:
         assert "project_chats_title" in STRINGS[lang]
         assert "project_chats_none" in STRINGS[lang]
         assert "toast_new_chat_started" in STRINGS[lang]
-
-
-
-def test_ru_toast_mode_is_translated() -> None:
-    assert STRINGS["ru"]["toast_mode"] == "Режим: {value}"
-    set_language("ru")
-    assert t("toast_mode", value="plan") == "Режим: plan"
 
 
 def test_t_survives_malformed_format_string(monkeypatch) -> None:

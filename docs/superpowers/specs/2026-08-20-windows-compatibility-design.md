@@ -230,7 +230,7 @@ already being modified.
 
 | Issue | Sites | Fix |
 |---|---|---|
-| `read_text()`/`write_text()` without encoding are locale-dependent. `control.py:41` reads `bridge.log`, which contains Cyrillic — mojibake on Windows **today**. | `config.py:45,56`, `control.py:41`, `state.py:114,142` | Explicit `encoding="utf-8"` |
+| `read_text()`/`write_text()` without encoding are locale-dependent. `control.py:41` reads `bridge.log`, which contains non-ASCII text — mojibake on Windows **today**. | `config.py:45,56`, `control.py:41`, `state.py:114,142` | Explicit `encoding="utf-8"` |
 | `_safe_chat_state` compares paths case- and separator-sensitively; drive-letter or case differences silently drop valid chats | `state.py:82` | `os.path.normcase` before `relative_to` |
 | `os.replace` can raise `PermissionError` under AV/indexer locks, on a hot path | `state.py:143` | Bounded retry, then raise |
 | **Path traversal:** `file_name` comes straight from Telegram and is only prefixed with `{ts}_`. Affects Linux too. Windows additionally needs illegal-char and reserved-name (`CON`, `NUL`, `COM1`…) handling. | `media.py` `save_to_inbox` | Sanitize filename: strip separators and `..`, reject reserved names, strip trailing dots/spaces |

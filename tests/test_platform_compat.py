@@ -101,15 +101,15 @@ def test_service_logs_reads_the_log_file_when_present(tmp_path) -> None:
     assert out.splitlines() == ["line2", "line3"]
 
 
-def test_service_logs_handles_cyrillic(tmp_path) -> None:
-    """bridge.log is full of Cyrillic; a locale-default read mangles it."""
+def test_service_logs_handles_non_ascii(tmp_path) -> None:
+    """bridge.log carries emoji and accented text; a locale-default read mangles it."""
     import src.core.platform_compat as compat
 
     log = tmp_path / "bridge.log"
-    log.write_text("Остановлено пользователем\n", encoding="utf-8")
+    log.write_text("🛑 Arrêté par l'utilisateur\n", encoding="utf-8")
     ok, out = compat.service_logs(1, log)
     assert ok is True
-    assert "Остановлено" in out
+    assert "🛑 Arrêté" in out
 
 
 def test_windows_spawn_kwargs_includes_no_window() -> None:

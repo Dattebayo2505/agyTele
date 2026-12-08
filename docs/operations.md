@@ -140,7 +140,7 @@ Example `config.json`:
 
 | Key | Required? | Description |
 |---|---|---|
-| `language` | Optional | UI language: `"en"` (default) or `"ru"`. Sets every bot-facing message **and** the language agy is asked to reply in. See [Language](#language). |
+| `language` | Optional | UI language. Only `"en"` (the default) is valid; the bot is English-only. Sets every bot-facing message **and** the language agy is asked to reply in. See [Language](#language). |
 | `telegram.bot_token` | **Yes** | Telegram Bot API token from BotFather. |
 | `telegram.allowed_user_ids` | **Yes** | Non-empty list of allowed numeric user IDs. |
 | `telegram.allowed_chat_ids` | Optional | Whitelist of allowed chat IDs (e.g. your DM user ID to prevent group use). |
@@ -220,7 +220,7 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
 
 ### Language
 
-`"language"` controls two separate things:
+The bot is English-only: `"en"` is the only accepted value. `"language"` controls two separate things:
 
 1. **Every message the bot sends** — `/start`, `/help`, `/settings`, button labels, queue and
    error messages, and the `/` command menu registered at startup (`BOT_COMMANDS`).
@@ -231,15 +231,12 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
 | Value | Effect |
 |---|---|
 | `"en"` *(default)* | English UI, agy asked to reply in English |
-| `"ru"` | Russian UI, agy asked to reply in Russian (the upstream project's behavior) |
 
 Any other value is rejected at startup with a `ConfigError`. Omitting the key entirely gives
 English.
 
-All user-facing text lives in `src/core/strings.py`, one table per language.
-`tests/test_strings.py` fails if the two tables drift — a key or a `{placeholder}` present in
-one but not the other. Log messages are deliberately **not** translated: operators read them,
-and this runbook quotes them verbatim.
+All user-facing text lives in `src/core/strings.py`. Log messages are plain English too:
+operators read them, and this runbook quotes them verbatim.
 
 Language is read once at startup, so **restart the service after changing it.**
 
@@ -962,7 +959,7 @@ git ls-files | xargs grep -l 'bot_token\|api_key\|password' 2>/dev/null
 | `src/core/media.py` | Photo and document download and inbox handling |
 | `src/core/queue.py` | Sliding-window rate limiting and FIFO turn queue |
 | `src/core/webhook.py` | Webhook HTTP receiver with HMAC secret verification |
-| `src/core/strings.py` | User-facing message catalogue (`en`/`ru`), selected by the `language` config key |
+| `src/core/strings.py` | User-facing message catalogue (English) |
 | `src/acp/client.py` | Persistent ACP JSON-RPC client: process supervision/restart, sessions, agent→client requests |
 | `src/acp/permissions.py` | Telegram approval buttons for `session/request_permission` |
 | `src/agents/registry.py` | Installed agents; which one serves a chat |

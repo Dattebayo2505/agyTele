@@ -10,7 +10,7 @@ This specification details replacing the existing `📁 Conversations` option in
 ## 1. User Interface & Workflow
 
 ### 1.1 /settings Menu
-- The button `btn_projects` is updated from `📁 Conversations` to `📁 Projects` (`"📁 Проекты"` in Russian).
+- The button `btn_projects` is updated from `📁 Conversations` to `📁 Projects`.
 - Tapping `📁 Projects` triggers callback `nav:projects`.
 
 ### 1.2 Projects List (`nav:projects`)
@@ -71,14 +71,14 @@ This specification details replacing the existing `📁 Conversations` option in
 - Update `_safe_chat_state` in `src/state.py` to allow valid absolute directories for `chat_dir` when projects are switched (preserving path validation to ensure directory exists or is valid absolute path without command injection risks).
 
 ### 2.4 Localization (`src/strings.py`)
-- Update English and Russian dictionaries with keys:
-  - `btn_projects`: `"📁 Projects"` / `"📁 Проекты"`
-  - `btn_new_chat`: `"➕ New chat"` / `"➕ Новый диалог"`
-  - `btn_back_to_projects`: `"← Back to projects"` / `"← Назад к проектам"`
-  - `projects_title`: `"📁 Select a project:\n\nChoose a project directory used with agy:"` / `"📁 Выберите проект:\n\nВыберите рабочую папку проекта agy:"`
-  - `project_chats_title`: `"📁 Project: {project}\n\nSelect a conversation or start a new chat:"` / `"📁 Проект: {project}\n\nВыберите диалог или начните новый:"`
-  - `project_chats_none`: `"No conversations found in this project."` / `"В этом проекте нет сохранённых диалогов."`
-  - `toast_new_chat_started`: `"New chat started in {project}"` / `"Начат новый диалог в {project}"`
+- Update the English dictionary (the bot is English-only) with keys:
+  - `btn_projects`: `"📁 Projects"`
+  - `btn_new_chat`: `"➕ New chat"`
+  - `btn_back_to_projects`: `"← Back to projects"`
+  - `projects_title`: `"📁 Select a project:\n\nChoose a project directory used with agy:"`
+  - `project_chats_title`: `"📁 Project: {project}\n\nSelect a conversation or start a new chat:"`
+  - `project_chats_none`: `"No conversations found in this project."`
+  - `toast_new_chat_started`: `"New chat started in {project}"`
 
 ---
 
@@ -89,4 +89,4 @@ This specification details replacing the existing `📁 Conversations` option in
   - Test `proj:<hash>` renders `➕ New chat` as the topmost button and up to 5 most recent chats.
   - Test clicking `newchat:<hash>` resets conversation ID and switches working directory.
   - Test clicking `P:<cid>` sets conversation ID and project directory.
-  - Test string localization in both English and Russian.
+  - Test the new English strings are defined.

@@ -126,7 +126,7 @@ New package `src/launcher/`, which is not an `Agent` (it has no turns):
   Returns `BridgeReply`, like `commands.py` does.
 - `src/core/commands.py`: routes `/sessions` and `L:`-prefixed callbacks to
   `launcher.menu`, and adds the "🚀 Sessions" button to the Settings keyboard.
-- `src/core/strings.py`: new strings in every language the file already has (en, ru).
+- `src/core/strings.py`: new strings in the English table (the bot is English-only).
 - `src/core/config.py`: new `launcher` section (below).
 - `src/core/platform_compat`: a `spawn_terminal(cwd, title, argv, env)` primitive.
   The Windows version uses `wt.exe` (falling back to a new console window running

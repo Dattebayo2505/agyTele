@@ -350,8 +350,9 @@ Every change implemented from this document **must** preserve these repository i
 #### `BUG-STR-01` (`P2`) — `strings.py` untranslated `ru` string, stale help/effort text, `ValueError` in `t()`
 - **Locations:** `src/strings.py:35, 40-52, 99, 180-197, 240, 271, 334-337`.
 - **Root cause:** `ru` `"toast_mode"` (`L271`) is untranslated `"Mode: {value}"`; effort help omits `xhigh`/`max`; `/help` & `welcome` omit `/stop` and `/queue` (and new `/usage`, `/compact`); `t()` only catches `(KeyError, IndexError)`, not `ValueError` on malformed `{` format strings.
-- **Fix specification:** Translate `toast_mode` (`"Режим: {value}"`), update help & effort strings for new levels/commands, and catch `(KeyError, IndexError, ValueError)` at `L336`.
+- **Fix specification:** Translate the `ru` `toast_mode` string, update help & effort strings for new levels/commands, and catch `(KeyError, IndexError, ValueError)` at `L336`.
 - **Required tests (`tests/test_strings.py`):** Assert `ru` `toast_mode` translated, test malformed `{!bad}` in `t()`, verify all active slash commands appear in `/help`.
+- **Note:** the `ru` table has since been removed; the bot is now English-only.
 
 ---
 

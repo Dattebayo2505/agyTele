@@ -32,10 +32,10 @@ graph TD
 
 - [ ] **Step 1: Write the failing test**
 
-Add tests to `tests/test_strings.py` asserting the existence and expected content of new keys in all supported languages (`en` and `ru`):
+Add tests to `tests/test_strings.py` asserting the existence and expected content of new keys in the English table (`en`; the bot is English-only):
 ```python
 def test_projects_strings_defined_in_all_languages():
-    for lang in ("en", "ru"):
+    for lang in ("en",):
         assert "btn_projects" in STRINGS[lang]
         assert "btn_new_chat" in STRINGS[lang]
         assert "btn_back_to_projects" in STRINGS[lang]
@@ -61,14 +61,6 @@ Update `src/strings.py`:
   - `"project_chats_title": "📁 **Project:** `{project}`\n\nSelect a conversation or start a new chat:",`
   - `"project_chats_none": "No conversations found in this project.",`
   - `"toast_new_chat_started": "New chat started in {project}",`
-- In Russian (`ru`):
-  - `"btn_projects": "📁 Проекты",`
-  - `"btn_new_chat": "➕ Новый диалог",`
-  - `"btn_back_to_projects": "← Назад к проектам",`
-  - `"projects_title": "📁 **Выберите проект:**\n\nВыберите рабочую папку проекта agy:",`
-  - `"project_chats_title": "📁 **Проект:** `{project}`\n\nВыберите диалог или начните новый:",`
-  - `"project_chats_none": "В этом проекте нет сохранённых диалогов.",`
-  - `"toast_new_chat_started": "Начат новый диалог в {project}",`
 
 - [ ] **Step 4: Run test to verify it passes**
 

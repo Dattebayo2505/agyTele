@@ -1015,15 +1015,15 @@ def test_service_logs_reads_the_log_file_when_present(tmp_path) -> None:
     assert out.splitlines() == ["line2", "line3"]
 
 
-def test_service_logs_handles_cyrillic(tmp_path) -> None:
-    """bridge.log is full of Cyrillic; a locale-default read mangles it."""
+def test_service_logs_handles_non_ascii(tmp_path) -> None:
+    """bridge.log holds non-ASCII text; a locale-default read mangles it."""
     import src.platform_compat as compat
 
     log = tmp_path / "bridge.log"
-    log.write_text("Остановлено пользователем\n", encoding="utf-8")
+    log.write_text("Stopped by user — ✓\n", encoding="utf-8")
     ok, out = compat.service_logs(1, log)
     assert ok is True
-    assert "Остановлено" in out
+    assert "Stopped by user — ✓" in out
 ```
 
 - [ ] **Step 2: Run to verify it fails**
@@ -1237,7 +1237,7 @@ git commit -m "feat: drive service control through the platform seam"
 
 ### Task 7: Encoding and path hardening
 
-Fixes latent bugs on both platforms, including one that mangles Cyrillic log output on Windows today.
+Fixes latent bugs on both platforms, including one that mangles non-ASCII log output on Windows today.
 
 **Files:**
 - Modify: `src/config.py:45`, `src/config.py:56`
@@ -1368,13 +1368,13 @@ def test_load_config_reads_non_ascii_as_utf8(tmp_path, sample_config_dict) -> No
 
     from src.config import load_config
 
-    sample_config_dict["agy"]["default_workdir"] = "C:/Проекты/мост"
+    sample_config_dict["agy"]["default_workdir"] = "C:/Projects/café"
     p = tmp_path / "config.json"
     p.write_text(
         json.dumps(sample_config_dict, ensure_ascii=False), encoding="utf-8"
     )
     cfg = load_config(p)
-    assert cfg.agy.default_workdir == "C:/Проекты/мост"
+    assert cfg.agy.default_workdir == "C:/Projects/café"
 ```
 
 - [ ] **Step 3: Run to verify the new tests fail**
@@ -2093,7 +2093,7 @@ Expected: all 6 matrix jobs pass.
 ### Task 13: Documentation
 
 **Files:**
-- Modify: `README.md:26-52` (English setup), `README.md:~120-150` (Russian setup)
+- Modify: `README.md:26-52` (setup)
 - Modify: `docs/operations.md` (Prerequisites, Installation, Service Management, Log Rotation, Troubleshooting)
 - Modify: `docs/deployment.md`
 
@@ -2250,31 +2250,9 @@ Note that the agy plugin manifest (`antigravity-extension.json`) invokes the bri
 built the environment another way. The daemon itself does not require uv at runtime.
 ````
 
-- [ ] **Step 8: Mirror the Windows setup into the Russian README section**
+- [ ] **Step 8: (Removed)**
 
-Add the equivalent block after the Russian step 5, keeping the existing tone:
-
-````markdown
-#### В Windows
-
-Шаги 1, 2 и 4 идентичны. Замените шаги 3 и 5:
-
-```powershell
-# 3. Разверните мост
-git clone https://github.com/DiM3NT0R/agy-to-tg.git $HOME\.gemini\extensions\antigravity-telegram-bridge
-cd $HOME\.gemini\extensions\antigravity-telegram-bridge
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-
-Copy-Item config.example.json config.json
-icacls config.json /inheritance:r /grant:r "${env:USERNAME}:(R,W)"
-
-# 5. Запустите службу
-Start-ScheduledTask -TaskName AntigravityTelegramBridge
-```
-
-Мост работает от имени вошедшего пользователя и запускается автоматически при входе в систему.
-При выходе из системы он останавливается — для автономной работы используйте Linux-хост.
-````
+The README is English-only, so there is no second-language section to mirror.
 
 - [ ] **Step 9: Add the Scheduled Task walkthrough to `docs/deployment.md`**
 
