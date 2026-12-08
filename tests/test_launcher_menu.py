@@ -103,7 +103,7 @@ async def test_render_lists_background_with_buttons_and_interactive_read_only(mo
     reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[BG_IDLE, INTERACTIVE]))
     assert "(1 in background)" in reply.text and "👁" in reply.text
     datas = _datas(reply)
-    assert datas[:3] == ["L:rc:62f34698", "L:open:62f34698", "L:stop:62f34698"]
+    assert datas[:4] == ["L:rc:62f34698", "L:open:62f34698", "L:stop:62f34698", "L:tree:62f34698"]
     assert not any(INTERACTIVE.session_id[:8] in d for d in datas)
     assert "1. 🟢 `probe1` · idle · 14m" in reply.text
 
@@ -375,3 +375,33 @@ async def test_long_names_keep_toasts_within_limit():
 async def test_non_ascii_digit_offset_rejected():
     reply = await menu.handle_launcher_callback("L:new:\u0663", ChatState(chat_dir=""), _cfg(), cli=FakeCli())
     assert reply.toast == t("toast_unknown_choice")
+
+
+async def test_tree_button_sends_session_folder_without_editing_menu(tmp_path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "a.py").write_text("abc")
+    sess = LaunchedSession(pid=1, short_id="62f34698", session_id="x", name="proj", cwd=str(tmp_path / "proj"),
+                           kind="background", status="idle", state="done", started_at=NOW)
+    reply = await menu.handle_launcher_callback("L:tree:62f34698", ChatState(chat_dir=""), _cfg(),
+                                                cli=FakeCli(sessions=[sess]))
+    assert reply.document is not None and reply.edit_message is False
+    try:
+        assert "a.py" in reply.document.read_text(encoding="utf-8")
+        assert "`proj`" in reply.text
+    finally:
+        import shutil
+        shutil.rmtree(reply.document.parent)
+
+
+async def test_tree_button_missing_folder_toasts(tmp_path):
+    sess = LaunchedSession(pid=1, short_id="62f34698", session_id="x", name="p", cwd=str(tmp_path / "gone"),
+                           kind="background", status="idle", state="done", started_at=NOW)
+    reply = await menu.handle_launcher_callback("L:tree:62f34698", ChatState(chat_dir=""), _cfg(),
+                                                cli=FakeCli(sessions=[sess]))
+    assert reply.document is None and "gone" in reply.toast
+
+
+async def test_tree_button_stale_id_toasts_gone():
+    reply = await menu.handle_launcher_callback("L:tree:deadbeef", ChatState(chat_dir=""), _cfg(),
+                                                cli=FakeCli(sessions=[BG_IDLE]))
+    assert reply.document is None and reply.toast == t("toast_launch_gone")

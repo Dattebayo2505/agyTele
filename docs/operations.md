@@ -223,7 +223,8 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
 - **The screen** reads `claude agents --json` on every render, so it shows sessions started by hand
   too. Background sessions get 📱 (Remote Control link, read from `claude logs <id>`), 💻 (opens
   `claude attach <id>` in a new Windows Terminal window, or a `cmd` console without `wt.exe`;
-  Windows only) and ⏹ (`claude stop <id>`). Interactive terminal sessions are listed with 👁 and are
+  Windows only), ⏹ (`claude stop <id>`) and 🌳 (`/tree` of the session's `cwd`, sent as a new
+  message so the menu stays put). Interactive terminal sessions are listed with 👁 and are
   never stopped by the bridge.
 - **Starting** runs `claude --bg` with Remote Control on, in a folder from
   Claude's project list or the chat's current folder, with every `CLAUDE*`, `CLAUDECODE` and

@@ -16,6 +16,7 @@ from src.core.commands import (
     _code_safe,
     _is_existing_dir,
     phone_button,
+    tree_reply,
 )
 from src.core.options import dir_hash
 from src.core.strings import t
@@ -122,6 +123,7 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
             if can_open:
                 row.append({"text": t("btn_launch_open", n=n), "callback_data": f"L:open:{s.short_id}"})
             row.append({"text": t("btn_launch_stop", n=n), "callback_data": f"L:stop:{s.short_id}"})
+            row.append({"text": t("btn_launch_tree", n=n), "callback_data": f"L:tree:{s.short_id}"})
             rows.append(row)
         else:
             lines.append(f"{n}. 👁 `{_code_safe(s.name)[:40]}` {t('launcher_terminal')} · {label}")
@@ -196,7 +198,7 @@ async def handle_launcher_callback(
         return await _render_picker(cs, min(int(arg), _MAX_OFFSET) if arg else 0)
     if action == "start" and _DIR_HASH_RE.match(arg):
         return await _start(arg, cs, cfg, cli)
-    if action in ("stop", "open", "rc") and _SHORT_ID_RE.match(arg):
+    if action in ("stop", "open", "rc", "tree") and _SHORT_ID_RE.match(arg):
         return await _act_on_session(action, arg, cfg, cli)
     return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
 
@@ -240,6 +242,12 @@ async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: Claude
 
     if action == "open" and not platform_compat.terminal_supported():
         return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
+    if action == "tree":
+        reply = await tree_reply(session.cwd) if session.cwd else BridgeReply(t("files_no_workdir"))
+        if reply.document is None:
+            return await render_sessions(cfg, cli=cli, toast=_toast(reply.text))
+        # Sent as a new message so the Sessions menu stays put above it.
+        return BridgeReply(reply.text, document=reply.document, edit_message=False)
     if action == "rc":
         try:
             url = await cli.remote_url(short_id)

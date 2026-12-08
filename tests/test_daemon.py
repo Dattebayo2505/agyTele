@@ -820,6 +820,30 @@ async def test_callback_with_edit_message_false_only_answers(
     assert tg.sent_messages == []
 
 
+async def test_callback_document_is_sent_and_menu_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.core.commands import BridgeReply
+    from src.core.daemon import _process_callback
+    from src.core.state import State
+    from src.core.telegram import CallbackQuery
+
+    doc = tmp_path / "tmpdir" / "t.html"
+    doc.parent.mkdir()
+    doc.write_text("x")
+
+    async def tree_reply(*args: Any, **kwargs: Any) -> BridgeReply:
+        return BridgeReply("🌳 caption", document=doc, edit_message=False)
+
+    monkeypatch.setattr("src.core.daemon.handle_callback", tree_reply)
+    tg = _FakeTelegram(updates_to_serve=[], sent_messages=[], chat_actions=[])
+    cq = CallbackQuery(update_id=1, callback_query_id="cq", chat_id=10, user_id=42,
+                       message_id=5, data="L:tree:62f34698")
+    await _process_callback(cq, tg, State(), tmp_path / "state.json", tmp_path / "chats", _cfg(),
+                            DaemonInfo(bot_username="@bot", started_at=0.0, agy_version="1.0"))
+    assert tg.sent_files == [(10, doc)] and tg.file_captions == ["🌳 caption"]
+    assert tg.sent_messages == []
+    assert not doc.parent.exists()
+
+
 def _fresh_queue(monkeypatch: pytest.MonkeyPatch, owner: int | None = None) -> Any:
     from src.core.queue import TurnQueue
 
