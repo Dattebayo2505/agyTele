@@ -1,18 +1,23 @@
 """Tests for src.launcher.cli: parsers, argv builder and the async CLI wrapper."""
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from src.launcher.cli import (
+    ClaudeCli,
+    CliResult,
     LauncherError,
+    NotTrustedError,
     build_start_argv,
     clean_env,
     extract_remote_url,
     parse_agents_json,
     parse_backgrounded,
+    run_cli,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -59,3 +64,107 @@ def test_clean_env_strips_claude_vars():
 def test_build_start_argv_names_remote_control():
     assert build_start_argv("claude", "my proj;x") == [
         "claude", "--bg", "--name", "my proj;x", "--remote-control", "my proj;x"]
+
+
+class FakeRunner:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    async def __call__(self, argv, *, cwd=None, timeout):
+        self.calls.append((argv, cwd, timeout))
+        return self.results.pop(0)
+
+
+async def test_start_runs_bg_in_folder_and_returns_id():
+    fake = FakeRunner([CliResult(0, "backgrounded · 62f34698 · my proj\n", "Starting background service…\n")])
+    cli = ClaudeCli("claude", runner=fake)
+    assert await cli.start("E:/p/my proj", "my proj") == "62f34698"
+    assert fake.calls == [(["claude", "--bg", "--name", "my proj", "--remote-control", "my proj"], "E:/p/my proj", 30)]
+
+
+async def test_start_untrusted_raises():
+    fake = FakeRunner([CliResult(1, "", "Workspace not trusted. Run claude in E:/p once and accept the trust prompt\n")])
+    with pytest.raises(NotTrustedError):
+        await ClaudeCli("claude", runner=fake).start("E:/p", "p")
+
+
+async def test_start_error_skips_service_banner():
+    fake = FakeRunner([CliResult(1, "", "Starting background service…\nboom happened\n")])
+    with pytest.raises(LauncherError, match="boom happened"):
+        await ClaudeCli("claude", runner=fake).start("E:/p", "p")
+
+
+async def test_start_error_falls_back_to_stdout_then_default():
+    fake = FakeRunner([CliResult(1, "\nstdout reason\n", "Starting background service…\n"),
+                       CliResult(1, "", "Starting background service…\n")])
+    cli = ClaudeCli("claude", runner=fake)
+    with pytest.raises(LauncherError, match="stdout reason"):
+        await cli.start("E:/p", "p")
+    with pytest.raises(LauncherError, match="claude --bg failed"):
+        await cli.start("E:/p", "p")
+
+
+async def test_list_sessions_non_zero_is_launcher_error():
+    fake = FakeRunner([CliResult(1, "", "error: unknown command 'agents'\n")])
+    with pytest.raises(LauncherError, match="unknown command"):
+        await ClaudeCli("claude", runner=fake).list_sessions()
+
+
+async def test_list_sessions_parses_and_uses_argv():
+    text = FIXTURES.joinpath("claude_agents.json").read_text(encoding="utf-8")
+    fake = FakeRunner([CliResult(0, text, "")])
+    sessions = await ClaudeCli("claude", runner=fake).list_sessions()
+    assert len(sessions) == 3
+    assert fake.calls == [(["claude", "agents", "--json"], None, 15)]
+
+
+async def test_stop_ok_and_already_gone_and_failure():
+    fake = FakeRunner([CliResult(0, "stopped 62f34698\n", ""),
+                       CliResult(1, "", "No session matching 62f34698\n"),
+                       CliResult(2, "", "weird\n")])
+    cli = ClaudeCli("claude", runner=fake)
+    assert await cli.stop("62f34698") is True
+    assert await cli.stop("62f34698") is False
+    with pytest.raises(LauncherError):
+        await cli.stop("62f34698")
+    assert fake.calls[0] == (["claude", "stop", "62f34698"], None, 15)
+
+
+async def test_remote_url_none_on_failure():
+    fake = FakeRunner([CliResult(1, "", "boom")])
+    assert await ClaudeCli("claude", runner=fake).remote_url("62f34698") is None
+
+
+async def test_remote_url_extracted():
+    text = FIXTURES.joinpath("claude_logs_rc.txt").read_text(encoding="utf-8")
+    fake = FakeRunner([CliResult(0, text, "")])
+    assert await ClaudeCli("claude", runner=fake).remote_url("62f34698") == "https://claude.ai/code/session_01EpbkAbc_d-9"
+    assert fake.calls[0] == (["claude", "logs", "62f34698"], None, 15)
+
+
+async def test_run_cli_cleans_env_and_decodes_utf8(monkeypatch):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    script = "import os,sys; sys.stdout.buffer.write(('·' + str('CLAUDECODE' in os.environ)).encode('utf-8'))"
+    res = await run_cli([sys.executable, "-c", script], timeout=15)
+    assert res.stdout == "·False"
+
+
+async def test_run_cli_timeout_raises():
+    with pytest.raises(LauncherError, match="timed out"):
+        await run_cli([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+async def test_run_cli_missing_binary():
+    with pytest.raises(LauncherError, match="not found"):
+        await run_cli(["definitely-not-a-real-binary-xyz"], timeout=5)
+
+
+def test_resolve_claude(tmp_path, monkeypatch):
+    from src.launcher.cli import resolve_claude
+    exe = tmp_path / "claude.exe"
+    exe.write_text("")
+    assert resolve_claude(str(exe)) == str(exe)
+    monkeypatch.setattr("src.launcher.cli.shutil.which", lambda name: "/usr/bin/claude")
+    assert resolve_claude("") == "/usr/bin/claude"
+    assert resolve_claude(str(tmp_path / "missing")) == "/usr/bin/claude"

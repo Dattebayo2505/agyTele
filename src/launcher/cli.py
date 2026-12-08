@@ -5,12 +5,17 @@ output; process handling is added by the async wrapper below.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
-from collections.abc import Mapping
+import shutil
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+from src.core import platform_compat
 
 LOG = logging.getLogger(__name__)
 
@@ -111,3 +116,107 @@ def extract_remote_url(text: str) -> str | None:
 def build_start_argv(claude: str, name: str) -> list[str]:
     # A bare --remote-control would swallow the next token, so the name is explicit.
     return [claude, "--bg", "--name", name, "--remote-control", name]
+
+
+@dataclass(frozen=True)
+class CliResult:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+Runner = Callable[..., Awaitable[CliResult]]
+
+_AGENTS_TIMEOUT = 15
+_START_TIMEOUT = 30
+_STOP_TIMEOUT = 15
+_LOGS_TIMEOUT = 15
+_MAX_REASON = 120
+_SERVICE_BANNER = "Starting background service"
+
+
+async def run_cli(argv: list[str], *, cwd: str | None = None, timeout: float) -> CliResult:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=clean_env(os.environ),
+            **platform_compat.no_window_kwargs(),
+        )
+    except FileNotFoundError:
+        raise LauncherError("claude not found") from None
+    except OSError as exc:
+        raise LauncherError(str(exc)[:_MAX_REASON] or "claude failed to start") from None
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        await platform_compat.kill_process_tree(proc)
+        try:
+            await asyncio.wait_for(proc.communicate(), 5)  # reap and close pipes
+        except Exception:
+            pass
+        raise LauncherError("claude timed out") from None
+    except BaseException:
+        await platform_compat.kill_process_tree(proc)
+        raise
+    return CliResult(
+        proc.returncode if proc.returncode is not None else -1,
+        out.decode("utf-8", errors="replace"),
+        err.decode("utf-8", errors="replace"),
+    )
+
+
+def resolve_claude(claude_path: str) -> str | None:
+    if claude_path and os.path.isfile(claude_path):
+        return claude_path
+    return shutil.which("claude")
+
+
+def _first_line(text: str, skip_banner: bool = False) -> str:
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not (skip_banner and line.startswith(_SERVICE_BANNER)):
+            return line[:_MAX_REASON]
+    return ""
+
+
+class ClaudeCli:
+    def __init__(self, claude: str, runner: Runner = run_cli) -> None:
+        self.claude = claude
+        self.runner = runner
+
+    async def list_sessions(self) -> list[LaunchedSession]:
+        res = await self.runner([self.claude, "agents", "--json"], timeout=_AGENTS_TIMEOUT)
+        if res.returncode != 0:
+            raise LauncherError(_first_line(res.stderr) or "claude agents failed")
+        return parse_agents_json(res.stdout)
+
+    async def start(self, cwd: str, name: str) -> str:
+        res = await self.runner(build_start_argv(self.claude, name), cwd=cwd, timeout=_START_TIMEOUT)
+        if "workspace not trusted" in (res.stdout + res.stderr).lower():
+            raise NotTrustedError("workspace not trusted")
+        short_id = parse_backgrounded(res.stdout) if res.returncode == 0 else None
+        if short_id is None:
+            raise LauncherError(
+                _first_line(res.stderr, skip_banner=True)
+                or _first_line(res.stdout)
+                or "claude --bg failed"
+            )
+        return short_id
+
+    async def stop(self, short_id: str) -> bool:
+        res = await self.runner([self.claude, "stop", short_id], timeout=_STOP_TIMEOUT)
+        if res.returncode == 0:
+            return True
+        if res.returncode == 1 and "No session matching" in res.stdout + res.stderr:
+            return False
+        raise LauncherError(_first_line(res.stderr) or "claude stop failed")
+
+    async def remote_url(self, short_id: str) -> str | None:
+        res = await self.runner([self.claude, "logs", short_id], timeout=_LOGS_TIMEOUT)
+        if res.returncode != 0:
+            return None
+        return extract_remote_url(res.stdout)
