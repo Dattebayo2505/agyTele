@@ -139,6 +139,7 @@ def test_t_survives_malformed_format_string(monkeypatch) -> None:
 _ACTIVE_COMMANDS = (
     "/start", "/help", "/status", "/info", "/settings", "/model", "/effort", "/timeout",
     "/mode", "/reset", "/stop", "/queue", "/usage", "/compact", "/image", "/files", "/thinking",
+    "/sessions",
 )
 
 
@@ -170,3 +171,17 @@ def test_help_commands_are_handled() -> None:
 def test_no_catalogue_value_hardcodes_agy() -> None:
     for lang, cat in STRINGS.items():
         assert not [k for k, v in cat.items() if re.search(r"\bagy\b", v.replace("{agent}", ""))], lang
+
+
+@pytest.mark.parametrize("lang", SUPPORTED_LANGUAGES)
+def test_bot_commands_menu_covers_every_active_command(lang: str) -> None:
+    from src.core.strings import bot_commands
+
+    set_language(lang)
+    menu = bot_commands()
+    assert sorted("/" + c for c, _ in menu) == sorted(_ACTIVE_COMMANDS)
+    for command, description in menu:
+        # Telegram rejects the whole setMyCommands call if any entry breaks these limits.
+        assert re.fullmatch(r"[a-z0-9_]{1,32}", command), command
+        assert 1 <= len(description) <= 256, command
+        assert not _PLACEHOLDER_RE.search(description), command

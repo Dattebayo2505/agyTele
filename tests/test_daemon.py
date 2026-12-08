@@ -1020,3 +1020,27 @@ async def test_claude_log_suffix_only_when_claude_installed() -> None:
     fake.resolved_path = "C:/npm/claude-agent-acp.cmd"  # type: ignore[attr-defined]
     registry.install({"claude": fake})
     assert _claude_log_suffix() == " claude_adapter=C:/npm/claude-agent-acp.cmd available=False"
+
+
+async def test_register_bot_commands_sends_menu() -> None:
+    from src.core.daemon import _register_bot_commands
+    from src.core.strings import bot_commands
+
+    sent: list[Any] = []
+
+    class _Tg:
+        async def set_my_commands(self, commands: Any) -> None:
+            sent.append(commands)
+
+    await _register_bot_commands(_Tg())
+    assert sent == [bot_commands()]
+
+
+async def test_register_bot_commands_failure_is_not_fatal() -> None:
+    from src.core.daemon import _register_bot_commands
+
+    class _Tg:
+        async def set_my_commands(self, commands: Any) -> None:
+            raise RuntimeError("network")
+
+    await _register_bot_commands(_Tg())  # must not raise

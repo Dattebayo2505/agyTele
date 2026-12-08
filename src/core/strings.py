@@ -34,7 +34,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Each chat or topic gets its own separate session.\n\n"
             "Commands: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
-            "/files · /thinking"
+            "/files · /thinking · /sessions"
         ),
         "help": (
             "📖 Antigravity bridge help\n\n"
@@ -55,6 +55,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/image on|off — turn photo processing on or off\n"
             "/files    — list recent files (/files clean empties the inbox)\n"
             "/thinking — thinking-process display info\n"
+            "/sessions — start, stop or open Claude Code sessions on the laptop\n"
             "/start, /help — show these messages\n\n"
             "Per-chat settings take priority over config.json."
         ),
@@ -161,6 +162,35 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_unknown_choice": "Unknown choice",
         "toast_project_missing": "Project folder not found",
 
+        # ── Claude session launcher ────────────────────────────────────
+        "btn_sessions": "🚀 Sessions",
+        "launcher_title": "🚀 Claude sessions ({count} in background)",
+        "launcher_none": "🚀 No Claude sessions running.",
+        "launcher_more": "…and {count} more",
+        "launcher_terminal": "(terminal)",
+        "launcher_state_idle": "idle",
+        "launcher_state_working": "working",
+        "launcher_state_waiting": "waiting",
+        "launcher_unavailable": "Claude Code background sessions aren't available: {reason}. Needs Claude Code 2.1.339 or later.",
+        "launcher_disabled": "The session launcher is turned off in config (launcher.enabled).",
+        "launcher_pick_title": "Start Claude in which project?",
+        "launcher_no_projects": "No projects yet. Open claude in a folder on the laptop once, then try again.",
+        "launcher_not_trusted": "Claude Code hasn't trusted `{folder}` yet. Open claude in it once on the laptop and accept the prompt, then try again.",
+        "launcher_phone_title": "📱 `{name}` on your phone",
+        "btn_launch_start": "➕ Start in project…",
+        "btn_launch_phone": "📱 {n}",
+        "btn_launch_open": "💻 {n}",
+        "btn_launch_stop": "⏹ {n}",
+        "btn_back_to_sessions": "← Sessions",
+        "toast_launch_started": "Started {name}",
+        "toast_launch_stopped": "Stopped {name}. The conversation is kept: claude --resume picks it up.",
+        "toast_launch_already_stopped": "Already stopped",
+        "toast_launch_gone": "That session is no longer running",
+        "toast_launch_cap": "Already {max} sessions running. Stop one first.",
+        "toast_launch_failed": "Couldn't do that: {reason}",
+        "toast_launch_opened": "Opened on the laptop",
+        "toast_launch_no_url": "No phone link yet: Remote Control may still be connecting. Try again in a few seconds.",
+
         # ── Turn lifecycle ─────────────────────────────────────────────
         "initializing": "Initializing...",
         "thinking": "🔄 Thinking...",
@@ -226,7 +256,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "Для каждого чата или темы создается своя отдельная сессия.\n\n"
             "Команды: /start · /help · /status · /info · /settings · /model · /effort · "
             "/timeout · /mode · /reset · /stop · /queue · /usage · /compact · /image · "
-            "/files · /thinking"
+            "/files · /thinking · /sessions"
         ),
         "help": (
             "📖 Справка по мосту Antigravity\n\n"
@@ -247,6 +277,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "/image on|off — вкл/выкл обработку фото\n"
             "/files    — список недавних файлов (/files clean очищает папку входящих)\n"
             "/thinking — информация об отображении мышления\n"
+            "/sessions — запускать, останавливать и открывать сессии Claude Code на ноутбуке\n"
             "/start, /help — показать эти сообщения\n\n"
             "Настройки для конкретного чата имеют приоритет над config.json."
         ),
@@ -348,6 +379,35 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_unknown_choice": "Неизвестный выбор",
         "toast_project_missing": "Папка проекта не найдена",
 
+        # ── Claude session launcher ────────────────────────────────────
+        "btn_sessions": "🚀 Сессии",
+        "launcher_title": "🚀 Сессии Claude (в фоне: {count})",
+        "launcher_none": "🚀 Нет запущенных сессий Claude.",
+        "launcher_more": "…и ещё {count}",
+        "launcher_terminal": "(терминал)",
+        "launcher_state_idle": "ожидает",
+        "launcher_state_working": "работает",
+        "launcher_state_waiting": "ждёт ответа",
+        "launcher_unavailable": "Фоновые сессии Claude Code недоступны: {reason}. Нужен Claude Code 2.1.339 или новее.",
+        "launcher_disabled": "Запуск сессий отключён в конфиге (launcher.enabled).",
+        "launcher_pick_title": "В каком проекте запустить Claude?",
+        "launcher_no_projects": "Проектов пока нет. Откройте claude в папке на ноутбуке один раз и повторите.",
+        "launcher_not_trusted": "Claude Code ещё не доверяет папке `{folder}`. Откройте в ней claude на ноутбуке один раз, подтвердите запрос и повторите.",
+        "launcher_phone_title": "📱 `{name}` на телефоне",
+        "btn_launch_start": "➕ Запустить в проекте…",
+        "btn_launch_phone": "📱 {n}",
+        "btn_launch_open": "💻 {n}",
+        "btn_launch_stop": "⏹ {n}",
+        "btn_back_to_sessions": "← Сессии",
+        "toast_launch_started": "Запущено: {name}",
+        "toast_launch_stopped": "Остановлено: {name}. Диалог сохранён, claude --resume продолжит его.",
+        "toast_launch_already_stopped": "Уже остановлено",
+        "toast_launch_gone": "Эта сессия уже не запущена",
+        "toast_launch_cap": "Уже запущено сессий: {max}. Сначала остановите одну.",
+        "toast_launch_failed": "Не получилось: {reason}",
+        "toast_launch_opened": "Открыто на ноутбуке",
+        "toast_launch_no_url": "Ссылки для телефона пока нет: возможно, Remote Control ещё подключается. Повторите через несколько секунд.",
+
         "initializing": "Инициализация...",
         "thinking": "🔄 Думаю...",
         "executing_tool": "🛠 Выполняю: {tool}{extra}",
@@ -398,7 +458,57 @@ STRINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# The "/" menu Telegram shows in the message box, registered at startup via
+# setMyCommands. Names are lowercase without the slash; keep in step with "help".
+BOT_COMMANDS: dict[str, list[tuple[str, str]]] = {
+    "en": [
+        ("status", "System and current chat summary"),
+        ("settings", "Control panel with buttons"),
+        ("model", "Choose a model for this chat"),
+        ("effort", "Choose an effort level"),
+        ("mode", "Choose a mode: auto, accept-edits, plan or ask"),
+        ("reset", "Start a clean session for this chat"),
+        ("stop", "Stop the running agent task"),
+        ("queue", "Show the message queue"),
+        ("usage", "Show remaining agent quota"),
+        ("compact", "Compact the conversation's context"),
+        ("timeout", "Agent run timeout, e.g. 30m, 1h, 0 = unlimited"),
+        ("image", "Turn photo processing on or off"),
+        ("files", "List recent files (/files clean empties the inbox)"),
+        ("thinking", "Thinking-process display info"),
+        ("sessions", "Start, stop or open Claude Code sessions"),
+        ("info", "Same as /status"),
+        ("help", "Full help"),
+        ("start", "Welcome message"),
+    ],
+    "ru": [
+        ("status", "Сводка по системе и текущему чату"),
+        ("settings", "Панель управления с кнопками"),
+        ("model", "Выбрать модель для этого чата"),
+        ("effort", "Выбрать уровень effort"),
+        ("mode", "Выбрать режим: auto, accept-edits, plan или ask"),
+        ("reset", "Начать чистую сессию для этого чата"),
+        ("stop", "Остановить текущую задачу агента"),
+        ("queue", "Показать очередь сообщений"),
+        ("usage", "Показать оставшуюся квоту агента"),
+        ("compact", "Сжать контекст диалога"),
+        ("timeout", "Таймаут агента, напр. 30m, 1h, 0 = без лимита"),
+        ("image", "Вкл/выкл обработку фото"),
+        ("files", "Недавние файлы (/files clean очищает входящие)"),
+        ("thinking", "Информация об отображении мышления"),
+        ("sessions", "Запуск, остановка и открытие сессий Claude Code"),
+        ("info", "То же, что и /status"),
+        ("help", "Полная справка"),
+        ("start", "Приветствие"),
+    ],
+}
+
 _active_language = DEFAULT_LANGUAGE
+
+
+def bot_commands() -> list[tuple[str, str]]:
+    """The command menu for the active language, as (name, description) pairs."""
+    return list(BOT_COMMANDS.get(_active_language, BOT_COMMANDS[DEFAULT_LANGUAGE]))
 
 
 def set_language(code: str) -> None:

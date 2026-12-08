@@ -24,7 +24,7 @@ from src.core.media import build_media_prompt, clean_inbox, detect_output_files
 from src.core.okf_memory import attach_memory
 from src.core.queue import TurnQueue
 from src.core.state import ChatState, State, async_save_state, load_state
-from src.core.strings import set_language, t
+from src.core.strings import bot_commands, set_language, t
 from src.core.telegram import CallbackQuery, InboundMessage, TelegramClient, is_authorized
 from src.core.turn import execute_turn
 from src.core.webhook import drain_webhook_updates, start_webhook_server, webhook_wakeup
@@ -574,6 +574,14 @@ async def _detect_bot_username(tg: Any) -> str:
     return "?"
 
 
+async def _register_bot_commands(tg: Any) -> None:
+    # Best-effort: a missing "/" menu is cosmetic and must never block startup.
+    try:
+        await tg.set_my_commands(bot_commands())
+    except Exception as err:
+        LOG.warning("setMyCommands failed: %s", type(err).__name__)
+
+
 async def run(
     *, cfg: Config, state_path: Path, chats_root: Path,
     tg: _TelegramLike, info: DaemonInfo,
@@ -825,6 +833,7 @@ def main() -> None:
         try:
             async with tg:
                 bot_username = await _detect_bot_username(tg)
+                await _register_bot_commands(tg)
                 agy_version = await asyncio.to_thread(agent.version)
                 info = DaemonInfo(
                     bot_username=bot_username,

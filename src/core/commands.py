@@ -127,7 +127,8 @@ def render_status(cs: "ChatState", cfg: "Config") -> str:
     )
 
 
-def _settings_keyboard(agent_label: str) -> InlineKeyboard:
+def _settings_keyboard(agent_label: str, launcher: bool = False) -> InlineKeyboard:
+    sessions_row = [[{"text": t("btn_sessions"), "callback_data": "L:list"}]] if launcher else []
     return [
         [{"text": t("btn_change_agent", agent=agent_label), "callback_data": "nav:agent"}],
         [
@@ -138,6 +139,7 @@ def _settings_keyboard(agent_label: str) -> InlineKeyboard:
             {"text": t("btn_change_effort"), "callback_data": "nav:effort"},
             {"text": t("btn_projects"), "callback_data": "nav:projects"},
         ],
+        *sessions_row,
         [{"text": t("btn_reset_session"), "callback_data": "R"}],
         [{"text": t("btn_refresh"), "callback_data": "nav:settings"}],
     ]
@@ -207,7 +209,7 @@ def phone_button(url: str) -> InlineKeyboard:
 
 def _render_settings(cs: "ChatState", cfg: "Config", toast: str = "") -> BridgeReply:
     agent = registry.agent_for(cs, cfg)
-    keyboard = _settings_keyboard(agent.label)
+    keyboard = _settings_keyboard(agent.label, cfg.launcher.enabled)
     url = agent.remote_url(cs.conversation_id) if cs.conversation_id else ""
     if url:
         keyboard += phone_button(url)
@@ -569,6 +571,12 @@ async def handle_text_command(
         if _stop(msg.chat_id):
             return BridgeReply(t("stop_requested"))
         return BridgeReply(t("stop_none"))
+    if cmd == "/sessions":
+        if not cfg.launcher.enabled:
+            return BridgeReply(t("launcher_disabled"))
+        from src.launcher import menu as launcher_menu  # lazy: menu imports this module
+
+        return await launcher_menu.render_sessions(cfg)
     if cmd == "/thinking":
         mode = args.lower()
         if mode in ("on", "true", "1"):
@@ -641,6 +649,13 @@ async def handle_callback(
     """Handle inline-keyboard button taps. Always returns a reply to render."""
     data = cq.data
     agent = registry.agent_for(cs, cfg)
+
+    if data.startswith("L:"):
+        if not cfg.launcher.enabled:
+            return BridgeReply(t("launcher_disabled"), toast=t("launcher_disabled"))
+        from src.launcher import menu as launcher_menu  # lazy: menu imports this module
+
+        return await launcher_menu.handle_launcher_callback(data, cs, cfg)
 
     if data == "nav:status":
         return BridgeReply(render_status(cs, cfg))

@@ -16,6 +16,7 @@ Forked and optimized for `agy`. The core feature is strict session isolation. Ea
 ### Key Features
 * **Full agy Proxying:** Forwards prompts, photos, documents, voice/audio/video messages, and reply context.
 * **Environment Isolation:** Separate folders per chat. Supports `--new-project` and `--continue`.
+* **Claude Code launcher:** Start, stop and open Claude Code background sessions on the laptop from `/sessions`, and get their Remote Control link for the phone.
 * **Inline Control Panel:** Select the agent (agy or Claude Code), AI model, execution mode, reasoning effort, and timeouts directly in the chat via `/settings`.
 * **Quota at a glance:** `/usage` shows your `agy usage --json` buckets; `/compact` compacts the current conversation.
 * **Group Chat Ready:** Correctly handles bot mentions (e.g., `/command@botname`) and forum topics.
@@ -120,14 +121,32 @@ Good to know:
 * A Claude reply's 📊 footer ends with `Context: 91.1k/1M`: how full the session's context window is, as the adapter reports it. In and Out are summed over every model call in the turn; cache reads aren't shown, since summed that way they run far above the context size. The adapter's count includes the last reply's output, so it can read about 1k above Claude Code's own figure.
 * The bridge starts the adapter with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Claude Code otherwise runs subagents in the background and reports their result after the reply has been sent, where Telegram would never see it; with it set, subagents finish inside the turn, as with agy.
 
+### Claude Code session launcher (optional)
+`/sessions` (or `/settings` → **🚀 Sessions**) turns Telegram into a launcher for real Claude Code sessions on the laptop. The bridge never sends prompts to them or relays their replies; you talk to them in Claude Code itself, in a laptop terminal or on your phone.
+
+* **➕ Start in project…** picks a folder from Claude's project list (plus the chat's current folder) and runs `claude --bg` there with Remote Control on. The session is named after the folder, with characters outside letters, digits, space, `.`, `_` and `-` replaced by `_`. The session starts idle with Remote Control on; Claude Code's own settings choose model, mode and effort.
+* Each background session gets **📱** (its Remote Control link for the phone), **💻** (opens `claude attach` in a new Windows Terminal window on the laptop; Windows only) and **⏹** (`claude stop`; the conversation is kept, `claude --resume` picks it up).
+* Sessions you opened by hand in a terminal are listed with 👁 and get no buttons.
+* Needs Claude Code 2.1.339 or later, logged in as the bridge's user. `claude --bg` refuses a folder Claude Code hasn't trusted yet: open `claude` in it once and accept the prompt.
+* Sessions run in Claude Code's own background service, so they outlive bridge restarts. `claude agents` lists them and `claude stop <id>` stops one from a shell.
+
+Optional `config.json` keys:
+```json
+"launcher": { "enabled": true, "claude_path": "", "max_sessions": 5 }
+```
+`enabled: false` hides the button and turns `/sessions` off. `claude_path` is the `claude` executable when it isn't on `PATH`. `max_sessions` (1–20) caps running background sessions.
+
 ### Modes, effort and timeouts
 * `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message and also sends them in a separate message that notifies you (tap either one; the separate message then shows the outcome); unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
 * `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m`, or `0` for unlimited. Bare numbers are seconds.
 
 ### Commands
+Type `/` in Telegram to see the command menu (the bot registers it at startup). Full reference: [docs/Command-Cheatsheet.md](docs/Command-Cheatsheet.md).
+
 * `/settings` — Interactive settings menu (agent, model, mode, effort, timeouts).
 * `/model`, `/mode`, `/effort`, `/timeout` — Set one option directly.
+* `/sessions` — Start, stop or open Claude Code sessions on the laptop.
 * `/usage` — Remaining agy quota (`agy usage --json`).
 * `/compact` — Compact the current agy conversation (`agy conversations compact`).
 * `/stop` — Stop the running turn.
@@ -194,6 +213,7 @@ flowchart LR
 ### Что внутри
 * **Полное проксирование в agy:** промпты, фото, документы, голосовые/аудио/видео сообщения и контекст ответа (reply).
 * **Изоляция окружения:** Отдельные папки для каждого чата. Поддержка ключей `--new-project` и `--continue`.
+* **Пульт Claude Code:** запуск, остановка и открытие фоновых сессий Claude Code на ноутбуке из `/sessions`, плюс ссылка Remote Control для телефона.
 * **Управление через Inline-кнопки:** Выбор агента (agy или Claude Code), модели, режима работы (mode), уровня усердия (effort) и таймаутов прямо в чате (`/settings`).
 * **Квоты:** `/usage` показывает данные `agy usage --json`; `/compact` сжимает текущий диалог.
 * **Адаптация под группы:** Корректная обработка упоминаний бота (вида `/command@botname`), поддержка топиков (форумов).
@@ -297,14 +317,32 @@ pip install -e .
 * Ходы, отправленные с телефона, не дублируются в Telegram. Их результат виден в следующем ответе в Telegram.
 * Мост запускает адаптер с `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. Иначе Claude Code запускает субагентов в фоне и присылает их результат уже после ответа, и Telegram его не увидит; с этой переменной субагенты завершаются внутри хода, как у agy.
 
+### Запуск сессий Claude Code (необязательно)
+`/sessions` (или `/settings` → **🚀 Сессии**) превращает Telegram в пульт для настоящих сессий Claude Code на ноутбуке. Мост не отправляет в них запросы и не пересылает ответы; общение идёт в самом Claude Code — в терминале на ноутбуке или на телефоне.
+
+* **➕ Запустить в проекте…** — выбор папки из списка проектов Claude (плюс текущая папка чата) и запуск там `claude --bg` с включённым Remote Control. Сессия называется по имени папки, а символы, кроме букв, цифр, пробела, `.`, `_` и `-`, заменяются на `_`. Сессия стартует без запроса и с включённым Remote Control; модель, режим и effort берутся из настроек Claude Code.
+* У каждой фоновой сессии есть кнопки **📱** (ссылка Remote Control для телефона), **💻** (открывает `claude attach` в новом окне Windows Terminal на ноутбуке; только Windows) и **⏹** (`claude stop`; разговор сохраняется, его продолжит `claude --resume`).
+* Сессии, открытые вручную в терминале, показаны со значком 👁 и без кнопок.
+* Нужен Claude Code 2.1.339 или новее с выполненным входом под пользователем моста. `claude --bg` отказывается работать в папке, которой Claude Code ещё не доверяет: один раз откройте в ней `claude` и подтвердите запрос.
+* Сессии работают в фоновой службе Claude Code и переживают перезапуск моста. Из оболочки их показывает `claude agents`, а останавливает `claude stop <id>`.
+
+Необязательные ключи `config.json`:
+```json
+"launcher": { "enabled": true, "claude_path": "", "max_sessions": 5 }
+```
+`enabled: false` скрывает кнопку и отключает `/sessions`. `claude_path` — путь к `claude`, если его нет в `PATH`. `max_sessions` (1–20) — предел одновременно работающих фоновых сессий.
+
 ### Режимы, effort и таймауты
 * `/mode auto` (синоним `code`, по умолчанию), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` и `ask` никогда не одобряют действия автоматически. С бэкендом ACP режим `ask` (и всё, что `auto` не решает сам) показывает кнопки **Разрешить один раз / Разрешать всегда / Отклонить** на статусном сообщении и дублирует их отдельным сообщением с уведомлением (можно нажать любую; затем в отдельном сообщении появляется итог); без ответа запрос отклоняется через `agy.permission_timeout` (по умолчанию `5m`). В режиме print `ask` просто убирает `--dangerously-skip-permissions`.
 * `/effort low|medium|high|xhigh|max` (поддержка зависит от модели; модель по умолчанию — `gemini-4-hydrogen`).
 * `/timeout 100`, `30s`, `15m`, `1h30m` или `0` — без ограничения. Число без единиц — секунды.
 
 ### Доступные команды
+Введите `/` в Telegram, чтобы увидеть меню команд (бот регистрирует его при запуске). Полный справочник: [docs/Command-Cheatsheet.md](docs/Command-Cheatsheet.md).
+
 * `/settings` — меню настроек (агент, модель, режим, effort, таймауты).
 * `/model`, `/mode`, `/effort`, `/timeout` — задать параметр напрямую.
+* `/sessions` — запуск, остановка и открытие сессий Claude Code на ноутбуке.
 * `/usage` — оставшаяся квота agy (`agy usage --json`).
 * `/compact` — сжать текущий диалог agy (`agy conversations compact`).
 * `/stop` — остановить текущий запрос.

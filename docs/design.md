@@ -169,6 +169,9 @@ for how `agent_for` picks an agent.
 ├── docs/                                            # design, deployment, operations, security
 └── src/
     ├── daemon.py, control.py                        # entry shims: `python -m src.daemon|control`
+    ├── launcher/                                    # Claude Code background-session launcher
+    │   ├── cli.py                                   # async wrapper over the `claude` CLI (agents/--bg/stop/logs)
+    │   └── menu.py                                  # Sessions screen + `L:` callbacks
     ├── core/                                        # bridge: Telegram, state, turns (agent-neutral)
     │   ├── commands.py                              # slash commands + inline-keyboard callbacks
     │   ├── config.py                                # parse + validate config.json
@@ -366,7 +369,9 @@ End-to-end manual checks after install:
 | `src/core/state.py` | Atomic JSON state |
 | `src/core/options.py` | Allowed modes/efforts/durations/conversation IDs |
 | `src/core/telegram.py` | Pure helpers + async `TelegramClient` |
-| `src/core/commands.py` | Slash commands + inline-keyboard callbacks |
+| `src/core/commands.py` | Slash commands + inline-keyboard callbacks; routes `/sessions` and `L:` callbacks to `src/launcher/menu.py` through a lazy import |
+| `src/launcher/cli.py` | Async `claude` CLI wrapper: list, start, stop, phone link, open on laptop |
+| `src/launcher/menu.py` | Sessions screen and its `L:` callbacks |
 | `src/core/turn.py` | Per-turn execution: retries, status message, footer, typing heartbeat |
 | `src/core/daemon.py` | Main poll/webhook loop |
 | `src/core/control.py` | Plugin-tool dispatcher |

@@ -17,5 +17,10 @@
   "claude": {
     "adapter_path": "",
     "model": ""
+  },
+  "launcher": {
+    "enabled": true,
+    "claude_path": "",
+    "max_sessions": 5
   }
 }
