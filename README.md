@@ -124,7 +124,7 @@ Good to know:
 ### Claude Code session launcher (optional)
 `/sessions` (or `/settings` → **🚀 Sessions**) turns Telegram into a launcher for real Claude Code sessions on the laptop. The bridge never sends prompts to them or relays their replies; you talk to them in Claude Code itself, in a laptop terminal or on your phone.
 
-* **➕ Start in project…** picks a folder from Claude's project list (plus the chat's current folder) and runs `claude --bg --name <folder> --remote-control <folder>` there. The session starts idle with Remote Control on; Claude Code's own settings choose model, mode and effort.
+* **➕ Start in project…** picks a folder from Claude's project list (plus the chat's current folder) and runs `claude --bg` there with Remote Control on. The session is named after the folder, with characters outside letters, digits, space, `.`, `_` and `-` replaced by `_`. The session starts idle with Remote Control on; Claude Code's own settings choose model, mode and effort.
 * Each background session gets **📱** (its Remote Control link for the phone), **💻** (opens `claude attach` in a new Windows Terminal window on the laptop; Windows only) and **⏹** (`claude stop`; the conversation is kept, `claude --resume` picks it up).
 * Sessions you opened by hand in a terminal are listed with 👁 and get no buttons.
 * Needs Claude Code 2.1.339 or later, logged in as the bridge's user. `claude --bg` refuses a folder Claude Code hasn't trusted yet: open `claude` in it once and accept the prompt.
@@ -318,7 +318,7 @@ pip install -e .
 ### Запуск сессий Claude Code (необязательно)
 `/sessions` (или `/settings` → **🚀 Сессии**) превращает Telegram в пульт для настоящих сессий Claude Code на ноутбуке. Мост не отправляет в них запросы и не пересылает ответы; общение идёт в самом Claude Code — в терминале на ноутбуке или на телефоне.
 
-* **➕ Запустить в проекте…** — выбор папки из списка проектов Claude (плюс текущая папка чата) и запуск там `claude --bg --name <папка> --remote-control <папка>`. Сессия стартует без запроса и с включённым Remote Control; модель, режим и effort берутся из настроек Claude Code.
+* **➕ Запустить в проекте…** — выбор папки из списка проектов Claude (плюс текущая папка чата) и запуск там `claude --bg` с включённым Remote Control. Сессия называется по имени папки, а символы, кроме букв, цифр, пробела, `.`, `_` и `-`, заменяются на `_`. Сессия стартует без запроса и с включённым Remote Control; модель, режим и effort берутся из настроек Claude Code.
 * У каждой фоновой сессии есть кнопки **📱** (ссылка Remote Control для телефона), **💻** (открывает `claude attach` в новом окне Windows Terminal на ноутбуке; только Windows) и **⏹** (`claude stop`; разговор сохраняется, его продолжит `claude --resume`).
 * Сессии, открытые вручную в терминале, показаны со значком 👁 и без кнопок.
 * Нужен Claude Code 2.1.339 или новее с выполненным входом под пользователем моста. `claude --bg` отказывается работать в папке, которой Claude Code ещё не доверяет: один раз откройте в ней `claude` и подтвердите запрос.

@@ -113,6 +113,12 @@ def extract_remote_url(text: str) -> str | None:
     return found[-1] if found else None
 
 
+def session_label(folder: str) -> str:
+    """Folder name made safe as an argv value: cmd.exe shims and option parsers choke on `&`, `^`, a leading `-`."""
+    label = re.sub(r"[^\w .-]", "_", folder).strip(" ").lstrip("-").strip(" ")[:40].strip(" ")
+    return label or "session"
+
+
 def build_start_argv(claude: str, name: str) -> list[str]:
     # A bare --remote-control would swallow the next token, so the name is explicit.
     return [claude, "--bg", "--name", name, "--remote-control", name]
@@ -136,6 +142,9 @@ _SERVICE_BANNER = "Starting background service"
 
 
 async def run_cli(argv: list[str], *, cwd: str | None = None, timeout: float) -> CliResult:
+    # Windows reports a missing cwd as a generic OSError, so check it up front.
+    if cwd and not os.path.isdir(cwd):
+        raise LauncherError("folder not found")
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -147,6 +156,8 @@ async def run_cli(argv: list[str], *, cwd: str | None = None, timeout: float) ->
             **platform_compat.no_window_kwargs(),
         )
     except FileNotFoundError:
+        if cwd and not os.path.isdir(cwd):
+            raise LauncherError("folder not found") from None
         raise LauncherError("claude not found") from None
     except OSError as exc:
         raise LauncherError(str(exc)[:_MAX_REASON] or "claude failed to start") from None
@@ -170,8 +181,10 @@ async def run_cli(argv: list[str], *, cwd: str | None = None, timeout: float) ->
 
 
 def resolve_claude(claude_path: str) -> str | None:
-    if claude_path and os.path.isfile(claude_path):
-        return claude_path
+    if claude_path:
+        if os.path.isfile(claude_path):
+            return claude_path
+        LOG.warning("launcher.claude_path %r is not a file; falling back to PATH", claude_path)
     return shutil.which("claude")
 
 
@@ -228,5 +241,7 @@ class ClaudeCli:
                 [self.claude, "attach", session.short_id],
                 clean_env(os.environ),
             )
+        except NotImplementedError as exc:
+            raise LauncherError("opening a terminal isn't supported here") from exc
         except OSError as exc:
             raise LauncherError(str(exc)[:_MAX_REASON] or "could not open a terminal") from exc

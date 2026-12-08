@@ -1,6 +1,7 @@
 """Telegram Sessions screen: lists, starts, stops and opens Claude Code background sessions."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -25,6 +26,7 @@ from src.launcher.cli import (
     LaunchedSession,
     NotTrustedError,
     resolve_claude,
+    session_label,
 )
 
 if TYPE_CHECKING:
@@ -39,6 +41,7 @@ _MAX_LINES = 10
 _PAGE = 10
 _MAX_OFFSET = 10_000
 _TOAST_LIMIT = 200  # Telegram's answerCallbackQuery text cap.
+_start_lock = asyncio.Lock()  # serialises cap check + start so double taps can't overshoot.
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
@@ -75,12 +78,16 @@ def _back_row() -> list[dict]:
     return [{"text": t("btn_back_to_sessions"), "callback_data": "L:list"}]
 
 
-def _failed_toast(exc: Exception) -> str:
-    text = t("toast_launch_failed", reason=str(exc))
+def _toast(text: str) -> str:
     return text if len(text) <= _TOAST_LIMIT else text[: _TOAST_LIMIT - 1] + "…"
 
 
+def _failed_toast(exc: Exception) -> str:
+    return _toast(t("toast_launch_failed", reason=str(exc)))
+
+
 def _unavailable(reason: str, toast: str = "") -> BridgeReply:
+    toast = _toast(toast)
     keyboard: InlineKeyboard = [[
         {"text": t("btn_refresh"), "callback_data": "L:list"},
         {"text": t("btn_back_to_settings"), "callback_data": "nav:settings"},
@@ -89,6 +96,7 @@ def _unavailable(reason: str, toast: str = "") -> BridgeReply:
 
 
 async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast: str = "") -> BridgeReply:
+    toast = _toast(toast)
     cli = cli or make_cli(cfg)
     if cli is None:
         return _unavailable("claude not found", toast)
@@ -166,7 +174,7 @@ async def _render_picker(cs: "ChatState", offset: int) -> BridgeReply:
     if len(projects) > offset + _PAGE:
         nav.append({"text": t("btn_more"), "callback_data": f"L:new:{offset + _PAGE}"})
     rows.append(nav)
-    title = t("launcher_pick_title") if projects else t("projects_none")
+    title = t("launcher_pick_title") if projects else t("launcher_no_projects")
     return BridgeReply(title, keyboard=rows)
 
 
@@ -183,7 +191,7 @@ async def handle_launcher_callback(
     if action == "list" and not arg:
         return await render_sessions(cfg, cli=cli)
     if action == "new":
-        if arg and not arg.isdigit():
+        if arg and not (arg.isascii() and arg.isdigit()):
             return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
         return await _render_picker(cs, min(int(arg), _MAX_OFFSET) if arg else 0)
     if action == "start" and _DIR_HASH_RE.match(arg):
@@ -199,19 +207,25 @@ async def _start(target_hash: str, cs: "ChatState", cfg: "Config", cli: ClaudeCl
         return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
     if not _is_existing_dir(project["dir_path"]):
         return await render_sessions(cfg, cli=cli, toast=t("toast_project_missing"))
-    try:
-        running = [s for s in await cli.list_sessions() if s.kind == "background"]
-    except LauncherError as exc:
-        return _unavailable(str(exc))
-    if len(running) >= cfg.launcher.max_sessions:
-        return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
     folder = project["folder_name"]
-    try:
-        await cli.start(project["dir_path"], folder)
-    except NotTrustedError:
-        return BridgeReply(t("launcher_not_trusted", folder=folder), keyboard=[_back_row()])
-    except LauncherError as exc:
-        return await render_sessions(cfg, cli=cli, toast=_failed_toast(exc))
+    async with _start_lock:
+        try:
+            running = [s for s in await cli.list_sessions() if s.kind == "background"]
+        except LauncherError as exc:
+            return _unavailable(str(exc))
+        if len(running) >= cfg.launcher.max_sessions:
+            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
+        try:
+            await cli.start(project["dir_path"], session_label(folder))
+        except NotTrustedError:
+            return BridgeReply(
+                t("launcher_not_trusted", folder=_code_safe(folder)), keyboard=[_back_row()], toast=_toast(""),
+            )
+        except LauncherError as exc:
+            failed = _failed_toast(exc)
+            reply = await render_sessions(cfg, cli=cli, toast=failed)
+            # The toast is lost if the callback expired during a slow start, so repeat it in the text.
+            return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
     return await render_sessions(cfg, cli=cli, toast=t("toast_launch_started", name=folder))
 
 
@@ -224,6 +238,8 @@ async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: Claude
     if session is None:
         return await render_sessions(cfg, cli=cli, toast=t("toast_launch_gone"))
 
+    if action == "open" and not platform_compat.terminal_supported():
+        return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
     if action == "rc":
         try:
             url = await cli.remote_url(short_id)
@@ -232,7 +248,7 @@ async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: Claude
         if not url:
             return await render_sessions(cfg, cli=cli, toast=t("toast_launch_no_url"))
         return BridgeReply(
-            t("launcher_phone_title", name=session.name),
+            t("launcher_phone_title", name=_code_safe(session.name)),
             keyboard=phone_button(url) + [_back_row()],
         )
     try:

@@ -101,7 +101,7 @@ def _datas(reply) -> list[str]:
 async def test_render_lists_background_with_buttons_and_interactive_read_only(monkeypatch):
     monkeypatch.setattr(menu.platform_compat, "terminal_supported", lambda: True)
     reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[BG_IDLE, INTERACTIVE]))
-    assert "(1 running)" in reply.text and "👁" in reply.text
+    assert "(1 in background)" in reply.text and "👁" in reply.text
     datas = _datas(reply)
     assert datas[:3] == ["L:rc:62f34698", "L:open:62f34698", "L:stop:62f34698"]
     assert not any(INTERACTIVE.session_id[:8] in d for d in datas)
@@ -303,10 +303,75 @@ async def test_picker_pages_by_ten(tmp_path):
 async def test_picker_empty_shows_none():
     _install([])
     reply = await menu.handle_launcher_callback("L:new", ChatState(chat_dir="/nonexistent-zz"), _cfg(), cli=FakeCli())
-    assert reply.text == t("projects_none")
+    assert reply.text == t("launcher_no_projects")
 
 
 async def test_picker_includes_chat_dir(tmp_path):
     _install([])
     reply = await menu.handle_launcher_callback("L:new", ChatState(chat_dir=str(tmp_path)), _cfg(), cli=FakeCli())
     assert f"L:start:{dir_hash(str(tmp_path))}" in _datas(reply)
+
+
+async def test_start_passes_sanitised_label(tmp_path):
+    proj = tmp_path / "R&D"
+    proj.mkdir()
+    _install([_proj(proj)])
+    cli = FakeCli()
+    reply = await menu.handle_launcher_callback(f"L:start:{dir_hash(str(proj))}", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert cli.started == [(str(proj), "R_D")]
+    assert reply.toast == t("toast_launch_started", name="R&D")
+
+
+async def test_start_failure_reason_in_message_body(tmp_path):
+    proj = tmp_path / "p"
+    proj.mkdir()
+    _install([_proj(proj)])
+    cli = FakeCli(start_error=LauncherError("claude timed out"))
+    reply = await menu.handle_launcher_callback(f"L:start:{dir_hash(str(proj))}", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.text.startswith(t("toast_launch_failed", reason="claude timed out"))
+    assert reply.keyboard
+
+
+async def test_concurrent_starts_respect_cap(tmp_path):
+    import asyncio
+
+    proj = tmp_path / "p"
+    proj.mkdir()
+    _install([_proj(proj)])
+
+    class Slow(FakeCli):
+        async def list_sessions(self):
+            await asyncio.sleep(0)
+            return list(self.sessions)
+
+        async def start(self, cwd, name):
+            await asyncio.sleep(0.01)
+            self.sessions.append(_session("aaaaaaaa"))
+            return await super().start(cwd, name)
+
+    cli = Slow()
+    h = dir_hash(str(proj))
+    await asyncio.gather(*(
+        menu.handle_launcher_callback(f"L:start:{h}", ChatState(chat_dir=""), _cfg(1), cli=cli)
+        for _ in range(2)
+    ))
+    assert len(cli.started) == 1
+
+
+async def test_open_refused_without_terminal_support(monkeypatch):
+    monkeypatch.setattr(menu.platform_compat, "terminal_supported", lambda: False)
+    cli = FakeCli(sessions=[BG_IDLE])
+    reply = await menu.handle_launcher_callback("L:open:62f34698", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_unknown_choice") and cli.opened == []
+
+
+async def test_long_names_keep_toasts_within_limit():
+    long = _session("62f34698", name="n" * 300)
+    cli = FakeCli(sessions=[long])
+    reply = await menu.handle_launcher_callback("L:stop:62f34698", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert len(reply.toast) <= 200
+
+
+async def test_non_ascii_digit_offset_rejected():
+    reply = await menu.handle_launcher_callback("L:new:\u0663", ChatState(chat_dir=""), _cfg(), cli=FakeCli())
+    assert reply.toast == t("toast_unknown_choice")

@@ -191,9 +191,9 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   `claude attach <id>` in a new Windows Terminal window, or a `cmd` console without `wt.exe`;
   Windows only) and ⏹ (`claude stop <id>`). Interactive terminal sessions are listed with 👁 and are
   never stopped by the bridge.
-- **Starting** runs `claude --bg --name <folder> --remote-control <folder>` in a folder from
+- **Starting** runs `claude --bg` with Remote Control on, in a folder from
   Claude's project list or the chat's current folder, with every `CLAUDE*`, `CLAUDECODE` and
-  `AI_AGENT` variable removed from the child's environment. `launcher.max_sessions` (default 5)
+  `AI_AGENT` variable removed from the child's environment. The session is named after the folder, with characters outside letters, digits, space, `.`, `_` and `-` replaced by `_`. `launcher.max_sessions` (default 5)
   caps running background sessions from any origin.
 - **Trust prompt:** `claude --bg` refuses a folder Claude Code hasn't trusted ("Workspace not
   trusted"). Trust carries down from a trusted parent folder, but not into a nested git repo. Open

@@ -164,7 +164,7 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # ── Claude session launcher ────────────────────────────────────
         "btn_sessions": "🚀 Sessions",
-        "launcher_title": "🚀 Claude sessions ({count} running)",
+        "launcher_title": "🚀 Claude sessions ({count} in background)",
         "launcher_none": "🚀 No Claude sessions running.",
         "launcher_more": "…and {count} more",
         "launcher_terminal": "(terminal)",
@@ -174,8 +174,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "launcher_unavailable": "Claude Code background sessions aren't available: {reason}. Needs Claude Code 2.1.339 or later.",
         "launcher_disabled": "The session launcher is turned off in config (launcher.enabled).",
         "launcher_pick_title": "Start Claude in which project?",
-        "launcher_not_trusted": "Claude Code hasn't trusted {folder} yet. Open claude in it once on the laptop and accept the prompt, then try again.",
-        "launcher_phone_title": "📱 {name} on your phone",
+        "launcher_no_projects": "No projects yet. Open claude in a folder on the laptop once, then try again.",
+        "launcher_not_trusted": "Claude Code hasn't trusted `{folder}` yet. Open claude in it once on the laptop and accept the prompt, then try again.",
+        "launcher_phone_title": "📱 `{name}` on your phone",
         "btn_launch_start": "➕ Start in project…",
         "btn_launch_phone": "📱 {n}",
         "btn_launch_open": "💻 {n}",
@@ -380,7 +381,7 @@ STRINGS: dict[str, dict[str, str]] = {
 
         # ── Claude session launcher ────────────────────────────────────
         "btn_sessions": "🚀 Сессии",
-        "launcher_title": "🚀 Сессии Claude (запущено: {count})",
+        "launcher_title": "🚀 Сессии Claude (в фоне: {count})",
         "launcher_none": "🚀 Нет запущенных сессий Claude.",
         "launcher_more": "…и ещё {count}",
         "launcher_terminal": "(терминал)",
@@ -390,8 +391,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "launcher_unavailable": "Фоновые сессии Claude Code недоступны: {reason}. Нужен Claude Code 2.1.339 или новее.",
         "launcher_disabled": "Запуск сессий отключён в конфиге (launcher.enabled).",
         "launcher_pick_title": "В каком проекте запустить Claude?",
-        "launcher_not_trusted": "Claude Code ещё не доверяет папке {folder}. Откройте в ней claude на ноутбуке один раз, подтвердите запрос и повторите.",
-        "launcher_phone_title": "📱 {name} на телефоне",
+        "launcher_no_projects": "Проектов пока нет. Откройте claude в папке на ноутбуке один раз и повторите.",
+        "launcher_not_trusted": "Claude Code ещё не доверяет папке `{folder}`. Откройте в ней claude на ноутбуке один раз, подтвердите запрос и повторите.",
+        "launcher_phone_title": "📱 `{name}` на телефоне",
         "btn_launch_start": "➕ Запустить в проекте…",
         "btn_launch_phone": "📱 {n}",
         "btn_launch_open": "💻 {n}",

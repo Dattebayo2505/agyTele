@@ -194,3 +194,47 @@ def test_open_on_laptop_wraps_oserror(monkeypatch):
     monkeypatch.setattr(cli_mod.platform_compat, "spawn_terminal", boom)
     with pytest.raises(LauncherError, match="x"):
         ClaudeCli("claude").open_on_laptop(_session())
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("R&D", "R_D"),
+    ("-foo", "foo"),
+    ("  --x ", "x"),
+    ("a`b;c", "a_b_c"),
+    ("проект", "проект"),
+    ("a" * 60, "a" * 40),
+    ("---", "session"),
+    ("", "session"),
+])
+def test_session_label(raw, want):
+    from src.launcher.cli import session_label
+
+    assert session_label(raw) == want
+
+
+async def test_run_cli_missing_cwd_reports_folder(tmp_path):
+    from src.launcher.cli import LauncherError, run_cli
+
+    with pytest.raises(LauncherError, match="folder not found"):
+        await run_cli([sys.executable, "-c", "pass"], cwd=str(tmp_path / "gone"), timeout=5)
+
+
+def test_resolve_claude_warns_on_bad_path(tmp_path, monkeypatch, caplog):
+    from src.launcher.cli import resolve_claude
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/claude")
+    with caplog.at_level("WARNING"):
+        assert resolve_claude(str(tmp_path / "nope")) == "/usr/bin/claude"
+    assert "claude_path" in caplog.text
+
+
+def test_open_on_laptop_not_implemented_becomes_launcher_error(monkeypatch):
+    from src.launcher.cli import ClaudeCli, LauncherError, LaunchedSession
+
+    def boom(*a, **k):
+        raise NotImplementedError
+
+    monkeypatch.setattr("src.launcher.cli.platform_compat.spawn_terminal", boom)
+    s = LaunchedSession(1, "62f34698", "sid", "n", "/tmp", "background", "", "", None)
+    with pytest.raises(LauncherError):
+        ClaudeCli("claude").open_on_laptop(s)
