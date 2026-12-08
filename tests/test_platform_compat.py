@@ -21,6 +21,7 @@ PUBLIC_API = [
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",
+    "boot_time",
     "install_stop_handlers",
     "service_start",
     "service_stop",

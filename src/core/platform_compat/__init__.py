@@ -28,6 +28,7 @@ no_window_kwargs = _backend.no_window_kwargs
 kill_process_tree = _backend.kill_process_tree
 reap_children = _backend.reap_children
 read_rss_bytes = _backend.read_rss_bytes
+boot_time = _backend.boot_time
 install_stop_handlers = _backend.install_stop_handlers
 service_start = _backend.service_start
 service_stop = _backend.service_stop
@@ -42,6 +43,7 @@ __all__ = [
     "kill_process_tree",
     "reap_children",
     "read_rss_bytes",
+    "boot_time",
     "install_stop_handlers",
     "service_start",
     "service_stop",

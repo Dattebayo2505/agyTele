@@ -387,3 +387,53 @@ def test_unknown_agent_in_state_loads_as_agy(tmp_path: Path) -> None:
     cs = load_state(p, tmp_path / "chats").chats[123]
     assert cs.agent == "agy" and cs.model == "m1"
     assert set(cs.agents) == {"agy"}
+
+
+def test_unchosen_agent_round_trips(tmp_path: Path) -> None:
+    from src.core.state import NO_AGENT
+
+    p = tmp_path / "state.json"
+    chat_dir = str(tmp_path / "chats" / "123")
+    save_state(p, State(chats={123: ChatState(chat_dir=chat_dir, agent=NO_AGENT)}))
+    assert load_state(p, tmp_path / "chats").chats[123].agent == NO_AGENT
+
+
+def test_unchosen_agent_stores_no_settings() -> None:
+    from src.core.state import NO_AGENT
+
+    cs = ChatState("d", agent=NO_AGENT)
+    cs.model = "x"
+    assert cs.model == "" and cs.agents == {}
+
+
+def test_fresh_start_reset_clears_agent_project_and_sessions(tmp_path: Path) -> None:
+    from src.core.state import NO_AGENT, has_project, reset_for_fresh_start
+
+    root = tmp_path / "chats"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    cs = ChatState(chat_dir=str(proj), agent="claude", mode="plan", agents={
+        "agy": AgentSettings(model="g", conversation_id="a1", has_session=True),
+        "claude": AgentSettings(effort="high", conversation_id="c1", has_session=True),
+    })
+    state = State(chats={-100: cs})
+    assert has_project(cs, root)
+    reset_for_fresh_start(state, root, [42])
+    assert set(state.chats) == {-100, 42}
+    for chat_id, chat in state.chats.items():
+        assert chat.agent == NO_AGENT
+        assert chat.chat_dir == str(root / str(chat_id))
+        assert not has_project(chat, root)
+    assert cs.mode == "plan"
+    assert cs.agents["agy"].model == "g" and cs.agents["claude"].effort == "high"
+    assert all(s.conversation_id == "" and not s.has_session for s in cs.agents.values())
+
+
+def test_resolve_chats_root_uses_config(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from src.core.state import DEFAULT_CHATS_ROOT, resolve_chats_root
+
+    assert resolve_chats_root(SimpleNamespace(agy=SimpleNamespace(chats_root=""))) == DEFAULT_CHATS_ROOT
+    cfg = SimpleNamespace(agy=SimpleNamespace(chats_root=str(tmp_path)))
+    assert resolve_chats_root(cfg) == tmp_path

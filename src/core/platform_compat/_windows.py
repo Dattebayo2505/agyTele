@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 # subprocess.CREATE_NEW_PROCESS_GROUP / CREATE_NO_WINDOW are Windows-only
@@ -133,6 +134,18 @@ def read_rss_bytes() -> int:
     except Exception:
         pass
     return 0
+
+
+def boot_time() -> float | None:
+    """When the machine booted, as a Unix timestamp, or None if unknown."""
+    try:
+        import ctypes
+
+        tick = ctypes.windll.kernel32.GetTickCount64
+        tick.restype = ctypes.c_ulonglong
+        return time.time() - tick() / 1000.0
+    except Exception:
+        return None
 
 
 def install_stop_handlers(loop: object, callback: object) -> None:

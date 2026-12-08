@@ -11,6 +11,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Get a Telegram Bot Token](#get-a-telegram-bot-token)
    - [Find Your Telegram User ID](#find-your-telegram-user-id)
    - [Configuration Reference](#configuration-reference)
+   - [Start menu and fresh starts](#start-menu-and-fresh-starts)
    - [Claude Code session launcher](#claude-code-session-launcher)
    - [Language](#language)
    - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
@@ -179,6 +180,39 @@ fails the check. The startup log line ends with `claude_adapter=<path> available
   has no turn to show them in.
 - **Session lifetime:** the bridge keeps a Claude session open with no idle limit. It is closed on
   `/reset`, choosing another session or project, switching agent, an adapter crash, or shutdown.
+
+### Start menu and fresh starts
+
+When the bridge starts on purpose (`restart.ps1`, `restart.sh`, the scheduled task or systemd
+unit starting after a stop, the plugin's `start`, or a machine boot), it clears every chat's
+agent, project folder and session. Models, modes, efforts and timeouts are kept. Then it sends each
+allowed user's private chat a **🟢 Bridge started** message with two buttons:
+
+- **🤖 Choose agent.** Picking agy opens the control panel. Picking Claude asks
+  **💬 Telegram bridge chat** (opens the control panel) or **📱 Remote Control session**. The
+  Remote Control option starts a Claude Code background session through the launcher below: in
+  the chosen project, or from the launcher's folder picker if no project is chosen yet. The chat
+  itself stays without an agent. With `"launcher": {"enabled": false}`, Claude goes straight to
+  the bridge chat.
+- **📁 Choose project.** A combined list of agy's and Claude's project folders. With no
+  project chosen, a chat works in its own folder under `chats_root`.
+
+Until a chat has an agent, a plain message, `/settings`, `/status`, `/model`, `/effort`,
+`/usage` or `/compact` answers with the start menu. A message is not queued for later, so send it
+again after picking. Chats the bot has never seen still start with the config's `agent`.
+
+**Crash restarts keep everything.** The daemon writes `running.json` next to `state.json` at
+startup and removes it on a clean stop (Ctrl+C, SIGTERM, `systemctl stop`). `stop.ps1`,
+`stop.sh` and the plugin's `stop` also remove it, because `taskkill /F` kills the daemon before
+it can clean up. If the file is still there at startup and is newer than the last boot, the
+last run crashed or hit the memory limit, so the bridge keeps every chat's agent and project and
+sends nothing. The log says which case applied:
+`fresh start: cleared agent and project for N chat(s)` or
+`restart after an unclean exit: keeping each chat's agent and project`. To force a fresh start
+after a crash, run the stop script, or delete `~/.antigravity/bridge/running.json` before starting.
+
+The start message only reaches users who have opened a chat with the bot. Telegram refuses the
+others, and the log shows `start menu not sent to chat <id>`.
 
 ### Claude Code session launcher
 
@@ -438,7 +472,8 @@ sudo loginctl enable-linger $USER
 
 ### End-to-End Smoke Test
 
-1. Open Telegram and send `/start` or `hello` to your bot.
+1. After the bridge starts, the bot posts **🟢 Bridge started**. Tap **🤖 Choose agent** →
+   agy, then send `hello`.
 2. Within ~10s, verify the typing indicator appears, followed by an `agy` reply.
 3. Check the log for a turn event:
    ```sh

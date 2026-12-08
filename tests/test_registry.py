@@ -73,3 +73,15 @@ def test_claude_adapter_path_env_overrides_config(monkeypatch, cfg: Config) -> N
     assert registry.default_agents("agy", cfg=cfg)["claude"].adapter_path == "C:/cfg/claude-agent-acp.cmd"
     monkeypatch.setenv("CLAUDE_ACP_BIN", "C:/env/claude-agent-acp.cmd")
     assert registry.default_agents("agy", cfg=cfg)["claude"].adapter_path == "C:/env/claude-agent-acp.cmd"
+
+
+def test_unchosen_chat_falls_back_to_config_agent() -> None:
+    from types import SimpleNamespace
+
+    from src.core.state import NO_AGENT, ChatState
+    from tests.fake_agent import FakeAgent
+
+    registry.install({"claude": FakeAgent()})
+    cs = ChatState("d", agent=NO_AGENT)
+    assert registry.agent_for(cs, SimpleNamespace(agent="claude")).name == "claude"
+    assert registry.agent_for(cs, SimpleNamespace(agent="agy")).name == "agy"

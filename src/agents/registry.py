@@ -29,8 +29,12 @@ def get(name: str) -> Agent:
 
 
 def agent_for(cs: ChatState, cfg: Config) -> Agent:
-    """The chat's agent if installed, else agy (e.g. Claude configured but not built)."""
-    return _AGENTS.get(cs.agent) or get("agy")
+    """The chat's agent if installed, else the config's default, else agy.
+
+    The fallbacks cover a chat that hasn't picked an agent yet and Claude
+    configured but not built.
+    """
+    return _AGENTS.get(cs.agent) or _AGENTS.get(getattr(cfg, "agent", "")) or get("agy")
 
 
 def all_agents() -> list[Agent]:
