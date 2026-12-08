@@ -11,6 +11,7 @@ from src.core.config import (
     ClaudeConfig,
     Config,
     ConfigError,
+    LauncherConfig,
     TelegramConfig,
     load_config,
 )
@@ -254,3 +255,27 @@ def test_claude_model_rejects_leading_dash(tmp_path: Path, sample_config_dict: d
     p.write_text(json.dumps(sample_config_dict))
     with pytest.raises(ConfigError, match="claude.model"):
         load_config(p)
+
+
+def test_launcher_defaults_when_section_absent(tmp_path: Path, sample_config_dict: dict) -> None:
+    cfg = load_config(_write(tmp_path, sample_config_dict))
+    assert cfg.launcher == LauncherConfig(enabled=True, claude_path="", max_sessions=5)
+
+
+def test_launcher_section_parsed(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["launcher"] = {"enabled": False, "claude_path": "C:/c/claude.exe", "max_sessions": 3}
+    cfg = load_config(_write(tmp_path, sample_config_dict))
+    assert cfg.launcher == LauncherConfig(False, "C:/c/claude.exe", 3)
+
+
+@pytest.mark.parametrize("bad", [0, 21, "5", True, None])
+def test_launcher_max_sessions_validated(tmp_path: Path, sample_config_dict: dict, bad: object) -> None:
+    sample_config_dict["launcher"] = {"max_sessions": bad}
+    with pytest.raises(ConfigError, match="launcher.max_sessions"):
+        load_config(_write(tmp_path, sample_config_dict))
+
+
+def test_launcher_enabled_must_be_bool(tmp_path: Path, sample_config_dict: dict) -> None:
+    sample_config_dict["launcher"] = {"enabled": "yes"}
+    with pytest.raises(ConfigError, match="launcher.enabled"):
+        load_config(_write(tmp_path, sample_config_dict))

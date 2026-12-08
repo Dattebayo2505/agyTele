@@ -1,0 +1,44 @@
+[
+ {
+  "pid": 67760,
+  "id": "62f34698",
+  "cwd": "E:\\Projects\\Z_Testing\\zz-agents-probe-tmp",
+  "kind": "background",
+  "startedAt": 1796695426410,
+  "sessionId": "62f34698-fa2a-41c1-b5a2-a0cadaf4baa0",
+  "name": "probe1",
+  "status": "idle",
+  "state": "done"
+ },
+ {
+  "pid": 64424,
+  "cwd": "E:\\Projects\\agyTele",
+  "kind": "interactive",
+  "startedAt": 1796695000000,
+  "sessionId": "22222222-2222-2222-2222-222222222222",
+  "name": "agyTele",
+  "status": "idle"
+ },
+ {
+  "pid": 1,
+  "id": "deadbeef",
+  "cwd": "E:\\nosid",
+  "kind": "background",
+  "startedAt": 1796695500000,
+  "name": "nosid",
+  "status": "idle",
+  "state": "done"
+ },
+ {
+  "pid": 70001,
+  "id": "a1b2c3d4",
+  "cwd": "E:\\Projects\\other",
+  "kind": "background",
+  "startedAt": 1796695600000,
+  "sessionId": "a1b2c3d4-0000-4000-8000-000000000000",
+  "name": "other",
+  "status": "busy",
+  "state": "working",
+  "color": "blue"
+ }
+]

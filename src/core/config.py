@@ -51,12 +51,20 @@ class ClaudeConfig:
 
 
 @dataclass(frozen=True)
+class LauncherConfig:
+    enabled: bool = True
+    claude_path: str = ""  # "" → find claude on PATH
+    max_sessions: int = 5  # running background sessions allowed, 1-20
+
+
+@dataclass(frozen=True)
 class Config:
     telegram: TelegramConfig
     agy: AgyConfig
     language: str = DEFAULT_LANGUAGE  # UI language; see src/strings.py
     agent: str = "agy"  # default agent for new chats; one of AGENT_NAMES
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    launcher: LauncherConfig = field(default_factory=LauncherConfig)
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
@@ -77,6 +85,22 @@ def _opt_str(section: dict[str, Any], key: str, prefix: str) -> str:
     if not isinstance(val, str):
         raise ConfigError(f"{prefix}.{key} must be a string")
     return val
+
+
+def _launcher(raw: dict[str, Any]) -> LauncherConfig:
+    sec = _section(raw, "launcher")
+    enabled = sec.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError("launcher.enabled must be true or false")
+    max_sessions = sec.get("max_sessions", 5)
+    # bool is an int subclass, so it must be rejected explicitly.
+    if isinstance(max_sessions, bool) or not isinstance(max_sessions, int) or not 1 <= max_sessions <= 20:
+        raise ConfigError("launcher.max_sessions must be an integer from 1 to 20")
+    return LauncherConfig(
+        enabled=enabled,
+        claude_path=_opt_str(sec, "claude_path", "launcher"),
+        max_sessions=max_sessions,
+    )
 
 
 def _model(section: dict[str, Any], prefix: str) -> str:
@@ -194,6 +218,7 @@ def load_config(path: Path) -> Config:
         language=language,
         agent=agent,
         claude=claude,
+        launcher=_launcher(raw),
         telegram=TelegramConfig(
             bot_token=bot_token,
             allowed_user_ids=list(allowed_user_ids),
