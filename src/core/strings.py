@@ -210,6 +210,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "btn_launch_phone": "📱 {n}",
         "btn_launch_open": "💻 {n}",
         "btn_launch_stop": "⏹ {n}",
+        "btn_launch_tree": "🌳 {n}",
         "btn_back_to_sessions": "← Sessions",
         "toast_launch_started": "Started {name}",
         "toast_launch_stopped": "Stopped {name}. The conversation is kept: claude --resume picks it up.",

@@ -483,6 +483,11 @@ async def _handle_tree(cs: "ChatState", cfg: "Config") -> BridgeReply:
     wd = cs.chat_dir or getattr(cfg.agy, "default_workdir", "") or ""
     if not wd:
         return BridgeReply(t("files_no_workdir"))
+    return await tree_reply(wd)
+
+
+async def tree_reply(wd: str) -> BridgeReply:
+    """Build the HTML file tree of `wd` as a document reply, or a plain-text reason it couldn't."""
     root = Path(wd)
     if not root.is_dir():
         return BridgeReply(t("tree_missing", path=_code_safe(_display_path(wd))))

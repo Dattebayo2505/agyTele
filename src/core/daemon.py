@@ -307,8 +307,10 @@ async def _drain_queue(
                 nxt_fut.set_result(None)
 
 
-async def _send_document_reply(tg: _TelegramLike, msg: InboundMessage, doc: Path, caption: str) -> None:
-    """Send a command's temp document, then delete it and its folder whether or not the send worked."""
+async def _send_document_reply(
+    tg: _TelegramLike, msg: InboundMessage | CallbackQuery, doc: Path, caption: str,
+) -> None:
+    """Send a reply's temp document, then delete it and its folder whether or not the send worked."""
     try:
         await tg.send_file(msg.chat_id, doc, caption=caption, message_thread_id=msg.message_thread_id)
     except Exception as err:
@@ -433,6 +435,9 @@ async def _process_callback(
         await tg.answer_callback_query(cq.callback_query_id, text=reply.toast)
     except Exception:
         pass
+    if reply.document is not None:
+        await _send_document_reply(tg, cq, reply.document, reply.text)
+        return
     if not getattr(reply, "edit_message", True):
         # e.g. stop_turn: turn.py deletes the status message itself, so editing would race it.
         return
