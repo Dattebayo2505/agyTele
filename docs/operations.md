@@ -13,6 +13,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Configuration Reference](#configuration-reference)
    - [Start menu and fresh starts](#start-menu-and-fresh-starts)
    - [Claude Code session launcher](#claude-code-session-launcher)
+   - [Idle notices](#idle-notices)
    - [Language](#language)
    - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
 3. [Installation](#installation)
@@ -157,6 +158,7 @@ Example `config.json`:
 | `launcher.enabled` | Optional | `true` (default) shows 🚀 Sessions in `/settings` and enables `/sessions`. See [Claude Code session launcher](#claude-code-session-launcher). |
 | `launcher.claude_path` | Optional | Path to the `claude` executable; empty (default) finds it on `PATH`. |
 | `launcher.max_sessions` | Optional | Running background sessions allowed before ➕ Start is refused, 1–20 (default 5). |
+| `idle.after_minutes` | Optional | Quiet minutes before an idle notice, 0–1440 (default 30; `0` = off). See [Idle notices](#idle-notices). |
 
 ### Claude Code chats
 
@@ -249,6 +251,24 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   tests/test_launcher_live.py -v` starts, lists and stops a real session in a temporary
   subfolder. It's skipped otherwise. It leaves the temporary folder's transcript under
   `~/.claude/projects/`.
+
+### Idle notices
+
+Every 60 s the daemon looks for things left unused for `idle.after_minutes` (default 30) and sends
+one notice per quiet stretch. The clocks are in memory, so a restart starts them again and never
+sends a burst of notices.
+
+- **Project chats:** a chat with an agent whose folder is a project (not its scratch folder under
+  `chats_root`), with no turn running or queued, counted from the end of its last turn. A chat with
+  no turn since the bridge started is never reported. Buttons: 📱 Continue on phone (when the agent
+  has a Remote Control link), 🧹 New session (`R`), 🏠 Leave project (`I:leave`: releases the
+  session and moves the chat back to its scratch folder; refused while a turn runs) and ⚙️ Settings.
+- **Background sessions:** needs the launcher on. Each check runs `claude agents --json`; a
+  background session's clock starts the first time it's seen not working (`idle`/`done` or
+  `blocked`) and resets when it's seen working. The notice goes to each allowed user's private
+  chat, with the Sessions screen's own buttons (`L:rc`, `L:open`, `L:stop`, `L:list`).
+- **Log lines:** `idle notice: chat <id>`, `idle notice: background session <id>`, and
+  `idle notice not sent to chat <id>: <error>` when Telegram refuses the message.
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.

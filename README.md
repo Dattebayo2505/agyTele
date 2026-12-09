@@ -130,6 +130,17 @@ Optional `config.json` keys:
 ```
 `enabled: false` hides the button and turns `/sessions` off. `claude_path` is the `claude` executable when it isn't on `PATH`. `max_sessions` (1–20) caps running background sessions.
 
+## Idle notices
+After 30 quiet minutes the bot sends one message per quiet stretch:
+
+* **A chat working in a project folder** (not its own default folder), counted from the last reply. Buttons: **📱 Continue on phone** (Claude chats with a Remote Control link), **🧹 New session**, **🏠 Leave project** (closes the session and moves the chat back to its default folder, which also stops further notices) and **⚙️ Settings**. Your next message starts a new stretch.
+* **A Claude Code background session** that has been idle or waiting for input, sent to your private chat with the bot. Buttons: **📱 Phone**, **💻 Open** (Windows), **⏹ Stop** and **🚀 Sessions**. It is reported again only after it has worked and gone quiet again.
+
+The clocks live in memory, so they restart with the bridge. Optional `config.json` key (`0` turns notices off, up to `1440`):
+```json
+"idle": { "after_minutes": 30 }
+```
+
 ## Modes, effort and timeouts
 * `/mode auto` (alias `code`, the default), `/mode accept-edits`, `/mode plan`, `/mode ask`. `plan` and `ask` never auto-approve. With the ACP backend, `ask` (and anything `auto` won't decide on its own) shows **Allow once / Always allow / Deny** buttons on the turn's status message and also sends them in a separate message that notifies you (tap either one; the separate message then shows the outcome); unanswered requests are denied after `agy.permission_timeout` (default `5m`). In print mode `ask` simply drops `--dangerously-skip-permissions`, so agy soft-denies such actions.
 * `/effort low|medium|high|xhigh|max` (support depends on the model; the default model is `gemini-4-hydrogen`).
