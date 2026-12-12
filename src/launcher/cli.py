@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 from src.agents.claude import transcripts
 from src.core import platform_compat
+from src.core.options import is_valid_conversation_id
 
 LOG = logging.getLogger(__name__)
 
@@ -125,6 +126,14 @@ def build_start_argv(claude: str, name: str) -> list[str]:
     return [claude, "--bg", "--name", name, "--remote-control", name]
 
 
+def build_resume_argv(claude: str, session_id: str) -> list[str]:
+    """Wake a stopped background session by its full sessionId."""
+    if not is_valid_conversation_id(session_id):
+        raise LauncherError("invalid session id")
+    # Any extra flag, even the saved ones, makes the CLI start a copy instead.
+    return [claude, "--bg", "--resume", session_id]
+
+
 @dataclass(frozen=True)
 class CliResult:
     returncode: int
@@ -197,29 +206,41 @@ def _first_line(text: str, skip_banner: bool = False) -> str:
     return ""
 
 
+def _backgrounded_id(res: CliResult, default_reason: str) -> str:
+    if "workspace not trusted" in (res.stdout + res.stderr).lower():
+        raise NotTrustedError("workspace not trusted")
+    short_id = parse_backgrounded(res.stdout) if res.returncode == 0 else None
+    if short_id is None:
+        raise LauncherError(
+            _first_line(res.stderr, skip_banner=True)
+            or _first_line(res.stdout)
+            or default_reason
+        )
+    return short_id
+
+
 class ClaudeCli:
     def __init__(self, claude: str, runner: Runner = run_cli) -> None:
         self.claude = claude
         self.runner = runner
 
-    async def list_sessions(self) -> list[LaunchedSession]:
-        res = await self.runner([self.claude, "agents", "--json"], timeout=_AGENTS_TIMEOUT)
+    async def list_sessions(self, include_stopped: bool = False) -> list[LaunchedSession]:
+        """Running sessions; with `include_stopped`, also stopped ones (no pid)."""
+        argv = [self.claude, "agents", "--json"] + (["--all"] if include_stopped else [])
+        res = await self.runner(argv, timeout=_AGENTS_TIMEOUT)
         if res.returncode != 0:
             raise LauncherError(_first_line(res.stderr) or "claude agents failed")
         return parse_agents_json(res.stdout)
 
     async def start(self, cwd: str, name: str) -> str:
         res = await self.runner(build_start_argv(self.claude, name), cwd=cwd, timeout=_START_TIMEOUT)
-        if "workspace not trusted" in (res.stdout + res.stderr).lower():
-            raise NotTrustedError("workspace not trusted")
-        short_id = parse_backgrounded(res.stdout) if res.returncode == 0 else None
-        if short_id is None:
-            raise LauncherError(
-                _first_line(res.stderr, skip_banner=True)
-                or _first_line(res.stdout)
-                or "claude --bg failed"
-            )
-        return short_id
+        return _backgrounded_id(res, "claude --bg failed")
+
+    async def resume(self, session_id: str, cwd: str) -> str:
+        """Short id of the woken session; one that differs from `session_id[:8]` means a copy was started."""
+        argv = build_resume_argv(self.claude, session_id)
+        res = await self.runner(argv, cwd=cwd, timeout=_START_TIMEOUT)
+        return _backgrounded_id(res, "claude --bg --resume failed")
 
     async def stop(self, short_id: str) -> bool:
         res = await self.runner([self.claude, "stop", short_id], timeout=_STOP_TIMEOUT)

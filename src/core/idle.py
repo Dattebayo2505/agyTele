@@ -13,6 +13,7 @@ restart never sends a burst of notices.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Protocol
 
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
 
 # How often the daemon looks for idle chats and sessions.
 CHECK_INTERVAL_S = 60.0
+
+_SHORT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 
 class _SessionLike(Protocol):
@@ -146,4 +149,7 @@ def stopped_session_notice(s: _SessionLike, minutes: int) -> BridgeReply:
     """The message for a background session stopped after `minutes` idle."""
     project = _basename(s.cwd) or s.name or s.short_id
     text = t("idle_stopped_session", project=_code_safe(project)[:40], duration=format_minutes(minutes))
-    return BridgeReply(text, keyboard=[[{"text": t("btn_sessions"), "callback_data": "L:list"}]])
+    row = [{"text": t("btn_sessions"), "callback_data": "L:list"}]
+    if _SHORT_ID_RE.match(s.short_id):
+        row.insert(0, {"text": t("btn_idle_resume"), "callback_data": f"L:resume:{s.short_id}"})
+    return BridgeReply(text, keyboard=[row])

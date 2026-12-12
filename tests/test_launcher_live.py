@@ -49,3 +49,35 @@ async def test_start_list_url_stop_live():
         if short_id:
             await run_cli([claude, "rm", short_id], timeout=15)
         shutil.rmtree(folder, ignore_errors=True)
+
+
+async def test_stop_then_resume_wakes_same_session_live():
+    claude = resolve_claude("")
+    assert claude, "claude not on PATH"
+    cli = ClaudeCli(claude)
+    folder = Path(_PARENT) / f"zz-agytele-live-{uuid.uuid4().hex[:8]}"
+    folder.mkdir()
+    short_id = ""
+    try:
+        short_id = await cli.start(str(folder), folder.name)
+        session = {s.short_id: s for s in await cli.list_sessions()}[short_id]
+        assert await cli.stop(short_id) is True
+
+        # Resuming while the pid lingers starts a copy, so wait for the stop to land.
+        stopped = None
+        for _ in range(15):
+            found = {s.short_id: s for s in await cli.list_sessions(include_stopped=True)}
+            if short_id in found and found[short_id].pid is None:
+                stopped = found[short_id]
+                break
+            await asyncio.sleep(1)
+        assert stopped is not None, "session never showed as stopped"
+
+        assert await cli.resume(session.session_id, str(folder)) == short_id
+        running = {s.short_id: s for s in await cli.list_sessions()}
+        assert running[short_id].pid is not None
+    finally:
+        if short_id:
+            await run_cli([claude, "stop", short_id], timeout=15)
+            await run_cli([claude, "rm", short_id], timeout=15)
+        shutil.rmtree(folder, ignore_errors=True)

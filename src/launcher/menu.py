@@ -39,6 +39,8 @@ LOG = logging.getLogger(__name__)
 
 _SHORT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 _MAX_LINES = 10
+_MAX_STOPPED = 5
+_RESUME_PER_ROW = 5
 _PAGE = 10
 _MAX_OFFSET = 10_000
 _TOAST_LIMIT = 200  # Telegram's answerCallbackQuery text cap.
@@ -75,6 +77,17 @@ def _age(started: datetime | None) -> str:
     return f"{hours}h" if hours < 48 else f"{hours // 24}d"
 
 
+async def _newest_stopped(cli: ClaudeCli, stopped: list[LaunchedSession]) -> list[tuple[LaunchedSession, datetime | None]]:
+    """The newest stopped sessions with their last activity; `startedAt` stands in when the transcript is gone."""
+    stamps = await asyncio.gather(*(cli.last_activity(s.session_id) for s in stopped))
+    seen = [
+        (s, datetime.fromtimestamp(ts, timezone.utc) if ts is not None else s.started_at)
+        for s, ts in zip(stopped, stamps)
+    ]
+    seen.sort(key=lambda pair: pair[1] or _EPOCH, reverse=True)
+    return seen[:_MAX_STOPPED]
+
+
 def _back_row() -> list[dict]:
     return [{"text": t("btn_back_to_sessions"), "callback_data": "L:list"}]
 
@@ -102,9 +115,11 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
     if cli is None:
         return _unavailable("claude not found", toast)
     try:
-        sessions = await cli.list_sessions()
+        everything = await cli.list_sessions(include_stopped=True)
     except LauncherError as exc:
         return _unavailable(str(exc), toast)
+    sessions = [s for s in everything if s.pid is not None]
+    stopped = await _newest_stopped(cli, [s for s in everything if s.kind == "background" and s.pid is None])
 
     ordered = sorted(sessions, key=lambda s: s.started_at or _EPOCH, reverse=True)
     background = [s for s in ordered if s.kind == "background"]
@@ -130,15 +145,25 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
     if len(ordered) > _MAX_LINES:
         lines.append(t("launcher_more", count=len(ordered) - _MAX_LINES))
 
+    stopped_lines: list[str] = []
+    resume_buttons: list[dict] = []
+    # Numbering carries on from the running rows so every ▶ n label is unique.
+    for n, (s, last) in enumerate(stopped, start=len(shown) + 1):
+        line = f"{n}. ⏹ `{_code_safe(s.name or s.short_id)[:40]}`"
+        age = _age(last)
+        stopped_lines.append(f"{line} · {t('launcher_ago', age=age)}" if age else line)
+        resume_buttons.append({"text": t("btn_launch_resume", n=n), "callback_data": f"L:resume:{s.short_id}"})
+    rows.extend(resume_buttons[i : i + _RESUME_PER_ROW] for i in range(0, len(resume_buttons), _RESUME_PER_ROW))
+    if stopped_lines:
+        stopped_lines.insert(0, t("launcher_stopped_header"))
+
     rows.append([{"text": t("btn_launch_start"), "callback_data": "L:new"}])
     rows.append([
         {"text": t("btn_refresh"), "callback_data": "L:list"},
         {"text": t("btn_back_to_settings"), "callback_data": "nav:settings"},
     ])
-    if not lines:
-        return BridgeReply(t("launcher_none"), keyboard=rows, toast=toast)
-    title = t("launcher_title", count=len(background))
-    return BridgeReply("\n".join([title, *lines]), keyboard=rows, toast=toast)
+    title = t("launcher_title", count=len(background)) if lines else t("launcher_none")
+    return BridgeReply("\n".join([title, *lines, *stopped_lines]), keyboard=rows, toast=toast)
 
 
 def idle_notice(s: LaunchedSession, duration: str) -> BridgeReply:
@@ -209,6 +234,8 @@ async def handle_launcher_callback(
         return await _render_picker(cs, min(int(arg), _MAX_OFFSET) if arg else 0)
     if action == "start" and _DIR_HASH_RE.match(arg):
         return await _start(arg, cs, cfg, cli)
+    if action == "resume" and _SHORT_ID_RE.match(arg):
+        return await _resume(arg, cfg, cli)
     if action in ("stop", "open", "rc", "tree") and _SHORT_ID_RE.match(arg):
         return await _act_on_session(action, arg, cfg, cli)
     return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
@@ -240,6 +267,41 @@ async def _start(target_hash: str, cs: "ChatState", cfg: "Config", cli: ClaudeCl
             # The toast is lost if the callback expired during a slow start, so repeat it in the text.
             return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
     return await render_sessions(cfg, cli=cli, toast=t("toast_launch_started", name=folder))
+
+
+async def _resume(short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
+    async with _start_lock:
+        try:
+            sessions = await cli.list_sessions(include_stopped=True)
+        except LauncherError as exc:
+            return _unavailable(str(exc))
+        background = [s for s in sessions if s.kind == "background"]
+        entry = next((s for s in background if s.short_id == short_id), None)
+        if entry is None:
+            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_not_found"))
+        # A pid means it is still stopping or already back; resuming it now would start a copy.
+        if entry.pid is not None:
+            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_already_running"))
+        if sum(s.pid is not None for s in background) >= cfg.launcher.max_sessions:
+            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
+        if not _is_existing_dir(entry.cwd):
+            return await render_sessions(cfg, cli=cli, toast=t("toast_project_missing"))
+        try:
+            new_id = await cli.resume(entry.session_id, entry.cwd)
+        except NotTrustedError:
+            folder = os.path.basename(os.path.normpath(entry.cwd)) or entry.cwd
+            return BridgeReply(
+                t("launcher_not_trusted", folder=_code_safe(folder)), keyboard=[_back_row()], toast=_toast(""),
+            )
+        except LauncherError as exc:
+            failed = _failed_toast(exc)
+            reply = await render_sessions(cfg, cli=cli, toast=failed)
+            return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
+    if new_id == short_id:
+        toast = t("toast_launch_resumed", name=entry.name or short_id)
+    else:
+        toast = t("toast_launch_resume_copy", id=new_id)
+    return await render_sessions(cfg, cli=cli, toast=toast)
 
 
 async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:

@@ -12,6 +12,7 @@ from src.launcher.cli import (
     CliResult,
     LauncherError,
     NotTrustedError,
+    build_resume_argv,
     build_start_argv,
     clean_env,
     extract_remote_url,
@@ -117,6 +118,76 @@ async def test_list_sessions_parses_and_uses_argv():
     sessions = await ClaudeCli("claude", runner=fake).list_sessions()
     assert len(sessions) == 3
     assert fake.calls == [(["claude", "agents", "--json"], None, 15)]
+
+
+async def test_list_sessions_include_stopped_passes_all():
+    fake = FakeRunner([CliResult(0, "[]", "")])
+    assert await ClaudeCli("claude", runner=fake).list_sessions(include_stopped=True) == []
+    assert fake.calls == [(["claude", "agents", "--json", "--all"], None, 15)]
+
+
+def test_parse_agents_json_stopped_entry_has_no_pid_or_status():
+    text = ('[{"id": "1a2b3c4d", "cwd": "E:/p/SchoolNotes", "kind": "background", "startedAt": 1796695426410,'
+            ' "sessionId": "1a2b3c4d-0000-4000-8000-000000000001", "name": "SchoolNotes", "state": "stopped"}]')
+    [s] = parse_agents_json(text)
+    assert (s.pid, s.status, s.state, s.short_id, s.cwd) == (None, "", "stopped", "1a2b3c4d", "E:/p/SchoolNotes")
+
+
+SID = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+WOKE_OUT = (f"note: woke session {SID} with its saved options (--name, --remote-control, --model).\n"
+            "backgrounded · 1a2b3c4d · SchoolNotes (idle — send a prompt to start)\n")
+COPY_OUT = (f"note: session {SID} is already running in the background, so this started a copy as 9f8e7d6c\n"
+            "backgrounded · 9f8e7d6c\n")
+
+
+def test_build_resume_argv_has_no_other_flags():
+    assert build_resume_argv("claude", SID) == ["claude", "--bg", "--resume", SID]
+
+
+@pytest.mark.parametrize("bad", ["", "-rf", "a b", "x;y", "a" * 200])
+def test_build_resume_argv_rejects_bad_ids(bad):
+    with pytest.raises(LauncherError):
+        build_resume_argv("claude", bad)
+
+
+async def test_resume_invalid_id_never_runs_claude():
+    fake = FakeRunner([])
+    with pytest.raises(LauncherError):
+        await ClaudeCli("claude", runner=fake).resume("--name", "E:/p")
+    assert fake.calls == []
+
+
+async def test_resume_wakes_same_session_in_its_folder():
+    fake = FakeRunner([CliResult(0, WOKE_OUT, "Starting background service…\n")])
+    assert await ClaudeCli("claude", runner=fake).resume(SID, "E:/p/SchoolNotes") == "1a2b3c4d"
+    assert fake.calls == [(["claude", "--bg", "--resume", SID], "E:/p/SchoolNotes", 30)]
+
+
+async def test_resume_copy_returns_the_new_short_id():
+    fake = FakeRunner([CliResult(0, COPY_OUT, "")])
+    assert await ClaudeCli("claude", runner=fake).resume(SID, "E:/p") == "9f8e7d6c"
+
+
+async def test_resume_untrusted_raises():
+    fake = FakeRunner([CliResult(1, "", "Workspace not trusted. Run claude in E:/p once and accept the trust prompt\n")])
+    with pytest.raises(NotTrustedError):
+        await ClaudeCli("claude", runner=fake).resume(SID, "E:/p")
+
+
+async def test_resume_failure_surfaces_first_error_line():
+    fake = FakeRunner([CliResult(1, "", "Starting background service…\nNo conversation found with session ID\n"),
+                       CliResult(1, "\nstdout reason\n", ""),
+                       CliResult(1, "", "Starting background service…\n"),
+                       CliResult(0, "nothing useful\n", "")])
+    cli = ClaudeCli("claude", runner=fake)
+    with pytest.raises(LauncherError, match="No conversation found"):
+        await cli.resume(SID, "E:/p")
+    with pytest.raises(LauncherError, match="stdout reason"):
+        await cli.resume(SID, "E:/p")
+    with pytest.raises(LauncherError, match="claude --bg --resume failed"):
+        await cli.resume(SID, "E:/p")
+    with pytest.raises(LauncherError, match="nothing useful"):
+        await cli.resume(SID, "E:/p")
 
 
 async def test_stop_ok_and_already_gone_and_failure():
