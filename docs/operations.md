@@ -230,6 +230,15 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   Windows only), ⏹ (`claude stop <id>`) and 🌳 (`/tree` of the session's `cwd`, sent as a new
   message so the menu stays put). Interactive terminal sessions are listed with 👁 and are
   never stopped by the bridge.
+- **Stopped sessions:** the screen reads `claude agents --json --all` and lists, under ⏹ Stopped,
+  the 5 newest stopped background sessions (by transcript time, else first start), numbered on
+  from the running rows. ▶ n runs `claude --bg --resume <session uuid>` in the session's folder
+  with no other flags. That wakes the same session: same id, name, history and Remote Control link.
+  The CLI starts a **copy** instead (new id, no Remote Control link) if the session is still
+  running or any flag is passed, so ▶ refuses while the entry still has a pid (a stop in
+  progress) and only toasts "Started a copy as <id>" if one happens anyway. Resuming counts
+  toward `launcher.max_sessions`. A session whose transcript was cleaned up (Claude's
+  `cleanupPeriodDays`, about 30 days by default) can't be resumed; the toast shows the CLI's error.
 - **Starting** runs `claude --bg` with Remote Control on, in a folder from
   Claude's project list or the chat's current folder, with every `CLAUDE*`, `CLAUDECODE` and
   `AI_AGENT` variable removed from the child's environment. The session is named after the folder, with characters outside letters, digits, space, `.`, `_` and `-` replaced by `_`. `launcher.max_sessions` (default 5)
@@ -244,7 +253,7 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   keeps no record of them. Clean up from a shell:
   ```sh
   claude agents            # list running sessions (add --json for the raw data)
-  claude stop <id>         # stop one; the conversation is kept (claude --resume <uuid>)
+  claude stop <id>         # stop one; the conversation is kept (▶ Resume, or claude --bg --resume <uuid>)
   claude rm <id>           # stop it and remove it from the list
   ```
 - **Off switch:** `"launcher": {"enabled": false}` hides the button and makes `/sessions` reply
@@ -273,7 +282,8 @@ sends a burst of notices.
   chat, with the Sessions screen's own buttons (`L:rc`, `L:open`, `L:stop`, `L:list`).
 - **Auto-stop, background sessions:** same clock definition as notices. The daemon runs
   `claude stop <id>` and tells each allowed user's private chat which project (folder name of the
-  session's cwd, else its name) was stopped. A session already gone isn't reported; a failed stop
+  session's cwd, else its name) was stopped, with ▶ Resume (`L:resume`) and 🚀 Sessions buttons.
+  A session already gone isn't reported; a failed stop
   is logged and retried on the next check.
 - **Auto-stop, chats:** any chat with an agent and a conversation, including its scratch folder,
   quiet for `stop_after_minutes` since its last turn (never one with no turn since the bridge

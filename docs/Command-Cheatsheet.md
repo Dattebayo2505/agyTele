@@ -30,7 +30,7 @@ Every slash command the bot understands. Anything that isn't a command goes to t
 | `/files` | *(none)* or `clean` | Lists recent files in the chat's inbox. `clean` empties it |
 | `/tree` | — | Sends the work folder's file tree as an HTML file to open on the phone. Works before an agent is picked |
 | `/thinking` | *(none)* · `on` · `off` | Information about thinking display. The thinking process is always hidden and can't be turned on |
-| `/sessions` | — | Start, stop or open Claude Code sessions on the laptop. Needs `launcher.enabled` |
+| `/sessions` | — | Start, stop, resume or open Claude Code sessions on the laptop. Needs `launcher.enabled` |
 | `/help` | — | Full help |
 | `/start` | — | Welcome message, or the start menu if no agent is picked yet |
 
@@ -51,7 +51,7 @@ A plain number means seconds. Units can be combined (`1h30m`). `0` removes the l
 
 ### Sessions (`/sessions`)
 
-`/sessions` opens the same screen as the 🚀 Sessions button in `/settings`. From there you can start a Claude Code session in a project folder, stop a running one, or open it on the laptop in Windows Terminal. If `"launcher": {"enabled": false}` is set in config, the bot replies that the launcher is turned off. See [Claude Code session launcher](operations.md#claude-code-session-launcher) for setup and limits.
+`/sessions` opens the same screen as the 🚀 Sessions button in `/settings`. From there you can start a Claude Code session in a project folder, stop a running one, open it on the laptop in Windows Terminal, or bring back one of the 5 newest stopped sessions with ▶ Resume. If `"launcher": {"enabled": false}` is set in config, the bot replies that the launcher is turned off. See [Claude Code session launcher](operations.md#claude-code-session-launcher) for setup and limits.
 
 ## Adding or changing a command
 

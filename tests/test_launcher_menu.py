@@ -19,10 +19,11 @@ NOW = datetime.now(timezone.utc)
 
 
 def _session(short_id: str, name: str = "probe1", kind: str = "background", state: str = "done",
-             status: str = "idle", age_min: int = 14) -> LaunchedSession:
+             status: str = "idle", age_min: int = 14, pid: int | None = 1,
+             cwd: str = "/tmp/x") -> LaunchedSession:
     return LaunchedSession(
-        pid=1, short_id=short_id, session_id=(short_id or "22222222") + "-aaaa-bbbb",
-        name=name, cwd="/tmp/x", kind=kind, status=status, state=state,
+        pid=pid, short_id=short_id, session_id=(short_id or "22222222") + "-aaaa-bbbb",
+        name=name, cwd=cwd, kind=kind, status=status, state=state,
         started_at=NOW - timedelta(minutes=age_min),
     )
 
@@ -31,9 +32,13 @@ BG_IDLE = _session("62f34698")
 INTERACTIVE = _session("", name="agyTele", kind="interactive")
 
 
+def _stopped(short_id: str, name: str = "old", age_min: int = 600, cwd: str = "/tmp/x") -> LaunchedSession:
+    return _session(short_id, name=name, state="stopped", status="", age_min=age_min, pid=None, cwd=cwd)
+
+
 class FakeCli:
     def __init__(self, sessions=None, list_error=None, start_error=None, stop_result=True,
-                 url=URL, open_error=None) -> None:
+                 url=URL, open_error=None, activity=None, resume_id=None, resume_error=None) -> None:
         self.sessions = sessions if sessions is not None else []
         self.list_error = list_error
         self.start_error = start_error
@@ -43,11 +48,24 @@ class FakeCli:
         self.started: list[tuple[str, str]] = []
         self.stopped: list[str] = []
         self.opened: list[str] = []
+        self.activity = activity or {}
+        self.resume_id = resume_id
+        self.resume_error = resume_error
+        self.resumed: list[tuple[str, str]] = []
 
-    async def list_sessions(self):
+    async def list_sessions(self, include_stopped: bool = False):
         if self.list_error:
             raise self.list_error
-        return list(self.sessions)
+        return [s for s in self.sessions if include_stopped or s.pid is not None]
+
+    async def last_activity(self, session_id):
+        return self.activity.get(session_id)
+
+    async def resume(self, session_id, cwd):
+        if self.resume_error:
+            raise self.resume_error
+        self.resumed.append((session_id, cwd))
+        return self.resume_id or session_id[:8]
 
     async def start(self, cwd, name):
         if self.start_error:
@@ -184,7 +202,8 @@ async def test_stop_interactive_id_refused():
     assert cli.stopped == []
 
 
-@pytest.mark.parametrize("data", ["L:stop:XYZ", "L:start:../../", "L:rc:62F34698", "L:bogus"])
+@pytest.mark.parametrize("data", ["L:stop:XYZ", "L:start:../../", "L:rc:62F34698", "L:bogus",
+                                  "L:resume:XYZ", "L:resume:", "L:resume:62F34698"])
 async def test_invalid_callback_data(data):
     reply = await menu.handle_launcher_callback(data, ChatState(chat_dir=""), _cfg(), cli=FakeCli())
     assert reply.toast == t("toast_unknown_choice")
@@ -340,9 +359,9 @@ async def test_concurrent_starts_respect_cap(tmp_path):
     _install([_proj(proj)])
 
     class Slow(FakeCli):
-        async def list_sessions(self):
+        async def list_sessions(self, include_stopped: bool = False):
             await asyncio.sleep(0)
-            return list(self.sessions)
+            return [s for s in self.sessions if include_stopped or s.pid is not None]
 
         async def start(self, cwd, name):
             await asyncio.sleep(0.01)
@@ -405,3 +424,106 @@ async def test_tree_button_stale_id_toasts_gone():
     reply = await menu.handle_launcher_callback("L:tree:deadbeef", ChatState(chat_dir=""), _cfg(),
                                                 cli=FakeCli(sessions=[BG_IDLE]))
     assert reply.document is None and reply.toast == t("toast_launch_gone")
+
+
+async def test_stopped_section_newest_five_by_activity_with_started_at_fallback(monkeypatch):
+    monkeypatch.setattr(menu.platform_compat, "terminal_supported", lambda: True)
+    ts = NOW.timestamp()
+    stopped = [_stopped(f"a{i:07x}", name=f"s{i}", age_min=10_000 + i) for i in range(7)]
+    activity = {s.session_id: ts - 60 * (10 * i + 5) for i, s in enumerate(stopped[:5])}
+    fresh = _stopped("cccccccc", name="fresh", age_min=2)  # no transcript: falls back to started_at (2m ago)
+    cli = FakeCli(sessions=[BG_IDLE, *stopped, fresh], activity=activity)
+    reply = await menu.render_sessions(_cfg(), cli=cli)
+    assert reply.text.splitlines()[0] == t("launcher_title", count=1)
+    assert t("launcher_stopped_header") in reply.text
+    resumes = [d for d in _datas(reply) if d.startswith("L:resume:")]
+    assert resumes == ["L:resume:cccccccc"] + [f"L:resume:{s.short_id}" for s in stopped[:4]]
+    assert "2. ⏹ `fresh` · " + t("launcher_ago", age="2m") in reply.text
+    assert "3. ⏹ `s0` · " + t("launcher_ago", age="5m") in reply.text
+    assert "s5" not in reply.text and "s6" not in reply.text
+    labels = [b["text"] for row in reply.keyboard for b in row if b["callback_data"].startswith("L:resume:")]
+    assert labels == [t("btn_launch_resume", n=n) for n in range(2, 7)]
+
+
+async def test_stopped_interactive_entries_ignored():
+    gone = _session("dddddddd", kind="interactive", pid=None)
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[gone]))
+    assert reply.text == t("launcher_none")
+
+
+async def test_nothing_running_shows_stopped_section():
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[_stopped("abcdef12", name="old")]))
+    lines = reply.text.splitlines()
+    assert lines[0] == t("launcher_none") and lines[1] == t("launcher_stopped_header")
+    assert lines[2].startswith("1. ⏹ `old` · ")
+    assert "L:resume:abcdef12" in _datas(reply)
+    assert _datas(reply)[-3:] == ["L:new", "L:list", "nav:settings"]
+
+
+async def test_other_screens_list_running_only():
+    cli = FakeCli(sessions=[_stopped("abcdef12")])
+    reply = await menu.handle_launcher_callback("L:stop:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_gone") and cli.stopped == []
+
+
+async def test_resume_wakes_session(tmp_path):
+    s = _stopped("abcdef12", name="proj", cwd=str(tmp_path))
+    cli = FakeCli(sessions=[s])
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert cli.resumed == [(s.session_id, str(tmp_path))]
+    assert reply.toast == t("toast_launch_resumed", name="proj")
+
+
+async def test_resume_copy_detected(tmp_path):
+    cli = FakeCli(sessions=[_stopped("abcdef12", cwd=str(tmp_path))], resume_id="99999999")
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_resume_copy", id="99999999")
+
+
+async def test_resume_refused_while_still_running(tmp_path):
+    cli = FakeCli(sessions=[_session("abcdef12", cwd=str(tmp_path))])
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_already_running") and cli.resumed == []
+
+
+async def test_resume_refused_at_cap(tmp_path):
+    running = [_session(f"{i:08x}") for i in range(2)]
+    cli = FakeCli(sessions=[*running, _stopped("abcdef12", cwd=str(tmp_path))])
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(2), cli=cli)
+    assert reply.toast == t("toast_launch_cap", max=2) and cli.resumed == []
+
+
+async def test_resume_unknown_id():
+    cli = FakeCli(sessions=[_stopped("abcdef12")])
+    reply = await menu.handle_launcher_callback("L:resume:deadbeef", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_not_found") and cli.resumed == []
+
+
+async def test_resume_missing_folder(tmp_path):
+    cli = FakeCli(sessions=[_stopped("abcdef12", cwd=str(tmp_path / "gone"))])
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_project_missing") and cli.resumed == []
+
+
+async def test_resume_untrusted_message(tmp_path):
+    proj = tmp_path / "p"
+    proj.mkdir()
+    cli = FakeCli(sessions=[_stopped("abcdef12", cwd=str(proj))],
+                  resume_error=NotTrustedError("workspace not trusted"))
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.text == t("launcher_not_trusted", folder="p")
+    assert _datas(reply) == ["L:list"]
+
+
+async def test_resume_failure_reason_toasted_and_in_body(tmp_path):
+    cli = FakeCli(sessions=[_stopped("abcdef12", cwd=str(tmp_path))],
+                  resume_error=LauncherError("No conversation found"))
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    failed = t("toast_launch_failed", reason="No conversation found")
+    assert reply.toast == failed and reply.text.startswith(failed)
+
+
+async def test_resume_list_failure_is_unavailable():
+    cli = FakeCli(list_error=LauncherError("boom"))
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert "boom" in reply.text

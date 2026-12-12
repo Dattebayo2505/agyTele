@@ -163,6 +163,13 @@ def test_closed_chat_notice_names_the_project(tmp_path: Path) -> None:
 def test_stopped_session_notice_names_the_folder() -> None:
     reply = idle.stopped_session_notice(_session(cwd="/work/shop"), 150)
     assert "`shop`" in reply.text and "2 h 30 min" in reply.text
+    assert _callbacks(reply.keyboard) == ["L:resume:62f34698", "L:list"]
+    assert len(reply.keyboard) == 1  # one row
+
+
+@pytest.mark.parametrize("short_id", ["", "62F34698", "62f3469", "-rf;x00"])
+def test_stopped_session_notice_omits_resume_without_a_valid_short_id(short_id: str) -> None:
+    reply = idle.stopped_session_notice(_session(short_id=short_id), 120)
     assert _callbacks(reply.keyboard) == ["L:list"]
 
 
@@ -247,7 +254,7 @@ class _Cli:
     async def last_activity(self, session_id: str) -> float | None:
         return transcripts.last_activity(session_id)
 
-    async def list_sessions(self) -> list[LaunchedSession]:
+    async def list_sessions(self, include_stopped: bool = False) -> list[LaunchedSession]:
         if self.error:
             raise self.error
         return self.sessions
