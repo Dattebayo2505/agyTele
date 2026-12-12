@@ -23,13 +23,14 @@ from src.core.health import memory_healthy, record_error, record_latency, record
 from src.core.media import build_media_prompt, clean_inbox, detect_output_files
 from src.core.okf_memory import attach_memory
 from src.core.queue import TurnQueue
-from src.core import run_marker
+from src.core import idle, run_marker
 from src.core.state import (
     DEFAULT_STATE_PATH,
     NO_AGENT,
     ChatState,
     State,
     async_save_state,
+    has_project,
     load_state,
     reset_for_fresh_start,
     resolve_chats_root,
@@ -51,6 +52,8 @@ _TIMEOUT_EXIT_CODES = (3, 124)
 # Module-level so commands.py can read `src.core.daemon._QUEUE.status()` lazily;
 # run() swaps in a fresh instance per daemon run.
 _QUEUE = TurnQueue()
+_IDLE_CHATS = idle.ChatIdleTracker()
+_IDLE_SESSIONS = idle.SessionIdleTracker()
 _background_tasks: set[asyncio.Task[Any]] = set()
 
 
@@ -272,10 +275,13 @@ async def _run_turn_locked(
     # The lock must be the first suspension point: asyncio.Lock queues waiters
     # FIFO, so taking it before any await keeps same-chat turns in arrival order.
     async with _chat_lock(msg.chat_id):
+        _IDLE_CHATS.touch(msg.chat_id, time.monotonic())
         cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root, cfg)
         try:
             await _do_turn(msg, tg, cs, cfg, state=state)
         finally:
+            # The quiet stretch starts when the reply lands, not when the message arrived.
+            _IDLE_CHATS.touch(msg.chat_id, time.monotonic())
             await _save_state_quietly(state_path, state)
 
 
@@ -478,6 +484,74 @@ async def _safe_process_callback(
             pass
 
 
+# ── Idle notices ─────────────────────────────────────────────────────
+
+
+def _chat_busy(chat_id: int) -> bool:
+    import src.core.turn  # lazy: turn imports heavy runner modules
+
+    return chat_id in _CHAT_LOCKS or src.core.turn.is_turn_active(chat_id)
+
+
+def _idle_chats(state: State, chats_root: Path, now: float, after_s: float) -> list[tuple[int, ChatState]]:
+    """Project chats with an agent that have been quiet long enough and weren't told yet."""
+    eligible = {
+        chat_id: cs for chat_id, cs in list(state.chats.items())
+        if cs.agent != NO_AGENT and has_project(cs, chats_root) and not _chat_busy(chat_id)
+    }
+    return [(chat_id, eligible[chat_id]) for chat_id in _IDLE_CHATS.due(eligible, after_s, now)]
+
+
+async def _send_notice(tg: _TelegramLike, chat_id: int, reply: BridgeReply) -> None:
+    try:
+        await tg.send_message(chat_id, reply.text, keyboard=reply.keyboard)
+    except Exception as err:
+        LOG.warning("idle notice not sent to chat %d: %s", chat_id, type(err).__name__)
+
+
+async def _check_idle(tg: _TelegramLike, state: State, chats_root: Path, cfg: Config) -> None:
+    after_s = cfg.idle.after_minutes * 60.0
+    now = time.monotonic()
+    for chat_id, cs in _idle_chats(state, chats_root, now, after_s):
+        LOG.info("idle notice: chat %d", chat_id)
+        await _send_notice(tg, chat_id, idle.chat_notice(cs, cfg))
+
+    owners = _start_menu_chats(cfg)
+    if not cfg.launcher.enabled or not owners:
+        return
+    from src.launcher import menu as launcher_menu  # lazy: menu imports commands
+    from src.launcher.cli import LauncherError
+
+    cli = launcher_menu.make_cli(cfg)
+    if cli is None:
+        return
+    try:
+        sessions = await cli.list_sessions()
+    except LauncherError as err:
+        LOG.debug("idle check: claude agents failed: %s", err)
+        return
+    duration = idle.format_minutes(cfg.idle.after_minutes)
+    for s in _IDLE_SESSIONS.due(sessions, after_s, time.monotonic()):
+        LOG.info("idle notice: background session %s", s.short_id)
+        reply = launcher_menu.idle_notice(s, duration)
+        for chat_id in owners:
+            await _send_notice(tg, chat_id, reply)
+
+
+async def _idle_loop(
+    tg: _TelegramLike, state: State, chats_root: Path, cfg: Config,
+    stop_event: asyncio.Event, interval: float = idle.CHECK_INTERVAL_S,
+) -> None:
+    while not stop_event.is_set():
+        await _sleep_unless_stopped(stop_event, interval)
+        if stop_event.is_set():
+            return
+        try:
+            await _check_idle(tg, state, chats_root, cfg)
+        except Exception:
+            LOG.warning("idle check failed", exc_info=True)
+
+
 # ── Update intake ────────────────────────────────────────────────────
 
 
@@ -629,7 +703,7 @@ async def run(
     tg: _TelegramLike, info: DaemonInfo,
     stop_event: asyncio.Event, webhook_mode: bool = False,
 ) -> None:
-    global _QUEUE
+    global _QUEUE, _IDLE_CHATS, _IDLE_SESSIONS
     # Rate limiter uses its built-in defaults (5s cooldown, 10 msgs/60s
     # sliding window per non-owner user). See src/queue.py for tuning.
     _QUEUE = TurnQueue(
@@ -638,6 +712,8 @@ async def run(
     queue = _QUEUE
     _background_tasks.clear()
     _CHAT_LOCKS.clear()
+    _IDLE_CHATS = idle.ChatIdleTracker()
+    _IDLE_SESSIONS = idle.SessionIdleTracker()
     await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
     state = await asyncio.to_thread(load_state, state_path, chats_root)
     marks = _UpdateWatermark(state.last_update_id)
@@ -669,6 +745,8 @@ async def run(
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
+    idle_task = (asyncio.create_task(_idle_loop(tg, state, chats_root, cfg, stop_event))
+                 if cfg.idle.after_minutes > 0 else None)
     try:
         while not stop_event.is_set():
             # Health gate: check memory on a wall-clock interval. Self-terminate
@@ -748,6 +826,7 @@ async def run(
             if not updates:
                 await asyncio.sleep(0)
     finally:
+        await _cancel_and_wait(idle_task)
         if _background_tasks:
             await _cancel_and_wait(*list(_background_tasks))
         state.last_update_id = marks.committed()

@@ -22,5 +22,8 @@
     "enabled": true,
     "claude_path": "",
     "max_sessions": 5
+  },
+  "idle": {
+    "after_minutes": 30
   }
 }

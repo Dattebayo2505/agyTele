@@ -24,7 +24,7 @@ from src.core.options import (
 )
 from src.core import project_tree
 from src.core.media import clean_inbox, list_inbox
-from src.core.state import NO_AGENT, is_valid_model
+from src.core.state import NO_AGENT, has_project, is_valid_model, resolve_chats_root, scratch_dir
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard
 
@@ -684,6 +684,20 @@ async def _select_conversation(
     return _render_settings(cs, cfg, toast=t("toast_dialog_selected"))
 
 
+async def _leave_project(cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
+    """Close the chat's session and move it back to its own scratch folder."""
+    chats_root = resolve_chats_root(cfg)
+    if not has_project(cs, chats_root):
+        return _render_settings(cs, cfg, toast=t("toast_idle_no_project"))
+    # A finishing turn would write its session back onto the chat after the move.
+    if _turn_active(chat_id):
+        return _render_settings(cs, cfg, toast=t("toast_idle_busy"))
+    folder = os.path.basename(os.path.normpath(cs.chat_dir)) or cs.chat_dir
+    await _drop_session(cs, cfg, chat_id)
+    cs.chat_dir = scratch_dir(chats_root, chat_id)
+    return _render_settings(cs, cfg, toast=t("toast_idle_left", project=folder))
+
+
 async def handle_callback(
     cq: "CallbackQuery",
     cs: "ChatState",
@@ -755,6 +769,8 @@ async def handle_callback(
     if data == "R":
         await _drop_session(cs, cfg, cq.chat_id)
         return _render_settings(cs, cfg, toast=t("toast_session_reset"))
+    if data == "I:leave":
+        return await _leave_project(cs, cfg, cq.chat_id)
 
     if data.startswith("Ph:"):
         target_hash = data[3:]

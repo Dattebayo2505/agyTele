@@ -141,6 +141,17 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
     return BridgeReply("\n".join([title, *lines]), keyboard=rows, toast=toast)
 
 
+def idle_notice(s: LaunchedSession, duration: str) -> BridgeReply:
+    """The idle message for a background session; its buttons are the Sessions screen's own."""
+    key = "idle_session_waiting" if s.state == "blocked" else "idle_session"
+    row = [{"text": t("btn_idle_phone"), "callback_data": f"L:rc:{s.short_id}"}]
+    if platform_compat.terminal_supported():
+        row.append({"text": t("btn_idle_open"), "callback_data": f"L:open:{s.short_id}"})
+    row.append({"text": t("btn_idle_stop"), "callback_data": f"L:stop:{s.short_id}"})
+    keyboard: InlineKeyboard = [row, [{"text": t("btn_sessions"), "callback_data": "L:list"}]]
+    return BridgeReply(t(key, name=_code_safe(s.name or s.short_id)[:40], duration=duration), keyboard=keyboard)
+
+
 async def launch_projects(cs: "ChatState") -> list["ProjectInfo"]:
     try:
         projects: list = list(await registry.get("claude").list_projects())

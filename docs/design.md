@@ -178,6 +178,7 @@ for how `agent_for` picks an agent.
     │   ├── control.py                               # plugin-tool entry: action=start|stop|status|logs|setup
     │   ├── daemon.py                                # main poll/webhook loop + orchestration
     │   ├── health.py                                # /health + /metrics HTTP server
+    │   ├── idle.py                                  # idle notices for project chats and background sessions
     │   ├── media.py                                 # photo/document download + inbox
     │   ├── okf_*.py                                 # per-chat OKF memory bundles
     │   ├── options.py                               # allowed modes/efforts/durations/conversation ids
@@ -371,7 +372,8 @@ End-to-end manual checks after install:
 | `src/core/telegram.py` | Pure helpers + async `TelegramClient` |
 | `src/core/commands.py` | Slash commands + inline-keyboard callbacks; routes `/sessions` and `L:` callbacks to `src/launcher/menu.py` through a lazy import |
 | `src/launcher/cli.py` | Async `claude` CLI wrapper: list, start, stop, phone link, open on laptop |
-| `src/launcher/menu.py` | Sessions screen and its `L:` callbacks |
+| `src/launcher/menu.py` | Sessions screen and its `L:` callbacks, plus the background-session idle notice |
+| `src/core/idle.py` | Idle trackers for project chats and background sessions, and the chat idle notice; the daemon checks them every 60 s |
 | `src/core/turn.py` | Per-turn execution: retries, status message, footer, typing heartbeat |
 | `src/core/daemon.py` | Main poll/webhook loop |
 | `src/core/control.py` | Plugin-tool dispatcher |

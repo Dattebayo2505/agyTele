@@ -221,6 +221,23 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_launch_opened": "Opened on the laptop",
         "toast_launch_no_url": "No phone link yet: Remote Control may still be connecting. Try again in a few seconds.",
 
+        # ── Idle notices ───────────────────────────────────────────────
+        "idle_chat": (
+            "💤 This chat in `{project}` has been quiet for {duration} ({agent}).\n"
+            "Send a message to carry on, or tidy up below."
+        ),
+        "idle_session": "💤 Claude session `{name}` has been idle for {duration}.",
+        "idle_session_waiting": "⏸ Claude session `{name}` has been waiting for input for {duration}.",
+        "btn_idle_new_session": "🧹 New session",
+        "btn_idle_leave": "🏠 Leave project",
+        "btn_idle_settings": "⚙️ Settings",
+        "btn_idle_phone": "📱 Phone",
+        "btn_idle_open": "💻 Open",
+        "btn_idle_stop": "⏹ Stop",
+        "toast_idle_left": "Left {project}: back in the chat's own folder",
+        "toast_idle_no_project": "This chat isn't in a project",
+        "toast_idle_busy": "A reply is still running. Try again when it's done.",
+
         # ── Turn lifecycle ─────────────────────────────────────────────
         "initializing": "Initializing...",
         "thinking": "🔄 Thinking...",

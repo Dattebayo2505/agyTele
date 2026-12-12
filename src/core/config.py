@@ -58,6 +58,11 @@ class LauncherConfig:
 
 
 @dataclass(frozen=True)
+class IdleConfig:
+    after_minutes: int = 30  # quiet minutes before an idle notice; 0 turns notices off
+
+
+@dataclass(frozen=True)
 class Config:
     telegram: TelegramConfig
     agy: AgyConfig
@@ -65,6 +70,7 @@ class Config:
     agent: str = "agy"  # default agent for new chats; one of AGENT_NAMES
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
     launcher: LauncherConfig = field(default_factory=LauncherConfig)
+    idle: IdleConfig = field(default_factory=IdleConfig)
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
@@ -101,6 +107,13 @@ def _launcher(raw: dict[str, Any]) -> LauncherConfig:
         claude_path=_opt_str(sec, "claude_path", "launcher"),
         max_sessions=max_sessions,
     )
+
+
+def _idle(raw: dict[str, Any]) -> IdleConfig:
+    after = _section(raw, "idle").get("after_minutes", 30)
+    if isinstance(after, bool) or not isinstance(after, int) or not 0 <= after <= 1440:
+        raise ConfigError("idle.after_minutes must be an integer from 0 to 1440")
+    return IdleConfig(after_minutes=after)
 
 
 def _model(section: dict[str, Any], prefix: str) -> str:
@@ -219,6 +232,7 @@ def load_config(path: Path) -> Config:
         agent=agent,
         claude=claude,
         launcher=_launcher(raw),
+        idle=_idle(raw),
         telegram=TelegramConfig(
             bot_token=bot_token,
             allowed_user_ids=list(allowed_user_ids),
