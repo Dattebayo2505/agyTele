@@ -57,6 +57,7 @@ class FakeCli:
         self.prompts = prompts or {}  # session id -> first prompt
         self.title_error = title_error
         self.title_calls: list[str] = []
+        self.url_calls: list[str] = []
 
     async def list_sessions(self, include_stopped: bool = False):
         if self.list_error:
@@ -72,10 +73,10 @@ class FakeCli:
             raise self.title_error
         return self.titles.get(session_id) or (self.prompts.get(session_id) if prompt_fallback else None)
 
-    async def resume(self, session_id, cwd):
+    async def resume(self, session_id, cwd, name=None):
         if self.resume_error:
             raise self.resume_error
-        self.resumed.append((session_id, cwd))
+        self.resumed.append((session_id, cwd) if name is None else (session_id, cwd, name))
         return self.resume_id or session_id[:8]
 
     async def start(self, cwd, name):
@@ -89,6 +90,7 @@ class FakeCli:
         return self.stop_result
 
     async def remote_url(self, short_id):
+        self.url_calls.append(short_id)
         return self.url
 
     def open_on_laptop(self, session):
@@ -648,3 +650,112 @@ async def test_resume_toast_uses_title(tmp_path):
     cli = FakeCli(sessions=[s], titles={s.session_id: "Discord card format"})
     reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
     assert reply.toast == t("toast_launch_resumed", name="Discord card format")
+
+
+# ── resume_on_phone: continue any Claude conversation with Remote Control ──
+
+PLAIN_SID = "c0ffee00-1111-2222-3333-444444444444"
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    monkeypatch.setattr(menu, "_URL_WAITS", (0, 0))
+
+
+def _phone_url(reply) -> str | None:
+    return next((b.get("url") for row in reply.keyboard for b in row if "url" in b), None)
+
+
+async def test_phone_running_session_shows_link_without_starting(no_wait):
+    cli = FakeCli(sessions=[BG_IDLE])
+    reply = await menu.resume_on_phone(BG_IDLE.session_id, "/tmp/x", _cfg(), cli=cli)
+    assert cli.resumed == [] and cli.started == []
+    assert cli.url_calls == ["62f34698"]
+    assert reply.text == t("launcher_phone_title", name="probe1")
+    assert _phone_url(reply) == URL
+    assert "L:list" in _datas(reply)
+
+
+async def test_phone_running_session_ignores_cap(no_wait):
+    cli = FakeCli(sessions=[BG_IDLE])
+    reply = await menu.resume_on_phone(BG_IDLE.session_id, "/tmp/x", _cfg(1), cli=cli)
+    assert _phone_url(reply) == URL
+
+
+async def test_phone_stopped_session_is_woken_bare(tmp_path, no_wait):
+    s = _stopped("abcdef12", name="proj", cwd=str(tmp_path))
+    cli = FakeCli(sessions=[s])
+    reply = await menu.resume_on_phone(s.session_id, "/elsewhere", _cfg(), cli=cli)
+    assert cli.resumed == [(s.session_id, str(tmp_path))]
+    assert cli.url_calls == ["abcdef12"]
+    assert reply.text == t("launcher_phone_title", name="proj")
+    assert _phone_url(reply) == URL
+
+
+async def test_phone_plain_conversation_gets_name_and_remote_control(tmp_path, no_wait):
+    proj = tmp_path / "my&proj"
+    proj.mkdir()
+    cli = FakeCli(sessions=[BG_IDLE])
+    reply = await menu.resume_on_phone(PLAIN_SID, str(proj), _cfg(), cli=cli)
+    assert cli.resumed == [(PLAIN_SID, str(proj), "my_proj")]
+    assert cli.url_calls == ["c0ffee00"]
+    assert reply.text == t("launcher_phone_title", name="my_proj")
+    assert _phone_url(reply) == URL
+
+
+async def test_phone_copy_is_reported(tmp_path, no_wait):
+    cli = FakeCli(resume_id="99999999")
+    reply = await menu.resume_on_phone(PLAIN_SID, str(tmp_path), _cfg(), cli=cli)
+    assert cli.url_calls == ["99999999"]
+    assert reply.toast == t("toast_launch_resume_copy", id="99999999")
+    assert _phone_url(reply) == URL
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+async def test_phone_refused_at_cap(tmp_path, no_wait, stopped):
+    running = [_session(f"{i:08x}") for i in range(2)]
+    extra = [_stopped("abcdef12", cwd=str(tmp_path))] if stopped else []
+    sid = extra[0].session_id if stopped else PLAIN_SID
+    cli = FakeCli(sessions=running + extra)
+    reply = await menu.resume_on_phone(sid, str(tmp_path), _cfg(2), cli=cli)
+    assert reply.toast == t("toast_launch_cap", max=2)
+    assert cli.resumed == [] and cli.url_calls == []
+
+
+async def test_phone_missing_folder(tmp_path, no_wait):
+    cli = FakeCli()
+    reply = await menu.resume_on_phone(PLAIN_SID, str(tmp_path / "gone"), _cfg(), cli=cli)
+    assert reply.toast == t("toast_project_missing") and cli.resumed == []
+
+
+async def test_phone_not_trusted(tmp_path, no_wait):
+    cli = FakeCli(resume_error=NotTrustedError("workspace not trusted"))
+    reply = await menu.resume_on_phone(PLAIN_SID, str(tmp_path), _cfg(), cli=cli)
+    assert reply.text == t("launcher_not_trusted", folder=tmp_path.name)
+    assert _datas(reply) == ["L:list"]
+
+
+async def test_phone_launcher_error(tmp_path, no_wait):
+    cli = FakeCli(resume_error=LauncherError("boom"))
+    reply = await menu.resume_on_phone(PLAIN_SID, str(tmp_path), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_failed", reason="boom")
+    assert reply.text.startswith(t("toast_launch_failed", reason="boom"))
+
+
+async def test_phone_list_error_is_unavailable(no_wait):
+    cli = FakeCli(list_error=LauncherError("agents broke"))
+    reply = await menu.resume_on_phone(PLAIN_SID, "/tmp", _cfg(), cli=cli)
+    assert "agents broke" in reply.text and cli.resumed == []
+
+
+async def test_phone_no_url_yet_asks_to_retry(tmp_path, no_wait):
+    cli = FakeCli(url=None)
+    reply = await menu.resume_on_phone(PLAIN_SID, str(tmp_path), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_no_url")
+    assert len(cli.url_calls) == 3  # first try plus one per wait
+
+
+async def test_phone_bad_session_id_is_refused(no_wait):
+    cli = FakeCli()
+    reply = await menu.resume_on_phone("--name", "/tmp", _cfg(), cli=cli)
+    assert reply.toast == t("toast_unknown_choice") and cli.resumed == []
