@@ -233,23 +233,3 @@ async def test_unresolvable_hash_is_refused(chats_root: Path, proj: Path) -> Non
     reply = await handle_callback(_cq(f"S:rsh:{dir_hash(str(proj))}:claude:{'0' * 16}"), cs, _cfg(chats_root))
     assert reply.toast == t("toast_unknown_choice")
     assert cs.agent == NO_AGENT
-
-
-async def test_session_named_after_folder_uses_transcript_title(chats_root: Path, proj: Path, monkeypatch) -> None:
-    titles = {"c1": "Add a tree command"}
-    monkeypatch.setattr("src.agents.claude.transcripts.session_title", lambda cid: titles.get(cid))
-    _install(claude_projects=[_proj(proj)],
-             claude_sessions=[_sess("c1", "myproj", _iso(1)), _sess("c2", "Own title", _iso(2))])
-    reply = await handle_callback(_cq(_rp(proj)), _fresh(chats_root), _cfg(chats_root))
-    assert "`Add a tree command`" in reply.text
-    assert "`Own title`" in reply.text
-    assert "`myproj`" not in reply.text.split("\n", 1)[1]
-
-
-async def test_failing_transcript_title_keeps_listed_title(chats_root: Path, proj: Path, monkeypatch) -> None:
-    def boom(cid: str) -> str:
-        raise OSError("locked")
-    monkeypatch.setattr("src.agents.claude.transcripts.session_title", boom)
-    _install(claude_projects=[_proj(proj)], claude_sessions=[_sess("c1", "myproj", _iso(1))])
-    reply = await handle_callback(_cq(_rp(proj)), _fresh(chats_root), _cfg(chats_root))
-    assert "`myproj`" in reply.text.split("\n", 1)[1]

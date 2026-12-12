@@ -1,6 +1,7 @@
 """Claude's projects and sessions for the pickers, read from the adapter's ``session/list``."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -9,6 +10,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from src.agents.base import ProjectInfo, SessionInfo
+from src.agents.claude import transcripts
 from src.core.options import dir_hash, is_valid_conversation_id
 
 if TYPE_CHECKING:
@@ -90,6 +92,18 @@ async def recent_projects(client: AcpClient) -> list[ProjectInfo]:
     return list(projects.values())
 
 
+async def _useful_title(title: str, cwd: str, sid: str) -> str:
+    """The listed title, unless it is empty or just the folder name (launcher sessions); then the transcript's."""
+    if title and title != (os.path.basename(os.path.normpath(cwd)) or cwd):
+        return title
+    try:
+        better = await asyncio.to_thread(transcripts.session_title, sid)
+    except Exception:  # noqa: BLE001 - a transcript problem must not hide the session
+        LOG.debug("claude: transcript title failed for %s", sid, exc_info=True)
+        better = None
+    return better or title
+
+
 async def project_sessions(client: AcpClient, cwd: str, limit: int = 5) -> list[SessionInfo]:
     """The newest `limit` sessions whose cwd matches `cwd` (compared by `dir_hash`)."""
     target = dir_hash(cwd)
@@ -98,7 +112,7 @@ async def project_sessions(client: AcpClient, cwd: str, limit: int = 5) -> list[
         if dir_hash(_str(item["cwd"])) != target:
             continue
         sid = _str(item["sessionId"])
-        title = _str(item.get("title"))
+        title = await _useful_title(_str(item.get("title")), cwd, sid)
         updated = _str(item.get("updatedAt"))
         out.append({
             "conversation_id": sid,

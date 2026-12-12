@@ -261,3 +261,29 @@ async def test_no_wait_once_remote_control_is_known_off(claude_agent, cfg, tmp_p
     started = time.monotonic()
     await _turn(claude_agent, cfg, tmp_path, hooks)  # another fresh session: no wait now
     assert time.monotonic() - started < 0.3
+
+
+async def test_session_titled_like_its_folder_uses_transcript_title(claude_agent, tmp_path, monkeypatch) -> None:
+    titles = {"s-launch": "Add a tree command"}
+    monkeypatch.setattr("src.agents.claude.transcripts.session_title", lambda sid: titles.get(sid))
+    proj = tmp_path / "myproj"
+    await claude_agent._ensure()
+    for sid, title, when in [("s-launch", "myproj", "2026-12-03T10:00:00.000Z"),
+                             ("s-own", "Own title", "2026-12-02T10:00:00.000Z"),
+                             ("s-none", "myproj", "2026-12-01T10:00:00.000Z")]:
+        await claude_agent._client.request("_fake/add_session", {
+            "sessionId": sid, "cwd": str(proj), "title": title, "updatedAt": when})
+    chats = await claude_agent.list_sessions(str(proj))
+    assert [c["title"] for c in chats] == ["Add a tree command", "Own title", "myproj"]
+    assert chats[0]["snippet"].endswith("] Add a tree command")
+
+
+async def test_failing_transcript_title_keeps_listed_title(claude_agent, tmp_path, monkeypatch) -> None:
+    def boom(sid: str) -> str:
+        raise OSError("locked")
+    monkeypatch.setattr("src.agents.claude.transcripts.session_title", boom)
+    proj = tmp_path / "myproj"
+    await claude_agent._ensure()
+    await claude_agent._client.request("_fake/add_session", {
+        "sessionId": "s1", "cwd": str(proj), "title": "myproj", "updatedAt": "2026-12-03T10:00:00.000Z"})
+    assert [c["title"] for c in await claude_agent.list_sessions(str(proj))] == ["myproj"]

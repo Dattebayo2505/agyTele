@@ -23,14 +23,12 @@ Callback data (prefix `S:`):
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import src.agents.registry as registry
-from src.agents.claude import transcripts
 from src.core.commands import (
     _CALLBACK_MAX_BYTES,
     _CONV_HASHES,
@@ -226,26 +224,15 @@ def _resume_callback_data(target: str, agent: str, cid: str) -> str:
     return f"S:rsh:{target}:{agent}:{h}"
 
 
-async def _transcript_title(s: "SessionInfo", folder: str) -> str | None:
-    """A Claude transcript title when the listed one says nothing, e.g. launcher sessions named after the folder."""
-    if s.get("title") and s["title"] != folder:
-        return None
-    try:
-        return await asyncio.to_thread(transcripts.session_title, s["conversation_id"])
-    except Exception:  # noqa: BLE001 - a missing title must not break the list
-        return None
-
-
 async def _render_sessions(target: str, cs: "ChatState", cfg: "Config") -> BridgeReply:
     project, toast = await _find_project(target)
     if project is None:
         return _after_pick(cs, cfg, toast)
     sessions = await _recent_sessions(project["dir_path"])
-    better = await asyncio.gather(*(_transcript_title(s, project["folder_name"]) for _, s, _ in sessions))
     lines = [t("start_resume_sessions_title", project=_code_safe(project["folder_name"])), ""]
     buttons: list[dict] = []
-    for n, ((agent, s, when), title) in enumerate(zip(sessions, better), 1):
-        name = title or s.get("title") or s.get("preview") or s.get("snippet") or s["conversation_id"]
+    for n, (agent, s, when) in enumerate(sessions, 1):
+        name = s.get("title") or s.get("preview") or s.get("snippet") or s["conversation_id"]
         line = f"{n}. {agent.label} · `{_code_safe(_clip(name))}`"
         age = _age(when)
         lines.append(f"{line} · {t('launcher_ago', age=age)}" if age else line)
