@@ -76,6 +76,8 @@ async def test_agy_session_methods_are_async() -> None:
     import inspect
 
     for name in ("list_projects", "list_sessions", "session_workspace", "find_session_by_hash",
-                 "release_session"):
+                 "release_session", "last_activity"):
         assert inspect.iscoroutinefunction(getattr(AgyAgent, name)), name
     assert AgyAgent("agy").remote_url("x") == ""
+    assert AgyAgent("agy").holds_session("x") is False
+    assert await AgyAgent("agy").last_activity("x") is None

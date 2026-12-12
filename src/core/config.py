@@ -60,6 +60,12 @@ class LauncherConfig:
 @dataclass(frozen=True)
 class IdleConfig:
     after_minutes: int = 30  # quiet minutes before an idle notice; 0 turns notices off
+    stop_after_minutes: int = 120  # quiet minutes before the session is stopped; 0 turns auto-stop off
+
+    @property
+    def active(self) -> bool:
+        """Whether the daemon needs its idle loop at all."""
+        return self.after_minutes > 0 or self.stop_after_minutes > 0
 
 
 @dataclass(frozen=True)
@@ -109,11 +115,20 @@ def _launcher(raw: dict[str, Any]) -> LauncherConfig:
     )
 
 
+def _minutes(sec: dict[str, Any], key: str, default: int, most: int) -> int:
+    val = sec.get(key, default)
+    # bool is an int subclass, so it must be rejected explicitly.
+    if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= most:
+        raise ConfigError(f"idle.{key} must be an integer from 0 to {most}")
+    return val
+
+
 def _idle(raw: dict[str, Any]) -> IdleConfig:
-    after = _section(raw, "idle").get("after_minutes", 30)
-    if isinstance(after, bool) or not isinstance(after, int) or not 0 <= after <= 1440:
-        raise ConfigError("idle.after_minutes must be an integer from 0 to 1440")
-    return IdleConfig(after_minutes=after)
+    sec = _section(raw, "idle")
+    return IdleConfig(
+        after_minutes=_minutes(sec, "after_minutes", 30, 1440),
+        stop_after_minutes=_minutes(sec, "stop_after_minutes", 120, 10080),
+    )
 
 
 def _model(section: dict[str, Any], prefix: str) -> str:

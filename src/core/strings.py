@@ -237,6 +237,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "toast_idle_left": "Left {project}: back in the chat's own folder",
         "toast_idle_no_project": "This chat isn't in a project",
         "toast_idle_busy": "A reply is still running. Try again when it's done.",
+        "idle_stopped_session": "⏹ Stopped idle Claude session in `{project}` after {duration} idle.",
+        "idle_closed_chat": (
+            "⏹ Closed idle {agent} session in `{project}` after {duration} idle. "
+            "Your next message picks it up again."
+        ),
 
         # ── Turn lifecycle ─────────────────────────────────────────────
         "initializing": "Initializing...",

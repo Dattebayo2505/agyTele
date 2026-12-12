@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from src.agents.claude import transcripts
 from src.core import platform_compat
 
 LOG = logging.getLogger(__name__)
@@ -227,6 +228,10 @@ class ClaudeCli:
         if res.returncode == 1 and "No session matching" in res.stdout + res.stderr:
             return False
         raise LauncherError(_first_line(res.stderr) or "claude stop failed")
+
+    async def last_activity(self, session_id: str) -> float | None:
+        """Wall-clock time of the session's last turn (phone included), from its transcript."""
+        return await asyncio.to_thread(transcripts.last_activity, session_id)
 
     async def remote_url(self, short_id: str) -> str | None:
         res = await self.runner([self.claude, "logs", short_id], timeout=_LOGS_TIMEOUT)

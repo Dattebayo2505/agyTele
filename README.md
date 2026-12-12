@@ -130,15 +130,22 @@ Optional `config.json` keys:
 ```
 `enabled: false` hides the button and turns `/sessions` off. `claude_path` is the `claude` executable when it isn't on `PATH`. `max_sessions` (1–20) caps running background sessions.
 
-## Idle notices
+## Idle notices and auto-stop
 After 30 quiet minutes the bot sends one message per quiet stretch:
 
 * **A chat working in a project folder** (not its own default folder), counted from the last reply. Buttons: **📱 Continue on phone** (Claude chats with a Remote Control link), **🧹 New session**, **🏠 Leave project** (closes the session and moves the chat back to its default folder, which also stops further notices) and **⚙️ Settings**. Your next message starts a new stretch.
 * **A Claude Code background session** that has been idle or waiting for input, sent to your private chat with the bot. Buttons: **📱 Phone**, **💻 Open** (Windows), **⏹ Stop** and **🚀 Sessions**. It is reported again only after it has worked and gone quiet again.
 
-The clocks live in memory, so they restart with the bridge. Optional `config.json` key (`0` turns notices off, up to `1440`):
+After 2 quiet hours the bot also turns the session off and tells you which project it was in:
+
+* **A Claude Code background session** that has been idle or waiting for input is stopped (`claude stop`), and your private chat gets "⏹ Stopped idle Claude session in `<project>`…" with a **🚀 Sessions** button. The conversation is kept: `claude --resume` picks it up.
+* **A chat whose agent keeps a session open** (Claude, which also keeps its Remote Control link alive) has that session closed, and the chat gets "⏹ Closed idle Claude session in `<project>`…". This includes the chat's default folder. Nothing is forgotten: your next message reopens the same conversation. agy chats hold nothing open, so they are left alone.
+
+Activity from Remote Control (the phone) also counts, using Claude's transcript file time.
+
+The clocks live in memory, so they restart with the bridge. Optional `config.json` keys (`0` turns either feature off; `after_minutes` up to `1440`, `stop_after_minutes` up to `10080`, a week):
 ```json
-"idle": { "after_minutes": 30 }
+"idle": { "after_minutes": 30, "stop_after_minutes": 120 }
 ```
 
 ## Modes, effort and timeouts

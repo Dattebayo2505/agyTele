@@ -1,8 +1,9 @@
 """`ClaudeAgent`: Claude Code over `claude-agent-acp` behind the `Agent` interface.
 
 The adapter starts lazily on first use, so a missing Node install only makes
-Claude unavailable instead of failing the daemon. Sessions stay open with no
-idle limit; `release_session` (and an adapter restart or `close`) drops them.
+Claude unavailable instead of failing the daemon. Sessions stay open between
+turns; `release_session` (called by the daemon's idle auto-stop, an adapter
+restart or `close`) drops them.
 Before each prompt the freshness check compares the session's ``updatedAt``
 with what the bridge last saw, and reopens it from disk when a terminal or the
 phone moved it on, so their turns aren't overwritten by a stale branch.
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from src.acp.client import AcpClient, AcpError, AcpStartError, SessionRecord
 from src.acp.turn import run_acp_turn
 from src.agents.base import QuotaWindow, TurnResult
-from src.agents.claude import errors, sessions
+from src.agents.claude import errors, sessions, transcripts
 from src.agents.claude.acp import ClaudeAcpProfile, strip_remote_control
 from src.agents.claude.options import ADAPTER_ENV, DEFAULT_ADAPTER, DEFAULT_MODEL, FALLBACK_MODELS
 from src.core.options import DEFAULT_PRINT_TIMEOUT, parse_duration_seconds
@@ -331,6 +332,13 @@ class ClaudeAgent:
 
     def remote_url(self, session_id: str) -> str:
         return self._remote.get(session_id, "")
+
+    def holds_session(self, session_id: str) -> bool:
+        client = self._client
+        return client is not None and client.alive and client.attached(session_id) is not None
+
+    async def last_activity(self, session_id: str) -> float | None:
+        return await asyncio.to_thread(transcripts.last_activity, session_id)
 
     async def release_session(self, session_id: str) -> None:
         """Close the session if the adapter holds it and forget what we knew about it."""

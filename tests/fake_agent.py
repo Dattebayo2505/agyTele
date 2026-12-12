@@ -27,6 +27,8 @@ class FakeAgent:
         self.requests: list[TurnRequest] = []
         self.released: list[str] = []
         self.remote = ""
+        self.held: set[str] = set()
+        self.activity: dict[str, float] = {}
         self.result = TurnResult(text="ok", exit_code=0, stderr="")
 
     async def start(self, cfg: Config) -> None:
@@ -70,8 +72,15 @@ class FakeAgent:
     def remote_url(self, session_id: str) -> str:
         return self.remote
 
+    def holds_session(self, session_id: str) -> bool:
+        return session_id in self.held
+
+    async def last_activity(self, session_id: str) -> float | None:
+        return self.activity.get(session_id)
+
     async def release_session(self, session_id: str) -> None:
         self.released.append(session_id)
+        self.held.discard(session_id)
 
     async def compact(self, session_id: str, cwd: str | None) -> tuple[str, int | None]:
         return "failed", None

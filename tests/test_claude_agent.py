@@ -187,6 +187,26 @@ async def test_release_session_closes_and_forgets(claude_agent, cfg, tmp_path, h
     assert sid not in claude_agent._seen
 
 
+async def test_holds_session_until_released(claude_agent, cfg, tmp_path, hooks) -> None:
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    assert claude_agent.holds_session(sid)
+    assert not claude_agent.holds_session("other")
+    await claude_agent.release_session(sid)
+    assert not claude_agent.holds_session(sid)
+
+
+async def test_last_activity_reads_the_transcript(claude_agent, tmp_path, monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home"))
+    f = tmp_path / "home" / "projects" / "p" / "abc-123.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("{}\n")
+    os.utime(f, (1_700_000_000.0, 1_700_000_000.0))
+    assert await claude_agent.last_activity("abc-123") == 1_700_000_000.0
+    assert await claude_agent.last_activity("missing") is None
+
+
 # ── Quota footer, /usage and /compact ──────────────────────────────────
 
 
