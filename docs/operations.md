@@ -230,9 +230,15 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   Windows only), ⏹ (`claude stop <id>`) and 🌳 (`/tree` of the session's `cwd`, sent as a new
   message so the menu stays put). Interactive terminal sessions are listed with 👁 and are
   never stopped by the bridge.
-- **Stopped sessions:** the screen reads `claude agents --json --all` and lists, under ⏹ Stopped,
-  the 5 newest stopped background sessions (by transcript time, else first start), numbered on
-  from the running rows. ▶ n runs `claude --bg --resume <session uuid>` in the session's folder
+- **Layout:** sessions are grouped under 📁 per project folder, the most recently active project
+  first (a running session counts as now). Inside a project, running sessions come first, then
+  stopped ones newest first, numbered top to bottom; button numbers match the lines. Each line
+  shows what the session is about, read from its transcript: Claude's newest auto title, else
+  the first prompt (cut to 40 characters). A session the user named itself keeps that name unless
+  it has an auto title; with neither, the line falls back to the session name or short id.
+- **Stopped sessions:** the screen reads `claude agents --json --all` and lists, marked ⏹,
+  the 5 newest stopped background sessions (by transcript time, else first start) in their
+  project groups. ▶ n runs `claude --bg --resume <session uuid>` in the session's folder
   with no other flags. That wakes the same session: same id, name, history and Remote Control link.
   The CLI starts a **copy** instead (new id, no Remote Control link) if the session is still
   running or any flag is passed, so ▶ refuses while the entry still has a pid (a stop in

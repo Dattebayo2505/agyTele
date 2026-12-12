@@ -51,7 +51,7 @@ A plain number means seconds. Units can be combined (`1h30m`). `0` removes the l
 
 ### Sessions (`/sessions`)
 
-`/sessions` opens the same screen as the 🚀 Sessions button in `/settings`. From there you can start a Claude Code session in a project folder, stop a running one, open it on the laptop in Windows Terminal, or bring back one of the 5 newest stopped sessions with ▶ Resume. If `"launcher": {"enabled": false}` is set in config, the bot replies that the launcher is turned off. See [Claude Code session launcher](operations.md#claude-code-session-launcher) for setup and limits.
+`/sessions` opens the same screen as the 🚀 Sessions button in `/settings`. Sessions are grouped by project folder, and each line shows what the session is about (Claude's auto title or its first prompt). From there you can start a Claude Code session in a project folder, stop a running one, open it on the laptop in Windows Terminal, or bring back one of the 5 newest stopped sessions with ▶ Resume. If `"launcher": {"enabled": false}` is set in config, the bot replies that the launcher is turned off. See [Claude Code session launcher](operations.md#claude-code-session-launcher) for setup and limits.
 
 ## Adding or changing a command
 

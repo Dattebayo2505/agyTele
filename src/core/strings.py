@@ -196,7 +196,6 @@ STRINGS: dict[str, dict[str, str]] = {
         "launcher_title": "🚀 Claude sessions ({count} in background)",
         "launcher_none": "🚀 No Claude sessions running.",
         "launcher_more": "…and {count} more",
-        "launcher_stopped_header": "⏹ Stopped (newest first):",
         "launcher_ago": "{age} ago",
         "launcher_terminal": "(terminal)",
         "launcher_state_idle": "idle",

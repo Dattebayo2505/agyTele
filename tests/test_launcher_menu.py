@@ -38,7 +38,8 @@ def _stopped(short_id: str, name: str = "old", age_min: int = 600, cwd: str = "/
 
 class FakeCli:
     def __init__(self, sessions=None, list_error=None, start_error=None, stop_result=True,
-                 url=URL, open_error=None, activity=None, resume_id=None, resume_error=None) -> None:
+                 url=URL, open_error=None, activity=None, resume_id=None, resume_error=None,
+                 titles=None, prompts=None, title_error=None) -> None:
         self.sessions = sessions if sessions is not None else []
         self.list_error = list_error
         self.start_error = start_error
@@ -52,6 +53,10 @@ class FakeCli:
         self.resume_id = resume_id
         self.resume_error = resume_error
         self.resumed: list[tuple[str, str]] = []
+        self.titles = titles or {}  # session id -> ai-title
+        self.prompts = prompts or {}  # session id -> first prompt
+        self.title_error = title_error
+        self.title_calls: list[str] = []
 
     async def list_sessions(self, include_stopped: bool = False):
         if self.list_error:
@@ -60,6 +65,12 @@ class FakeCli:
 
     async def last_activity(self, session_id):
         return self.activity.get(session_id)
+
+    async def session_title(self, session_id, *, prompt_fallback=True):
+        self.title_calls.append(session_id)
+        if self.title_error:
+            raise self.title_error
+        return self.titles.get(session_id) or (self.prompts.get(session_id) if prompt_fallback else None)
 
     async def resume(self, session_id, cwd):
         if self.resume_error:
@@ -435,7 +446,7 @@ async def test_stopped_section_newest_five_by_activity_with_started_at_fallback(
     cli = FakeCli(sessions=[BG_IDLE, *stopped, fresh], activity=activity)
     reply = await menu.render_sessions(_cfg(), cli=cli)
     assert reply.text.splitlines()[0] == t("launcher_title", count=1)
-    assert t("launcher_stopped_header") in reply.text
+    assert "Stopped" not in reply.text
     resumes = [d for d in _datas(reply) if d.startswith("L:resume:")]
     assert resumes == ["L:resume:cccccccc"] + [f"L:resume:{s.short_id}" for s in stopped[:4]]
     assert "2. ⏹ `fresh` · " + t("launcher_ago", age="2m") in reply.text
@@ -454,8 +465,8 @@ async def test_stopped_interactive_entries_ignored():
 async def test_nothing_running_shows_stopped_section():
     reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[_stopped("abcdef12", name="old")]))
     lines = reply.text.splitlines()
-    assert lines[0] == t("launcher_none") and lines[1] == t("launcher_stopped_header")
-    assert lines[2].startswith("1. ⏹ `old` · ")
+    assert lines[:3] == [t("launcher_none"), "", "📁 `x`"]
+    assert lines[3].startswith("1. ⏹ `old` · ")
     assert "L:resume:abcdef12" in _datas(reply)
     assert _datas(reply)[-3:] == ["L:new", "L:list", "nav:settings"]
 
@@ -527,3 +538,113 @@ async def test_resume_list_failure_is_unavailable():
     cli = FakeCli(list_error=LauncherError("boom"))
     reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
     assert "boom" in reply.text
+
+
+# ── Titles and project groups ────────────────────────────────────────
+
+def _texts(reply, prefix: str) -> list[tuple[str, str]]:
+    return [(b["text"], b["callback_data"]) for row in reply.keyboard for b in row
+            if b.get("callback_data", "").startswith(prefix)]
+
+
+async def test_grouped_by_project_newest_activity_first_and_numbered_top_down(monkeypatch):
+    monkeypatch.setattr(menu.platform_compat, "terminal_supported", lambda: True)
+    ts = NOW.timestamp()
+    e = _session("eeeeeeee", name="delta", age_min=5, cwd="/p/delta")
+    a = _session("aaaaaaaa", name="alpha", age_min=14, cwd="/p/alpha")
+    b = _stopped("bbbbbbbb", name="beta", cwd="/p/beta")
+    c = _stopped("cccccccc", name="alpha", cwd="/p/alpha")
+    d = _stopped("dddddddd", name="gamma", cwd="/p/gamma")
+    activity = {b.session_id: ts - 60, c.session_id: ts - 600, d.session_id: ts - 300}
+    titles = {s.session_id: f"T-{s.short_id[0]}" for s in (e, a, b, c, d)}
+    cli = FakeCli(sessions=[a, b, c, d, e], activity=activity, titles=titles)
+    reply = await menu.render_sessions(_cfg(), cli=cli)
+    lines = reply.text.splitlines()
+    assert lines[0] == t("launcher_title", count=2)
+    assert lines[1:] == [
+        "", "📁 `delta`", "1. 🟢 `T-e` · idle · 5m",
+        "", "📁 `alpha`", "2. 🟢 `T-a` · idle · 14m",
+        "3. ⏹ `T-c` · " + t("launcher_ago", age="10m"),
+        "", "📁 `beta`", "4. ⏹ `T-b` · " + t("launcher_ago", age="1m"),
+        "", "📁 `gamma`", "5. ⏹ `T-d` · " + t("launcher_ago", age="5m"),
+    ]
+    assert reply.keyboard[0][0] == {"text": t("btn_launch_phone", n=1), "callback_data": "L:rc:eeeeeeee"}
+    assert reply.keyboard[1][0] == {"text": t("btn_launch_phone", n=2), "callback_data": "L:rc:aaaaaaaa"}
+    assert _texts(reply, "L:resume:") == [
+        (t("btn_launch_resume", n=3), "L:resume:cccccccc"),
+        (t("btn_launch_resume", n=4), "L:resume:bbbbbbbb"),
+        (t("btn_launch_resume", n=5), "L:resume:dddddddd"),
+    ]
+    assert _datas(reply)[-3:] == ["L:new", "L:list", "nav:settings"]
+    assert "Stopped" not in reply.text
+
+
+async def test_cwd_variants_share_a_group():
+    a = _session("aaaaaaaa", name="alpha", cwd="/p/alpha")
+    c = _stopped("cccccccc", name="alpha", cwd="/p/alpha/")
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[a, c]))
+    assert reply.text.count("📁") == 1
+
+
+async def test_first_prompt_shown_and_truncated():
+    s = _session("aaaaaaaa", name="alpha", cwd="/p/alpha")
+    prompt = "Add a new feature, accompanied with a telegram command, that generates html"
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[s], prompts={s.session_id: prompt}))
+    assert f"1. 🟢 `{prompt[:39]}…` · idle" in reply.text
+
+
+async def test_title_backticks_made_code_safe():
+    s = _session("aaaaaaaa", name="alpha", cwd="/p/alpha")
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[s], titles={s.session_id: "a`b"}))
+    assert "`a'b`" in reply.text
+
+
+async def test_falls_back_to_name_then_short_id():
+    named = _session("aaaaaaaa", name="alpha", cwd="/p/alpha")
+    nameless = _stopped("bbbbbbbb", name="", cwd="/p/alpha")
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[named, nameless]))
+    assert "1. 🟢 `alpha` · idle" in reply.text
+    assert "2. ⏹ `bbbbbbbb`" in reply.text
+
+
+async def test_descriptive_name_beats_prompt_but_not_ai_title():
+    s = _session("aaaaaaaa", name="Remove non-English text from repo", cwd="/p/alpha")
+    cli = FakeCli(sessions=[s], prompts={s.session_id: "please do the thing"})
+    reply = await menu.render_sessions(_cfg(), cli=cli)
+    assert "`Remove non-English text from repo`" in reply.text
+    cli = FakeCli(sessions=[s], titles={s.session_id: "Strip non-English text"})
+    reply = await menu.render_sessions(_cfg(), cli=cli)
+    assert "`Strip non-English text`" in reply.text
+
+
+async def test_interactive_sessions_grouped_with_marker():
+    bg = _session("aaaaaaaa", name="beta", age_min=1, cwd="/p/beta")
+    inter = _session("", name="alpha", kind="interactive", age_min=30, cwd="/p/alpha")
+    cli = FakeCli(sessions=[bg, inter], titles={inter.session_id: "Probe ACP"})
+    reply = await menu.render_sessions(_cfg(), cli=cli)
+    lines = reply.text.splitlines()
+    i = lines.index("📁 `alpha`")
+    assert lines[i + 1] == f"2. 👁 `Probe ACP` {t('launcher_terminal')} · idle"
+
+
+async def test_failing_title_lookup_does_not_break_screen():
+    s = _session("aaaaaaaa", name="alpha", cwd="/p/alpha")
+    old = _stopped("bbbbbbbb", name="alpha", cwd="/p/alpha")
+    reply = await menu.render_sessions(_cfg(), cli=FakeCli(sessions=[s, old], title_error=OSError("boom")))
+    assert "1. 🟢 `alpha` · idle" in reply.text and "2. ⏹ `alpha`" in reply.text
+
+
+async def test_titles_fetched_only_for_shown_sessions():
+    running = [_session(f"{i:08x}", name=f"s{i}", age_min=i) for i in range(12)]
+    stopped = [_stopped(f"a{i:07x}", name=f"o{i}", age_min=1000 + i) for i in range(7)]
+    cli = FakeCli(sessions=[*running, *stopped])
+    await menu.render_sessions(_cfg(), cli=cli)
+    assert sorted(cli.title_calls) == sorted(
+        [s.session_id for s in running[:10]] + [s.session_id for s in stopped[:5]])
+
+
+async def test_resume_toast_uses_title(tmp_path):
+    s = _stopped("abcdef12", name=tmp_path.name, cwd=str(tmp_path))
+    cli = FakeCli(sessions=[s], titles={s.session_id: "Discord card format"})
+    reply = await menu.handle_launcher_callback("L:resume:abcdef12", ChatState(chat_dir=""), _cfg(), cli=cli)
+    assert reply.toast == t("toast_launch_resumed", name="Discord card format")
