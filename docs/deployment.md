@@ -112,7 +112,7 @@ Expected: `active`.
 
 ## Step 8 — End-to-end smoke test
 
-From your phone, open the bot in Telegram. After each deliberate start or restart it posts **🟢 Bridge started** with **Choose agent** and **Choose project** buttons (send `/start` if you had never opened the chat before). Pick agy, then send `hello`. Within ~10 seconds you should see the typing indicator, then an `agy` reply.
+From your phone, open the bot in Telegram. After each deliberate start or restart it posts **🟢 Bridge started** with **Choose agent**, **Choose project** and **▶ Resume** buttons (send `/start` if you had never opened the chat before). Pick agy, then send `hello`. Within ~10 seconds you should see the typing indicator, then an `agy` reply.
 
 Check the log:
 

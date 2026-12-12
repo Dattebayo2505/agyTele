@@ -190,7 +190,7 @@ fails the check. The startup log line ends with `claude_adapter=<path> available
 When the bridge starts on purpose (`restart.ps1`, `restart.sh`, the scheduled task or systemd
 unit starting after a stop, the plugin's `start`, or a machine boot), it clears every chat's
 agent, project folder and session. Models, modes, efforts and timeouts are kept. Then it sends each
-allowed user's private chat a **🟢 Bridge started** message with two buttons:
+allowed user's private chat a **🟢 Bridge started** message with three buttons:
 
 - **🤖 Choose agent.** Picking agy opens the control panel. Picking Claude asks
   **💬 Telegram bridge chat** (opens the control panel) or **📱 Remote Control session**. The
@@ -200,6 +200,11 @@ allowed user's private chat a **🟢 Bridge started** message with two buttons:
   the bridge chat.
 - **📁 Choose project.** A combined list of agy's and Claude's project folders. With no
   project chosen, a chat works in its own folder under `chats_root`.
+- **▶ Resume.** Pick a project, then a past conversation. The list numbers the newest 10
+  conversations from every available agent, newest first, with the agent and how long ago each
+  was active; tap its number. The chat switches to that agent if needed (Claude as a Telegram
+  bridge chat), moves to the project and resumes the conversation in the control panel. While a
+  reply is running, Resume refuses rather than swap the session under it.
 
 Until a chat has an agent, a plain message, `/settings`, `/status`, `/model`, `/effort`,
 `/usage` or `/compact` answers with the start menu. A message is not queued for later, so send it

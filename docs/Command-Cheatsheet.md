@@ -7,7 +7,7 @@ Every slash command the bot understands. Anything that isn't a command goes to t
 - **Type `/`** in the message box and Telegram shows the command menu with a short description of each command. The bot registers this menu every time it starts, in the configured `"language"`, and it replaces any list set earlier in @BotFather.
 - **Send `/help`** for the full list in the chat. `/start` shows a shorter welcome message.
 - **In a group,** add the bot's name to the command (`/status@your_bot`). The bot ignores a plain `/status` in a group, and it always ignores commands addressed to another bot. In a private chat, a plain `/status` works.
-- **After a fresh start, pick an agent first.** A deliberate start or restart clears every chat's agent and project, and the bot posts a start menu. Until you pick an agent, `/settings`, `/status`, `/model`, `/effort`, `/usage`, `/compact`, `/start` and plain messages answer with that menu. See [Start menu and fresh starts](operations.md#start-menu-and-fresh-starts).
+- **After a fresh start, pick an agent first.** A deliberate start or restart clears every chat's agent and project, and the bot posts a start menu (**Choose agent**, **Choose project**, **▶ Resume** a past conversation). Until you pick an agent, `/settings`, `/status`, `/model`, `/effort`, `/usage`, `/compact`, `/start` and plain messages answer with that menu. See [Start menu and fresh starts](operations.md#start-menu-and-fresh-starts).
 - **Settings are per chat.** Each chat or forum topic keeps its own model, mode, effort, timeout and session. These override `config.json`.
 
 ## Quick reference

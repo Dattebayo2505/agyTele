@@ -97,6 +97,19 @@ def _code_safe(text: str) -> str:
     return text.replace("`", "'")
 
 
+def _age(started: datetime | None) -> str:
+    """Short time since `started`, e.g. "5m", "3h", "2d"; "" when unknown."""
+    if started is None:
+        return ""
+    minutes = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
+    if minutes < 1:
+        return "<1m"
+    if minutes < 60:
+        return f"{minutes}m"
+    hours = minutes // 60
+    return f"{hours}h" if hours < 48 else f"{hours // 24}d"
+
+
 def _display_path(path: str) -> str:
     if not path:
         return ""
@@ -665,17 +678,20 @@ async def _resolve_model_hash(target_hash: str, cs: "ChatState", cfg: "Config", 
 
 
 async def _select_conversation(
-    cs: "ChatState", cfg: "Config", cid: str, agent: "Agent", chat_id: int
+    cs: "ChatState", cfg: "Config", cid: str, agent: "Agent", chat_id: int, *, workdir: str = ""
 ) -> BridgeReply:
+    """Resume `cid` in the chat; `workdir` is a folder the caller already picked, else the session's own."""
     if not is_valid_conversation_id(cid):
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
     found, paths = await agent.session_workspace(cid)
     if not found:
         return _render_settings(cs, cfg, toast=t("toast_unknown_choice"))
-    if paths:
-        if not _is_existing_dir(paths[0]):
+    # An agy conversation can span several folders, so a picked one wins over the first.
+    folder = workdir or (paths[0] if paths else "")
+    if folder:
+        if not _is_existing_dir(folder):
             return _render_settings(cs, cfg, toast=t("toast_project_missing"))
-        cs.chat_dir = paths[0]
+        cs.chat_dir = folder
     if cs.conversation_id != cid:
         await _release(agent, cs.conversation_id, chat_id)
         SHOWN_REMOTE_URL.pop(chat_id, None)
