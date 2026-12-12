@@ -517,6 +517,14 @@ async def _send_notice(tg: _TelegramLike, chat_id: int, reply: BridgeReply) -> N
         LOG.warning("idle notice not sent to chat %d: %s", chat_id, type(err).__name__)
 
 
+def _recent_since(mtime: float | None, stop_s: float, now: float) -> float | None:
+    """The monotonic time of activity at wall time `mtime`, if it's newer than `stop_s`."""
+    if mtime is None:
+        return None
+    age = max(0.0, time.time() - mtime)
+    return now - age if age < stop_s else None
+
+
 async def _close_idle_chats(tg: _TelegramLike, state: State, cfg: Config, now: float) -> None:
     """Close agent sessions in chats quiet for `idle.stop_after_minutes`; the conversation is kept."""
     # Unlike notices this includes the default folder: the point is freeing the session.
@@ -524,11 +532,17 @@ async def _close_idle_chats(tg: _TelegramLike, state: State, cfg: Config, now: f
         chat_id: cs for chat_id, cs in list(state.chats.items())
         if cs.agent != NO_AGENT and cs.conversation_id and not _chat_busy(chat_id)
     }
-    for chat_id in _STOP_CHATS.due(eligible, cfg.idle.stop_after_minutes * 60.0, now):
+    stop_s = cfg.idle.stop_after_minutes * 60.0
+    for chat_id in _STOP_CHATS.due(eligible, stop_s, now):
         cs = eligible[chat_id]
         agent = registry.agent_for(cs, cfg)
         session_id = cs.conversation_id
         if not agent.holds_session(session_id) or _chat_busy(chat_id):
+            continue
+        # Remote Control turns never reach the bridge, so the transcript is the only sign of them.
+        since = _recent_since(await agent.last_activity(session_id), stop_s, now)
+        if since is not None:
+            _STOP_CHATS.touch(chat_id, since)
             continue
         # Holding the chat lock makes a message sent meanwhile wait, then resume from disk.
         async with _chat_lock(chat_id):
@@ -545,7 +559,13 @@ async def _stop_idle_sessions(tg: _TelegramLike, cli: Any, sessions: list[Any], 
     from src.launcher.cli import LauncherError
 
     minutes = cfg.idle.stop_after_minutes
-    for s in _STOP_SESSIONS.due(sessions, minutes * 60.0, time.monotonic()):
+    now = time.monotonic()
+    for s in _STOP_SESSIONS.due(sessions, minutes * 60.0, now):
+        # A short phone turn can start and finish between two polls of `claude agents`.
+        since = _recent_since(await cli.last_activity(s.session_id), minutes * 60.0, now)
+        if since is not None:
+            _STOP_SESSIONS.restart(s.short_id, since)
+            continue
         try:
             stopped = await cli.stop(s.short_id)
         except LauncherError as err:

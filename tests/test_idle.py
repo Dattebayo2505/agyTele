@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 
 import src.core.daemon as daemon
 from src.agents import registry
+from src.agents.claude import transcripts
 from src.core import idle
 from src.core.commands import handle_callback
 from src.core.config import AgyConfig, Config, ConfigError, IdleConfig, TelegramConfig, load_config
@@ -242,6 +244,9 @@ class _Cli:
             raise res
         return res
 
+    async def last_activity(self, session_id: str) -> float | None:
+        return transcripts.last_activity(session_id)
+
     async def list_sessions(self) -> list[LaunchedSession]:
         if self.error:
             raise self.error
@@ -249,7 +254,9 @@ class _Cli:
 
 
 @pytest.fixture
-def fresh_trackers(monkeypatch: pytest.MonkeyPatch) -> None:
+def fresh_trackers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Keep the transcript lookup away from the real ~/.claude.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
     monkeypatch.setattr(daemon, "_IDLE_CHATS", idle.ChatIdleTracker())
     monkeypatch.setattr(daemon, "_IDLE_SESSIONS", idle.SessionIdleTracker())
     monkeypatch.setattr(daemon, "_STOP_CHATS", idle.ChatIdleTracker())
@@ -455,6 +462,87 @@ async def test_turn_touches_the_chat(tmp_path: Path, monkeypatch: pytest.MonkeyP
     await daemon._run_turn_locked(msg, _Tg(), _cfg(), State(), tmp_path / "s.json", tmp_path / "chats")
     assert daemon._IDLE_CHATS.due([7], 0.0, 1e12) == [7]
     assert daemon._STOP_CHATS.due([7], 0.0, 1e12) == [7]
+
+
+# ── Remote Control activity ──────────────────────────────────────────
+
+SID = "0b6a7c2e-1d4f-4e8a-9c3b-5f2a1e7d9c40"
+
+
+def _transcript(home: Path, project: str, session_id: str, mtime: float) -> Path:
+    f = home / "projects" / project / f"{session_id}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("{}\n")
+    os.utime(f, (mtime, mtime))
+    return f
+
+
+def test_last_activity_is_the_newest_transcript_mtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _transcript(tmp_path, "E--a", SID, 1_000_000.0)
+    _transcript(tmp_path, "C--b", SID, 2_000_000.0)
+    _transcript(tmp_path, "C--b", "other", 3_000_000.0)
+    assert transcripts.last_activity(SID) == 2_000_000.0
+
+
+def test_last_activity_defaults_to_home_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    _transcript(tmp_path / ".claude", "p", SID, 1_500_000.0)
+    assert transcripts.last_activity(SID) == 1_500_000.0
+
+
+def test_last_activity_none_when_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "nowhere"))
+    assert transcripts.last_activity(SID) is None
+
+
+@pytest.mark.parametrize("bad", ["", "*", SID + "\n", "../x", "a/b", "a\\b", "[ab]", "a?b", "a.b", "x" * 200])
+def test_last_activity_rejects_unsafe_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _transcript(tmp_path, "p", SID, 1_000_000.0)
+    assert transcripts.last_activity(bad) is None
+
+
+def test_restarted_session_waits_a_full_stretch_again() -> None:
+    tr = idle.SessionIdleTracker()
+    s = _session()
+    tr.due([s], AFTER, 0.0)
+    assert tr.due([s], AFTER, AFTER) == [s]
+    tr.restart(s.short_id, AFTER * 2)
+    assert tr.due([s], AFTER, AFTER * 3 - 1) == []
+    assert tr.due([s], AFTER, AFTER * 3) == [s]
+
+
+async def test_recent_phone_activity_keeps_a_chat_session_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    root, state, claude = _claude_chats(tmp_path)
+    claude.activity = {"s1": time.time() - 600, "s2": time.time() - STOP - 600}
+    tg = _Tg()
+    await daemon._check_idle(tg, state, root, _cfg(after=0, launcher=False))
+    assert claude.released == ["s2"] and [m[0] for m in tg.sent] == [2]
+    now = time.monotonic()
+    # The clock restarted at the phone turn ten minutes ago.
+    assert daemon._STOP_CHATS.due([1], STOP, now + STOP - 900) == []
+    assert daemon._STOP_CHATS.due([1], STOP, now + STOP - 300) == [1]
+
+
+async def test_recent_phone_activity_keeps_a_background_session_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    home = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    fresh, stale = _session("aaaaaaaa"), _session("bbbbbbbb")
+    _transcript(home, "p", fresh.session_id, time.time() - 600)
+    _transcript(home, "p", stale.session_id, time.time() - STOP - 600)
+    cli = _Cli([fresh, stale])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._STOP_SESSIONS.due([fresh, stale], STOP, -STOP)
+    await daemon._check_idle(_Tg(), State(), tmp_path, _cfg(after=0))
+    assert cli.stopped == ["bbbbbbbb"]
+    now = time.monotonic()
+    assert daemon._STOP_SESSIONS.due([fresh], STOP, now + STOP - 900) == []
+    assert daemon._STOP_SESSIONS.due([fresh], STOP, now + STOP - 300) == [fresh]
 
 
 # ── Config ───────────────────────────────────────────────────────────

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from src.acp.client import AcpClient, AcpError, AcpStartError, SessionRecord
 from src.acp.turn import run_acp_turn
 from src.agents.base import QuotaWindow, TurnResult
-from src.agents.claude import errors, sessions
+from src.agents.claude import errors, sessions, transcripts
 from src.agents.claude.acp import ClaudeAcpProfile, strip_remote_control
 from src.agents.claude.options import ADAPTER_ENV, DEFAULT_ADAPTER, DEFAULT_MODEL, FALLBACK_MODELS
 from src.core.options import DEFAULT_PRINT_TIMEOUT, parse_duration_seconds
@@ -336,6 +336,9 @@ class ClaudeAgent:
     def holds_session(self, session_id: str) -> bool:
         client = self._client
         return client is not None and client.alive and client.attached(session_id) is not None
+
+    async def last_activity(self, session_id: str) -> float | None:
+        return await asyncio.to_thread(transcripts.last_activity, session_id)
 
     async def release_session(self, session_id: str) -> None:
         """Close the session if the adapter holds it and forget what we knew about it."""

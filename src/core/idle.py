@@ -31,6 +31,7 @@ CHECK_INTERVAL_S = 60.0
 
 class _SessionLike(Protocol):
     short_id: str
+    session_id: str
     name: str
     cwd: str
     kind: str
@@ -92,6 +93,11 @@ class SessionIdleTracker:
             self._since.pop(gone, None)
             self._notified.discard(gone)
         return out
+
+    def restart(self, short_id: str, since: float) -> None:
+        """Count `short_id`'s quiet stretch from `since`, e.g. activity seen outside the poll."""
+        self._since[short_id] = since
+        self._notified.discard(short_id)
 
     def rearm(self, short_id: str) -> None:
         """Report `short_id` again on the next check, e.g. after acting on it failed."""

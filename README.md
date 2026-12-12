@@ -141,6 +141,8 @@ After 2 quiet hours the bot also turns the session off and tells you which proje
 * **A Claude Code background session** that has been idle or waiting for input is stopped (`claude stop`), and your private chat gets "⏹ Stopped idle Claude session in `<project>`…" with a **🚀 Sessions** button. The conversation is kept: `claude --resume` picks it up.
 * **A chat whose agent keeps a session open** (Claude, which also keeps its Remote Control link alive) has that session closed, and the chat gets "⏹ Closed idle Claude session in `<project>`…". This includes the chat's default folder. Nothing is forgotten: your next message reopens the same conversation. agy chats hold nothing open, so they are left alone.
 
+Activity from Remote Control (the phone) also counts, using Claude's transcript file time.
+
 The clocks live in memory, so they restart with the bridge. Optional `config.json` keys (`0` turns either feature off; `after_minutes` up to `1440`, `stop_after_minutes` up to `10080`, a week):
 ```json
 "idle": { "after_minutes": 30, "stop_after_minutes": 120 }

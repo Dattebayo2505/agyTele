@@ -220,6 +220,9 @@ class AgyAgent:
     def holds_session(self, session_id: str) -> bool:
         return False
 
+    async def last_activity(self, session_id: str) -> float | None:
+        return None
+
     async def release_session(self, session_id: str) -> None:
         return None  # each agy turn reattaches by id; nothing to close
 

@@ -131,6 +131,21 @@ async def test_stop_ok_and_already_gone_and_failure():
     assert fake.calls[0] == (["claude", "stop", "62f34698"], None, 15)
 
 
+async def test_last_activity_reads_the_transcript_without_running_claude(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    f = tmp_path / "projects" / "p" / "abc-123.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("{}\n")
+    os.utime(f, (1_700_000_000.0, 1_700_000_000.0))
+    fake = FakeRunner([])
+    cli = ClaudeCli("claude", runner=fake)
+    assert await cli.last_activity("abc-123") == 1_700_000_000.0
+    assert await cli.last_activity("gone") is None
+    assert fake.calls == []
+
+
 async def test_remote_url_none_on_failure():
     fake = FakeRunner([CliResult(1, "", "boom")])
     assert await ClaudeCli("claude", runner=fake).remote_url("62f34698") is None

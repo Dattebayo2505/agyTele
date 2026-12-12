@@ -281,6 +281,10 @@ sends a burst of notices.
   open (`holds_session`: Claude yes, agy never) the daemon calls `release_session` under the chat
   lock, which ends its Remote Control, and tells the chat. The chat keeps its conversation id, so
   the next message resumes from disk.
+- **Remote Control activity:** activity from Remote Control (the phone) also counts, using Claude's
+  transcript file time (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session id>.jsonl`). Before
+  either auto-stop acts, a transcript written within `stop_after_minutes` restarts the clock from
+  that time instead.
 - **Log lines:** `idle notice: chat <id>`, `idle notice: background session <id>`,
   `idle notice not sent to chat <id>: <error>` when Telegram refuses the message,
   `idle auto-stop: closed <agent> session <session> in chat <id> (<project>)`,
