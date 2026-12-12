@@ -1,8 +1,9 @@
 """`ClaudeAgent`: Claude Code over `claude-agent-acp` behind the `Agent` interface.
 
 The adapter starts lazily on first use, so a missing Node install only makes
-Claude unavailable instead of failing the daemon. Sessions stay open with no
-idle limit; `release_session` (and an adapter restart or `close`) drops them.
+Claude unavailable instead of failing the daemon. Sessions stay open between
+turns; `release_session` (called by the daemon's idle auto-stop, an adapter
+restart or `close`) drops them.
 Before each prompt the freshness check compares the session's ``updatedAt``
 with what the bridge last saw, and reopens it from disk when a terminal or the
 phone moved it on, so their turns aren't overwritten by a stale branch.
@@ -331,6 +332,10 @@ class ClaudeAgent:
 
     def remote_url(self, session_id: str) -> str:
         return self._remote.get(session_id, "")
+
+    def holds_session(self, session_id: str) -> bool:
+        client = self._client
+        return client is not None and client.alive and client.attached(session_id) is not None
 
     async def release_session(self, session_id: str) -> None:
         """Close the session if the adapter holds it and forget what we knew about it."""

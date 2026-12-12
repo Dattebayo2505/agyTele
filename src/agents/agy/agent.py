@@ -217,6 +217,9 @@ class AgyAgent:
     def remote_url(self, session_id: str) -> str:
         return ""
 
+    def holds_session(self, session_id: str) -> bool:
+        return False
+
     async def release_session(self, session_id: str) -> None:
         return None  # each agy turn reattaches by id; nothing to close
 

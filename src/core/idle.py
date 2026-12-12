@@ -1,6 +1,11 @@
-"""Idle notices: tell the owner when a project chat or a Claude background session sits unused.
+"""Idle notices and auto-stop for project chats and Claude background sessions.
 
-Each tracker notices once per quiet stretch. A chat's stretch ends with its next
+After `idle.after_minutes` the owner is told; after `idle.stop_after_minutes`
+the session is closed (a chat's agent session) or stopped (a background
+session) and the owner is told which project it was. The daemon keeps one
+tracker per feature, so a notice never delays a stop.
+
+Each tracker reports once per quiet stretch. A chat's stretch ends with its next
 turn; a background session's stretch ends when Claude Code reports it working.
 Everything is in memory: after a bridge restart the clocks start again, so a
 restart never sends a burst of notices.
@@ -26,6 +31,8 @@ CHECK_INTERVAL_S = 60.0
 
 class _SessionLike(Protocol):
     short_id: str
+    name: str
+    cwd: str
     kind: str
     status: str
     state: str
@@ -86,18 +93,27 @@ class SessionIdleTracker:
             self._notified.discard(gone)
         return out
 
+    def rearm(self, short_id: str) -> None:
+        """Report `short_id` again on the next check, e.g. after acting on it failed."""
+        self._notified.discard(short_id)
+
 
 def format_minutes(minutes: int) -> str:
-    if minutes < 60 or minutes % 60:
+    # Under two hours "90 min" reads better than "1 h 30 min".
+    if minutes < 60 or (minutes < 120 and minutes % 60):
         return f"{minutes} min"
-    hours = minutes // 60
-    return f"{hours} h"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def _basename(path: str) -> str:
+    return os.path.basename(os.path.normpath(path)) if path else ""
 
 
 def chat_notice(cs: "ChatState", cfg: "Config") -> BridgeReply:
     """The idle message for a project chat, with buttons to tidy it up."""
     agent = registry.agent_for(cs, cfg)
-    folder = os.path.basename(os.path.normpath(cs.chat_dir)) or cs.chat_dir
+    folder = _basename(cs.chat_dir) or cs.chat_dir
     text = t("idle_chat", project=_code_safe(folder), agent=agent.label,
              duration=format_minutes(cfg.idle.after_minutes))
     keyboard: InlineKeyboard = []
@@ -110,3 +126,18 @@ def chat_notice(cs: "ChatState", cfg: "Config") -> BridgeReply:
     ])
     keyboard.append([{"text": t("btn_idle_settings"), "callback_data": "nav:settings"}])
     return BridgeReply(text, keyboard=keyboard)
+
+
+def closed_chat_notice(cs: "ChatState", cfg: "Config") -> BridgeReply:
+    """The message for a chat whose idle agent session was closed; the conversation itself stays."""
+    agent = registry.agent_for(cs, cfg)
+    folder = _basename(cs.chat_dir) or cs.chat_dir
+    return BridgeReply(t("idle_closed_chat", project=_code_safe(folder), agent=agent.label,
+                         duration=format_minutes(cfg.idle.stop_after_minutes)))
+
+
+def stopped_session_notice(s: _SessionLike, minutes: int) -> BridgeReply:
+    """The message for a background session stopped after `minutes` idle."""
+    project = _basename(s.cwd) or s.name or s.short_id
+    text = t("idle_stopped_session", project=_code_safe(project)[:40], duration=format_minutes(minutes))
+    return BridgeReply(text, keyboard=[[{"text": t("btn_sessions"), "callback_data": "L:list"}]])

@@ -24,6 +24,7 @@
     "max_sessions": 5
   },
   "idle": {
-    "after_minutes": 30
+    "after_minutes": 30,
+    "stop_after_minutes": 120
   }
 }

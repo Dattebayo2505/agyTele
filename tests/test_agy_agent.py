@@ -79,3 +79,4 @@ async def test_agy_session_methods_are_async() -> None:
                  "release_session"):
         assert inspect.iscoroutinefunction(getattr(AgyAgent, name)), name
     assert AgyAgent("agy").remote_url("x") == ""
+    assert AgyAgent("agy").holds_session("x") is False

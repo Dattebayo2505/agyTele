@@ -1,7 +1,8 @@
-"""Tests for idle notices: the trackers, the notice messages, I:leave and the daemon check."""
+"""Tests for idle notices and auto-stop: the trackers, the messages, I:leave and the daemon check."""
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,22 +21,23 @@ from src.launcher.cli import LauncherError, LaunchedSession
 from tests.fake_agent import FakeAgent
 
 AFTER = 30 * 60.0
+STOP = 120 * 60.0
 
 
-def _cfg(after: int = 30, launcher: bool = True) -> Config:
+def _cfg(after: int = 30, launcher: bool = True, stop: int = 120) -> Config:
     from src.core.config import LauncherConfig
 
     return Config(
         telegram=TelegramConfig(bot_token="t", allowed_user_ids=[42]),
         agy=AgyConfig(default_workdir="/tmp"),
         launcher=LauncherConfig(enabled=launcher),
-        idle=IdleConfig(after_minutes=after),
+        idle=IdleConfig(after_minutes=after, stop_after_minutes=stop),
     )
 
 
 def _session(short_id: str = "62f34698", state: str = "done", status: str = "idle",
-             kind: str = "background", name: str = "agyTele") -> LaunchedSession:
-    return LaunchedSession(pid=1, short_id=short_id, session_id=short_id + "-x", name=name, cwd="/tmp/x",
+             kind: str = "background", name: str = "agyTele", cwd: str = "/tmp/x") -> LaunchedSession:
+    return LaunchedSession(pid=1, short_id=short_id, session_id=short_id + "-x", name=name, cwd=cwd,
                            kind=kind, status=status, state=state, started_at=datetime.now(timezone.utc))
 
 
@@ -96,7 +98,19 @@ def test_stopped_session_is_forgotten() -> None:
     assert tr.due([s], AFTER, AFTER * 2) == [s]
 
 
-@pytest.mark.parametrize(("minutes", "text"), [(30, "30 min"), (60, "1 h"), (90, "90 min"), (120, "2 h")])
+def test_rearmed_session_is_due_again() -> None:
+    tr = idle.SessionIdleTracker()
+    s = _session()
+    tr.due([s], AFTER, 0.0)
+    assert tr.due([s], AFTER, AFTER) == [s]
+    tr.rearm(s.short_id)
+    assert tr.due([s], AFTER, AFTER + 60) == [s]
+
+
+@pytest.mark.parametrize(("minutes", "text"), [
+    (30, "30 min"), (60, "1 h"), (90, "90 min"), (120, "2 h"), (125, "2 h 5 min"), (150, "2 h 30 min"),
+    (10080, "168 h"),
+])
 def test_format_minutes(minutes: int, text: str) -> None:
     assert idle.format_minutes(minutes) == text
 
@@ -132,6 +146,27 @@ def test_waiting_session_notice_says_waiting(monkeypatch: pytest.MonkeyPatch) ->
     reply = menu.idle_notice(_session(state="blocked"), "30 min")
     assert "waiting" in reply.text
     assert "L:open:62f34698" not in _callbacks(reply.keyboard)
+
+
+def test_closed_chat_notice_names_the_project(tmp_path: Path) -> None:
+    claude = FakeAgent("claude", "Claude")
+    registry.install({"claude": claude})
+    cs = ChatState(chat_dir=str(tmp_path / "my_proj"), agent="claude", conversation_id="s1")
+    reply = idle.closed_chat_notice(cs, _cfg())
+    assert "my\\_proj" not in reply.text  # code spans need no escaping
+    assert "`my_proj`" in reply.text and "2 h" in reply.text and "Claude" in reply.text
+    assert "next message" in reply.text
+
+
+def test_stopped_session_notice_names_the_folder() -> None:
+    reply = idle.stopped_session_notice(_session(cwd="/work/shop"), 150)
+    assert "`shop`" in reply.text and "2 h 30 min" in reply.text
+    assert _callbacks(reply.keyboard) == ["L:list"]
+
+
+def test_stopped_session_notice_falls_back_to_the_name() -> None:
+    reply = idle.stopped_session_notice(_session(cwd="", name="mybot"), 120)
+    assert "`mybot`" in reply.text
 
 
 # ── I:leave ──────────────────────────────────────────────────────────
@@ -193,9 +228,19 @@ class _Tg:
 
 
 class _Cli:
-    def __init__(self, sessions: list[LaunchedSession] | None = None, error: Exception | None = None) -> None:
+    def __init__(self, sessions: list[LaunchedSession] | None = None, error: Exception | None = None,
+                 stop_results: list[bool | Exception] | None = None) -> None:
         self.sessions = sessions or []
         self.error = error
+        self.stop_results = stop_results or []
+        self.stopped: list[str] = []
+
+    async def stop(self, short_id: str) -> bool:
+        self.stopped.append(short_id)
+        res = self.stop_results.pop(0) if self.stop_results else True
+        if isinstance(res, Exception):
+            raise res
+        return res
 
     async def list_sessions(self) -> list[LaunchedSession]:
         if self.error:
@@ -207,6 +252,8 @@ class _Cli:
 def fresh_trackers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(daemon, "_IDLE_CHATS", idle.ChatIdleTracker())
     monkeypatch.setattr(daemon, "_IDLE_SESSIONS", idle.SessionIdleTracker())
+    monkeypatch.setattr(daemon, "_STOP_CHATS", idle.ChatIdleTracker())
+    monkeypatch.setattr(daemon, "_STOP_SESSIONS", idle.SessionIdleTracker())
     monkeypatch.setattr(daemon, "_CHAT_LOCKS", {})
 
 
@@ -272,6 +319,131 @@ async def test_check_survives_a_failing_claude_cli(
     assert tg.sent == []
 
 
+# ── Auto-stop ────────────────────────────────────────────────────────
+
+
+async def test_check_stops_a_long_idle_background_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    s = _session(cwd="/work/shop")
+    cli = _Cli([s])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._STOP_SESSIONS.due([s], STOP, -STOP)  # first seen not working two hours ago
+    tg = _Tg()
+    await daemon._check_idle(tg, State(), tmp_path, _cfg(after=0))
+    assert cli.stopped == ["62f34698"]
+    assert [(m[0], "`shop`" in m[1] and "2 h" in m[1]) for m in tg.sent] == [(42, True)]
+    await daemon._check_idle(tg, State(), tmp_path, _cfg(after=0))
+    assert cli.stopped == ["62f34698"] and len(tg.sent) == 1
+
+
+async def test_session_already_noticed_is_still_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    s = _session()
+    cli = _Cli([s])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._IDLE_SESSIONS.due([s], AFTER, -STOP)
+    daemon._IDLE_SESSIONS.due([s], AFTER, 0.0)  # its 30-minute notice already went out
+    daemon._STOP_SESSIONS.due([s], STOP, -STOP)
+    tg = _Tg()
+    await daemon._check_idle(tg, State(), tmp_path, _cfg())
+    assert cli.stopped == ["62f34698"] and len(tg.sent) == 1
+
+
+async def test_session_not_stopped_before_its_time_or_when_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    s = _session()
+    cli = _Cli([s])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._STOP_SESSIONS.due([s], STOP, time.monotonic() - STOP + 120)
+    await daemon._check_idle(_Tg(), State(), tmp_path, _cfg(after=0))
+    daemon._STOP_SESSIONS = idle.SessionIdleTracker()
+    daemon._STOP_SESSIONS.due([s], STOP, -STOP)
+    await daemon._check_idle(_Tg(), State(), tmp_path, _cfg(after=0, stop=0))
+    assert cli.stopped == []
+
+
+async def test_session_already_gone_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    s = _session()
+    cli = _Cli([s], stop_results=[False])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._STOP_SESSIONS.due([s], STOP, -STOP)
+    tg = _Tg()
+    await daemon._check_idle(tg, State(), tmp_path, _cfg(after=0))
+    assert cli.stopped == ["62f34698"] and tg.sent == []
+
+
+async def test_failed_stop_is_retried_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    s = _session()
+    cli = _Cli([s], stop_results=[LauncherError("boom"), True])
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    daemon._STOP_SESSIONS.due([s], STOP, -STOP)
+    tg = _Tg()
+    await daemon._check_idle(tg, State(), tmp_path, _cfg(after=0))
+    assert tg.sent == []
+    await daemon._check_idle(tg, State(), tmp_path, _cfg(after=0))
+    assert cli.stopped == ["62f34698", "62f34698"] and len(tg.sent) == 1
+
+
+def _claude_chats(tmp_path: Path) -> tuple[Path, State, FakeAgent]:
+    root, proj = tmp_path / "chats", tmp_path / "proj"
+    (root / "2").mkdir(parents=True)
+    proj.mkdir()
+    claude = FakeAgent("claude", "Claude")
+    claude.held = {"s1", "s2"}
+    registry.install({"claude": claude})
+    state = State(chats={
+        1: ChatState(chat_dir=str(proj), agent="claude", conversation_id="s1", has_session=True),
+        2: ChatState(chat_dir=scratch_dir(root, 2), agent="claude", conversation_id="s2", has_session=True),
+        3: ChatState(chat_dir=str(proj), agent="claude", conversation_id="s3", has_session=True),  # not held
+        4: ChatState(chat_dir=str(proj), agent="claude"),  # no session
+    })
+    for chat_id in state.chats:
+        daemon._STOP_CHATS.touch(chat_id, -STOP)
+    return root, state, claude
+
+
+async def test_check_closes_idle_chat_sessions_but_keeps_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    root, state, claude = _claude_chats(tmp_path)
+    monkeypatch.setitem(daemon.SHOWN_REMOTE_URL, 1, "https://claude.ai/code/session_abc")
+    tg = _Tg()
+    await daemon._check_idle(tg, state, root, _cfg(after=0, launcher=False))
+    assert claude.released == ["s1", "s2"]
+    assert [m[0] for m in tg.sent] == [1, 2]
+    assert "`proj`" in tg.sent[0][1] and "2 h" in tg.sent[0][1]
+    assert state.chats[1].conversation_id == "s1" and state.chats[1].has_session
+    assert 1 not in daemon.SHOWN_REMOTE_URL
+    await daemon._check_idle(tg, state, root, _cfg(after=0, launcher=False))
+    assert claude.released == ["s1", "s2"] and len(tg.sent) == 2
+
+
+async def test_close_skips_busy_and_recent_chats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    root, state, claude = _claude_chats(tmp_path)
+    daemon._CHAT_LOCKS[1] = daemon._LockSlot()
+    daemon._STOP_CHATS.touch(2, time.monotonic() - STOP + 120)
+    tg = _Tg()
+    await daemon._check_idle(tg, state, root, _cfg(after=0, launcher=False))
+    assert claude.released == [] and tg.sent == []
+
+
+async def test_close_off_when_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None,
+) -> None:
+    root, state, claude = _claude_chats(tmp_path)
+    await daemon._check_idle(_Tg(), state, root, _cfg(after=0, stop=0, launcher=False))
+    assert claude.released == []
+
+
 async def test_turn_touches_the_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_trackers: None) -> None:
     from src.core.telegram import InboundMessage
 
@@ -282,6 +454,7 @@ async def test_turn_touches_the_chat(tmp_path: Path, monkeypatch: pytest.MonkeyP
     msg = InboundMessage(update_id=1, chat_id=7, user_id=42, message_id=1, text="hi")
     await daemon._run_turn_locked(msg, _Tg(), _cfg(), State(), tmp_path / "s.json", tmp_path / "chats")
     assert daemon._IDLE_CHATS.due([7], 0.0, 1e12) == [7]
+    assert daemon._STOP_CHATS.due([7], 0.0, 1e12) == [7]
 
 
 # ── Config ───────────────────────────────────────────────────────────
@@ -290,7 +463,29 @@ async def test_turn_touches_the_chat(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_idle_defaults_when_section_absent(tmp_path: Path, sample_config_dict: dict) -> None:
     p = tmp_path / "config.json"
     p.write_text(json.dumps(sample_config_dict))
-    assert load_config(p).idle == IdleConfig(after_minutes=30)
+    assert load_config(p).idle == IdleConfig(after_minutes=30, stop_after_minutes=120)
+
+
+@pytest.mark.parametrize("value", [0, 1, 10080])
+def test_idle_stop_after_minutes_accepted(tmp_path: Path, sample_config_dict: dict, value: int) -> None:
+    sample_config_dict["idle"] = {"stop_after_minutes": value}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict))
+    assert load_config(p).idle.stop_after_minutes == value
+
+
+@pytest.mark.parametrize("bad", [-1, 10081, True, "120", 2.5, None])
+def test_idle_stop_after_minutes_validated(tmp_path: Path, sample_config_dict: dict, bad: object) -> None:
+    sample_config_dict["idle"] = {"stop_after_minutes": bad}
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(sample_config_dict))
+    with pytest.raises(ConfigError, match="idle.stop_after_minutes"):
+        load_config(p)
+
+
+@pytest.mark.parametrize(("after", "stop", "active"), [(30, 120, True), (0, 120, True), (30, 0, True), (0, 0, False)])
+def test_idle_loop_runs_when_either_feature_is_on(after: int, stop: int, active: bool) -> None:
+    assert IdleConfig(after_minutes=after, stop_after_minutes=stop).active is active
 
 
 @pytest.mark.parametrize("value", [0, 5, 1440])

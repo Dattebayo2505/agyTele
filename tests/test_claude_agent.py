@@ -187,6 +187,14 @@ async def test_release_session_closes_and_forgets(claude_agent, cfg, tmp_path, h
     assert sid not in claude_agent._seen
 
 
+async def test_holds_session_until_released(claude_agent, cfg, tmp_path, hooks) -> None:
+    sid, _ = await _turn(claude_agent, cfg, tmp_path, hooks)
+    assert claude_agent.holds_session(sid)
+    assert not claude_agent.holds_session("other")
+    await claude_agent.release_session(sid)
+    assert not claude_agent.holds_session(sid)
+
+
 # ── Quota footer, /usage and /compact ──────────────────────────────────
 
 

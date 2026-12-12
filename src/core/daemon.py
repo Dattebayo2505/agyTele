@@ -54,6 +54,8 @@ _TIMEOUT_EXIT_CODES = (3, 124)
 _QUEUE = TurnQueue()
 _IDLE_CHATS = idle.ChatIdleTracker()
 _IDLE_SESSIONS = idle.SessionIdleTracker()
+_STOP_CHATS = idle.ChatIdleTracker()
+_STOP_SESSIONS = idle.SessionIdleTracker()
 _background_tasks: set[asyncio.Task[Any]] = set()
 
 
@@ -268,6 +270,12 @@ async def _do_turn(
         LOG.error("sendMessage failed: %s", type(err).__name__)
 
 
+def _touch_idle(chat_id: int) -> None:
+    now = time.monotonic()
+    _IDLE_CHATS.touch(chat_id, now)
+    _STOP_CHATS.touch(chat_id, now)
+
+
 async def _run_turn_locked(
     msg: InboundMessage, tg: _TelegramLike, cfg: Config,
     state: State, state_path: Path, chats_root: Path,
@@ -275,13 +283,13 @@ async def _run_turn_locked(
     # The lock must be the first suspension point: asyncio.Lock queues waiters
     # FIFO, so taking it before any await keeps same-chat turns in arrival order.
     async with _chat_lock(msg.chat_id):
-        _IDLE_CHATS.touch(msg.chat_id, time.monotonic())
+        _touch_idle(msg.chat_id)
         cs = await _ensure_chat_state_async(state, msg.chat_id, chats_root, cfg)
         try:
             await _do_turn(msg, tg, cs, cfg, state=state)
         finally:
             # The quiet stretch starts when the reply lands, not when the message arrived.
-            _IDLE_CHATS.touch(msg.chat_id, time.monotonic())
+            _touch_idle(msg.chat_id)
             await _save_state_quietly(state_path, state)
 
 
@@ -484,7 +492,7 @@ async def _safe_process_callback(
             pass
 
 
-# ── Idle notices ─────────────────────────────────────────────────────
+# ── Idle notices and auto-stop ────────────────────────────────────────
 
 
 def _chat_busy(chat_id: int) -> bool:
@@ -509,12 +517,58 @@ async def _send_notice(tg: _TelegramLike, chat_id: int, reply: BridgeReply) -> N
         LOG.warning("idle notice not sent to chat %d: %s", chat_id, type(err).__name__)
 
 
+async def _close_idle_chats(tg: _TelegramLike, state: State, cfg: Config, now: float) -> None:
+    """Close agent sessions in chats quiet for `idle.stop_after_minutes`; the conversation is kept."""
+    # Unlike notices this includes the default folder: the point is freeing the session.
+    eligible = {
+        chat_id: cs for chat_id, cs in list(state.chats.items())
+        if cs.agent != NO_AGENT and cs.conversation_id and not _chat_busy(chat_id)
+    }
+    for chat_id in _STOP_CHATS.due(eligible, cfg.idle.stop_after_minutes * 60.0, now):
+        cs = eligible[chat_id]
+        agent = registry.agent_for(cs, cfg)
+        session_id = cs.conversation_id
+        if not agent.holds_session(session_id) or _chat_busy(chat_id):
+            continue
+        # Holding the chat lock makes a message sent meanwhile wait, then resume from disk.
+        async with _chat_lock(chat_id):
+            await agent.release_session(session_id)
+            SHOWN_REMOTE_URL.pop(chat_id, None)
+        LOG.info("idle auto-stop: closed %s session %s in chat %d (%s)",
+                 agent.name, session_id, chat_id, os.path.basename(os.path.normpath(cs.chat_dir)))
+        await _send_notice(tg, chat_id, idle.closed_chat_notice(cs, cfg))
+
+
+async def _stop_idle_sessions(tg: _TelegramLike, cli: Any, sessions: list[Any], owners: list[int],
+                              cfg: Config) -> None:
+    """Stop background sessions not working for `idle.stop_after_minutes` and tell the owner."""
+    from src.launcher.cli import LauncherError
+
+    minutes = cfg.idle.stop_after_minutes
+    for s in _STOP_SESSIONS.due(sessions, minutes * 60.0, time.monotonic()):
+        try:
+            stopped = await cli.stop(s.short_id)
+        except LauncherError as err:
+            LOG.warning("idle auto-stop of background session %s failed: %s", s.short_id, err)
+            _STOP_SESSIONS.rearm(s.short_id)
+            continue
+        if not stopped:
+            continue  # already gone; nothing worth telling
+        LOG.info("idle auto-stop: stopped background session %s (%s)", s.short_id, s.cwd or s.name)
+        reply = idle.stopped_session_notice(s, minutes)
+        for chat_id in owners:
+            await _send_notice(tg, chat_id, reply)
+
+
 async def _check_idle(tg: _TelegramLike, state: State, chats_root: Path, cfg: Config) -> None:
     after_s = cfg.idle.after_minutes * 60.0
     now = time.monotonic()
-    for chat_id, cs in _idle_chats(state, chats_root, now, after_s):
-        LOG.info("idle notice: chat %d", chat_id)
-        await _send_notice(tg, chat_id, idle.chat_notice(cs, cfg))
+    if cfg.idle.after_minutes > 0:
+        for chat_id, cs in _idle_chats(state, chats_root, now, after_s):
+            LOG.info("idle notice: chat %d", chat_id)
+            await _send_notice(tg, chat_id, idle.chat_notice(cs, cfg))
+    if cfg.idle.stop_after_minutes > 0:
+        await _close_idle_chats(tg, state, cfg, now)
 
     owners = _start_menu_chats(cfg)
     if not cfg.launcher.enabled or not owners:
@@ -530,12 +584,15 @@ async def _check_idle(tg: _TelegramLike, state: State, chats_root: Path, cfg: Co
     except LauncherError as err:
         LOG.debug("idle check: claude agents failed: %s", err)
         return
-    duration = idle.format_minutes(cfg.idle.after_minutes)
-    for s in _IDLE_SESSIONS.due(sessions, after_s, time.monotonic()):
-        LOG.info("idle notice: background session %s", s.short_id)
-        reply = launcher_menu.idle_notice(s, duration)
-        for chat_id in owners:
-            await _send_notice(tg, chat_id, reply)
+    if cfg.idle.after_minutes > 0:
+        duration = idle.format_minutes(cfg.idle.after_minutes)
+        for s in _IDLE_SESSIONS.due(sessions, after_s, time.monotonic()):
+            LOG.info("idle notice: background session %s", s.short_id)
+            reply = launcher_menu.idle_notice(s, duration)
+            for chat_id in owners:
+                await _send_notice(tg, chat_id, reply)
+    if cfg.idle.stop_after_minutes > 0:
+        await _stop_idle_sessions(tg, cli, sessions, owners, cfg)
 
 
 async def _idle_loop(
@@ -703,7 +760,7 @@ async def run(
     tg: _TelegramLike, info: DaemonInfo,
     stop_event: asyncio.Event, webhook_mode: bool = False,
 ) -> None:
-    global _QUEUE, _IDLE_CHATS, _IDLE_SESSIONS
+    global _QUEUE, _IDLE_CHATS, _IDLE_SESSIONS, _STOP_CHATS, _STOP_SESSIONS
     # Rate limiter uses its built-in defaults (5s cooldown, 10 msgs/60s
     # sliding window per non-owner user). See src/queue.py for tuning.
     _QUEUE = TurnQueue(
@@ -714,6 +771,8 @@ async def run(
     _CHAT_LOCKS.clear()
     _IDLE_CHATS = idle.ChatIdleTracker()
     _IDLE_SESSIONS = idle.SessionIdleTracker()
+    _STOP_CHATS = idle.ChatIdleTracker()
+    _STOP_SESSIONS = idle.SessionIdleTracker()
     await asyncio.to_thread(chats_root.mkdir, parents=True, exist_ok=True)
     state = await asyncio.to_thread(load_state, state_path, chats_root)
     marks = _UpdateWatermark(state.last_update_id)
@@ -746,7 +805,7 @@ async def run(
         task.add_done_callback(_background_tasks.discard)
 
     idle_task = (asyncio.create_task(_idle_loop(tg, state, chats_root, cfg, stop_event))
-                 if cfg.idle.after_minutes > 0 else None)
+                 if cfg.idle.active else None)
     try:
         while not stop_event.is_set():
             # Health gate: check memory on a wall-clock interval. Self-terminate

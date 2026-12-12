@@ -13,7 +13,7 @@ Step-by-step guide and operational reference for installing, configuring, runnin
    - [Configuration Reference](#configuration-reference)
    - [Start menu and fresh starts](#start-menu-and-fresh-starts)
    - [Claude Code session launcher](#claude-code-session-launcher)
-   - [Idle notices](#idle-notices)
+   - [Idle notices and auto-stop](#idle-notices-and-auto-stop)
    - [Language](#language)
    - [Working Directories & the agy Workspace](#working-directories--the-agy-workspace)
 3. [Installation](#installation)
@@ -158,7 +158,8 @@ Example `config.json`:
 | `launcher.enabled` | Optional | `true` (default) shows 🚀 Sessions in `/settings` and enables `/sessions`. See [Claude Code session launcher](#claude-code-session-launcher). |
 | `launcher.claude_path` | Optional | Path to the `claude` executable; empty (default) finds it on `PATH`. |
 | `launcher.max_sessions` | Optional | Running background sessions allowed before ➕ Start is refused, 1–20 (default 5). |
-| `idle.after_minutes` | Optional | Quiet minutes before an idle notice, 0–1440 (default 30; `0` = off). See [Idle notices](#idle-notices). |
+| `idle.after_minutes` | Optional | Quiet minutes before an idle notice, 0–1440 (default 30; `0` = off). See [Idle notices and auto-stop](#idle-notices-and-auto-stop). |
+| `idle.stop_after_minutes` | Optional | Quiet minutes before an idle session is closed or stopped, 0–10080 (default 120; `0` = off). Independent of `after_minutes`. See [Idle notices and auto-stop](#idle-notices-and-auto-stop). |
 
 ### Claude Code chats
 
@@ -180,8 +181,9 @@ fails the check. The startup log line ends with `claude_adapter=<path> available
 - **`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`** is set for the adapter so subagents finish inside the
   turn. Without it Claude Code reports background subagent results after the reply, where the bridge
   has no turn to show them in.
-- **Session lifetime:** the bridge keeps a Claude session open with no idle limit. It is closed on
-  `/reset`, choosing another session or project, switching agent, an adapter crash, or shutdown.
+- **Session lifetime:** the bridge keeps a Claude session open between turns. It is closed on
+  `/reset`, choosing another session or project, switching agent, an adapter crash, shutdown, or
+  after `idle.stop_after_minutes` without a turn (idle auto-stop; the next message reopens it).
 
 ### Start menu and fresh starts
 
@@ -252,10 +254,12 @@ these sessions or relays their output. Needs Claude Code ≥ 2.1.339, logged in 
   subfolder. It's skipped otherwise. It leaves the temporary folder's transcript under
   `~/.claude/projects/`.
 
-### Idle notices
+### Idle notices and auto-stop
 
 Every 60 s the daemon looks for things left unused for `idle.after_minutes` (default 30) and sends
-one notice per quiet stretch. The clocks are in memory, so a restart starts them again and never
+one notice per quiet stretch, and for things unused for `idle.stop_after_minutes` (default 120),
+which it turns off. The loop runs if either value is above 0; each feature is skipped at 0, and
+each keeps its own clock, so a session already noticed is still stopped on time. The clocks are in memory, so a restart starts them again and never
 sends a burst of notices.
 
 - **Project chats:** a chat with an agent whose folder is a project (not its scratch folder under
@@ -267,8 +271,21 @@ sends a burst of notices.
   background session's clock starts the first time it's seen not working (`idle`/`done` or
   `blocked`) and resets when it's seen working. The notice goes to each allowed user's private
   chat, with the Sessions screen's own buttons (`L:rc`, `L:open`, `L:stop`, `L:list`).
-- **Log lines:** `idle notice: chat <id>`, `idle notice: background session <id>`, and
-  `idle notice not sent to chat <id>: <error>` when Telegram refuses the message.
+- **Auto-stop, background sessions:** same clock definition as notices. The daemon runs
+  `claude stop <id>` and tells each allowed user's private chat which project (folder name of the
+  session's cwd, else its name) was stopped. A session already gone isn't reported; a failed stop
+  is logged and retried on the next check.
+- **Auto-stop, chats:** any chat with an agent and a conversation, including its scratch folder,
+  quiet for `stop_after_minutes` since its last turn (never one with no turn since the bridge
+  started, nor one with a turn running or queued). Only when the agent actually holds the session
+  open (`holds_session`: Claude yes, agy never) the daemon calls `release_session` under the chat
+  lock, which ends its Remote Control, and tells the chat. The chat keeps its conversation id, so
+  the next message resumes from disk.
+- **Log lines:** `idle notice: chat <id>`, `idle notice: background session <id>`,
+  `idle notice not sent to chat <id>: <error>` when Telegram refuses the message,
+  `idle auto-stop: closed <agent> session <session> in chat <id> (<project>)`,
+  `idle auto-stop: stopped background session <id> (<cwd>)`, and
+  `idle auto-stop of background session <id> failed: <error>`.
 
 > [!CAUTION]
 > **Never commit `config.json`**. It contains sensitive secrets and is gitignored.
