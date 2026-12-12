@@ -18,8 +18,10 @@ Callback data (prefix `S:`):
 | `S:p:<dir_hash>` | Choose that project folder for the chat. |
 | `S:resume` / `S:resume:<offset>` | Project picker for resuming a past conversation. |
 | `S:rp:<dir_hash>` | Every available agent's newest conversations in that project, numbered. |
-| `S:rs:<dir_hash>:<agent>:<cid>` | Resume that conversation: switch agent if needed, set the folder, open the panel. |
-| `S:rsh:<dir_hash>:<agent>:<hash>` | Same, for an id too long for 64 bytes; the hash is resolved from the agent's list. |
+| `S:rs:<dir_hash>:<agent>:<cid>` | Pick that conversation. agy (or Claude with the launcher off) resumes it as `S:rsc` does; Claude asks bridge vs RC. |
+| `S:rsc:<dir_hash>:claude:<cid>` | Resume as a bridge chat: switch agent if needed, set the folder, open the panel. |
+| `S:rsr:<dir_hash>:claude:<cid>` | Continue it as a background session with Remote Control and show its phone link; the chat keeps no agent. |
+| `S:rsh:…` / `S:rsch:…` / `S:rsrh:…` | Same three, for an id too long for 64 bytes; the last field is a hash resolved from the agent's list. |
 """
 from __future__ import annotations
 
@@ -215,13 +217,14 @@ async def _recent_sessions(dir_path: str) -> list[tuple["Agent", "SessionInfo", 
     return found[:_MAX_SESSIONS]
 
 
-def _resume_callback_data(target: str, agent: str, cid: str) -> str:
-    cb = f"S:rs:{target}:{agent}:{cid}"
+def _resume_callback_data(target: str, agent: str, cid: str, kind: str = "rs") -> str:
+    """`S:<kind>:…` for a pick (rs), bridge chat (rsc) or Remote Control (rsr); the hash form when too long."""
+    cb = f"S:{kind}:{target}:{agent}:{cid}"
     if len(cb.encode("utf-8")) <= _CALLBACK_MAX_BYTES:
         return cb
     h = _short_hash(cid)
     _CONV_HASHES[h] = cid
-    return f"S:rsh:{target}:{agent}:{h}"
+    return f"S:{kind}h:{target}:{agent}:{h}"
 
 
 async def _render_sessions(target: str, cs: "ChatState", cfg: "Config") -> BridgeReply:
@@ -262,16 +265,26 @@ async def _resolve_conversation_hash(agent: "Agent", dir_path: str, h: str) -> s
     return match or await agent.find_session_by_hash(h)
 
 
-async def _resume(data: str, cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
-    """Resume a picked session: switch agent if needed, then select it in the picked folder."""
-    parts = data.split(":", 4)  # S, rs|rsh, dir_hash, agent, cid|hash
+_PICK_KINDS = {"rs": "rs", "rsh": "rs", "rsc": "rsc", "rsch": "rsc", "rsr": "rsr", "rsrh": "rsr"}
+
+
+async def _parse_pick(
+    data: str, cs: "ChatState", cfg: "Config", chat_id: int,
+) -> tuple[str, "Agent", "ProjectInfo", str] | BridgeReply:
+    """(action, agent, project, cid) from an `S:rs…` callback, or the reply that refuses it."""
+    parts = data.split(":", 4)  # S, kind, dir_hash, agent, cid|hash
     if len(parts) != 5:
         return _after_pick(cs, cfg, t("toast_unknown_choice"))
     _, kind, target, name, ref = parts
+    action = _PICK_KINDS.get(kind)
     installed = {a.name for a in registry.all_agents()}
-    if not _DIR_HASH_RE.match(target) or name not in AGENT_NAMES or name not in installed:
+    if action is None or not _DIR_HASH_RE.match(target) or name not in AGENT_NAMES or name not in installed:
         return _after_pick(cs, cfg, t("toast_unknown_choice"))
-    if kind == "rs" and not is_valid_conversation_id(ref):
+    # Only Claude has the bridge-vs-RC choice; agy has no Remote Control.
+    if action != "rs" and name != "claude":
+        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+    hashed = kind.endswith("h")
+    if not hashed and not is_valid_conversation_id(ref):
         return _after_pick(cs, cfg, t("toast_unknown_choice"))
     # A finishing turn writes its session back onto the chat, which would undo the resume.
     if _turn_active(chat_id):
@@ -280,13 +293,59 @@ async def _resume(data: str, cs: "ChatState", cfg: "Config", chat_id: int) -> Br
     if project is None:
         return _after_pick(cs, cfg, toast)
     agent = registry.get(name)
-    cid = ref if kind == "rs" else await _resolve_conversation_hash(agent, project["dir_path"], ref)
+    cid = await _resolve_conversation_hash(agent, project["dir_path"], ref) if hashed else ref
     if not cid:
         return _after_pick(cs, cfg, t("toast_unknown_choice"))
-    if cs.agent != name:
+    return action, agent, project, cid
+
+
+async def _session_name(agent: "Agent", dir_path: str, cid: str) -> str:
+    try:
+        listed = await agent.list_sessions(dir_path, limit=_MAX_SESSIONS)
+    except Exception:  # noqa: BLE001 - the id stands in for the title
+        LOG.warning("start menu: %s list_sessions failed", agent.name, exc_info=True)
+        listed = []
+    s = next((s for s in listed if s["conversation_id"] == cid), None)
+    return (s.get("title") or s.get("preview") or s.get("snippet") or cid) if s else cid
+
+
+async def _render_resume_how(project: "ProjectInfo", agent: "Agent", cid: str) -> BridgeReply:
+    target = project["dir_hash"]
+    title = await _session_name(agent, project["dir_path"], cid)
+    rows: InlineKeyboard = [
+        [{"text": t("btn_start_claude_chat"), "callback_data": _resume_callback_data(target, agent.name, cid, "rsc")}],
+        [{"text": t("btn_start_claude_rc"), "callback_data": _resume_callback_data(target, agent.name, cid, "rsr")}],
+        [{"text": t("btn_back"), "callback_data": f"S:rp:{target}"}],
+    ]
+    return BridgeReply(t("start_resume_how", title=_code_safe(_clip(title))), keyboard=rows)
+
+
+async def _resume_on_phone(project: "ProjectInfo", cid: str, cs: "ChatState", cfg: "Config",
+                           chat_id: int) -> BridgeReply:
+    if not cfg.launcher.enabled:
+        return BridgeReply(t("launcher_disabled"), toast=t("launcher_disabled"))
+    from src.launcher import menu as launcher_menu  # lazy: menu imports commands
+
+    if cs.agent == "claude" and cs.conversation_id == cid:
+        # The bridge and the background session would both write turns into one transcript.
+        await _drop_session(cs, cfg, chat_id)
+    return await launcher_menu.resume_on_phone(cid, project["dir_path"], cfg)
+
+
+async def _resume(data: str, cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
+    """A picked session: ask Claude's bridge-vs-RC question, or resume it as a chat or with Remote Control."""
+    picked = await _parse_pick(data, cs, cfg, chat_id)
+    if isinstance(picked, BridgeReply):
+        return picked
+    action, agent, project, cid = picked
+    if action == "rsr":
+        return await _resume_on_phone(project, cid, cs, cfg, chat_id)
+    if action == "rs" and agent.name == "claude" and cfg.launcher.enabled:
+        return await _render_resume_how(project, agent, cid)
+    if cs.agent != agent.name:
         # Claude here is the bridge chat. The switch clears the new agent's id, so it must come first.
-        reply = await _switch_agent(cs, cfg, name, chat_id)
-        if cs.agent != name:
+        reply = await _switch_agent(cs, cfg, agent.name, chat_id)
+        if cs.agent != agent.name:
             return reply
     return await _select_conversation(cs, cfg, cid, agent, chat_id, workdir=project["dir_path"])
 
@@ -323,6 +382,6 @@ async def handle_start_callback(data: str, cs: "ChatState", cfg: "Config", chat_
         return await _render_resume_picker(cs, _parse_offset(data, "S:resume"))
     if data.startswith("S:rp:") and _DIR_HASH_RE.match(data[len("S:rp:"):]):
         return await _render_sessions(data[len("S:rp:"):], cs, cfg)
-    if data.startswith(("S:rs:", "S:rsh:")):
+    if data.startswith(tuple(f"S:{kind}:" for kind in _PICK_KINDS)):
         return await _resume(data, cs, cfg, chat_id)
     return _after_pick(cs, cfg, t("toast_unknown_choice"))

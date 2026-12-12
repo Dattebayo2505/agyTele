@@ -340,3 +340,14 @@ def test_open_on_laptop_not_implemented_becomes_launcher_error(monkeypatch):
     s = LaunchedSession(1, "62f34698", "sid", "n", "/tmp", "background", "", "", None)
     with pytest.raises(LauncherError):
         ClaudeCli("claude").open_on_laptop(s)
+
+
+def test_build_resume_argv_with_name_adds_remote_control():
+    assert build_resume_argv("claude", SID, name="proj") == [
+        "claude", "--bg", "--resume", SID, "--name", "proj", "--remote-control", "proj"]
+
+
+async def test_resume_with_name_turns_a_plain_conversation_into_an_rc_session():
+    fake = FakeRunner([CliResult(0, WOKE_OUT, "")])
+    assert await ClaudeCli("claude", runner=fake).resume(SID, "E:/p", name="p") == "1a2b3c4d"
+    assert fake.calls == [(["claude", "--bg", "--resume", SID, "--name", "p", "--remote-control", "p"], "E:/p", 30)]

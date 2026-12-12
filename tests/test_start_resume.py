@@ -34,8 +34,16 @@ def _rp(path: Path) -> str:
     return f"S:rp:{dir_hash(str(path))}"
 
 
-def _rs(path: Path, agent: str, cid: str) -> str:
-    return f"S:rs:{dir_hash(str(path))}:{agent}:{cid}"
+def _rs(path: Path, agent: str, cid: str, kind: str = "rs") -> str:
+    return f"S:{kind}:{dir_hash(str(path))}:{agent}:{cid}"
+
+
+def _rsc(path: Path, cid: str) -> str:
+    return _rs(path, "claude", cid, "rsc")
+
+
+def _rsr(path: Path, cid: str) -> str:
+    return _rs(path, "claude", cid, "rsr")
 
 
 # ── Resume project picker ──
@@ -150,7 +158,7 @@ async def test_session_list_missing_folder(chats_root: Path, tmp_path: Path) -> 
 async def test_pick_switches_agent_and_resumes(chats_root: Path, proj: Path) -> None:
     _install(agy_projects=[_proj(proj)], claude_sessions=[_sess("cl-1", "c", _iso(1))])
     cs = _fresh(chats_root)
-    reply = await handle_callback(_cq(_rs(proj, "claude", "cl-1")), cs, _cfg(chats_root))
+    reply = await handle_callback(_cq(_rsc(proj, "cl-1")), cs, _cfg(chats_root))
     assert cs.agent == "claude"
     assert cs.chat_dir == str(proj)
     assert cs.conversation_id == "cl-1" and cs.has_session
@@ -162,7 +170,7 @@ async def test_pick_from_other_agent_switches(chats_root: Path, proj: Path) -> N
     _install(agy_projects=[_proj(proj)])
     cs = ChatState(chat_dir=str(chats_root / "42"), agent="agy",
                    agents={"agy": AgentSettings(conversation_id="old-agy", has_session=True)})
-    await handle_callback(_cq(_rs(proj, "claude", "cl-1")), cs, _cfg(chats_root))
+    await handle_callback(_cq(_rsc(proj, "cl-1")), cs, _cfg(chats_root))
     assert cs.agent == "claude"
     assert cs.conversation_id == "cl-1" and cs.has_session
     assert cs.agents["agy"].conversation_id == "old-agy"  # switching back resumes it
@@ -218,12 +226,12 @@ async def test_long_cid_uses_hash_callback_even_after_restart(chats_root: Path, 
     assert data.startswith("S:rsh:") and len(data.encode()) <= 64
 
     cs = _fresh(chats_root)
-    await handle_callback(_cq(data), cs, _cfg(chats_root))
+    await handle_callback(_cq(data), cs, _cfg(chats_root, launcher=False))
     assert cs.agent == "claude" and cs.conversation_id == long_cid
 
     commands._CONV_HASHES.clear()
     cs = _fresh(chats_root)
-    await handle_callback(_cq(data), cs, _cfg(chats_root))
+    await handle_callback(_cq(data), cs, _cfg(chats_root, launcher=False))
     assert cs.agent == "claude" and cs.conversation_id == long_cid
 
 
@@ -233,3 +241,203 @@ async def test_unresolvable_hash_is_refused(chats_root: Path, proj: Path) -> Non
     reply = await handle_callback(_cq(f"S:rsh:{dir_hash(str(proj))}:claude:{'0' * 16}"), cs, _cfg(chats_root))
     assert reply.toast == t("toast_unknown_choice")
     assert cs.agent == NO_AGENT
+
+
+# ── Claude: bridge chat or Remote Control ──
+
+@pytest.fixture
+def fake_cli(monkeypatch):
+    """Route the launcher to a FakeCli holding one running and one stopped background session."""
+    from src.launcher import menu
+    from tests.test_launcher_menu import BG_IDLE, FakeCli, _stopped
+
+    monkeypatch.setattr(menu, "_URL_WAITS", (0, 0))
+    cli = FakeCli(sessions=[BG_IDLE])
+    cli.stopped_entry = _stopped("abcdef12", name="old")
+    cli.sessions.append(cli.stopped_entry)
+    monkeypatch.setattr(menu, "make_cli", lambda cfg: cli)
+    return cli
+
+
+def _url(reply) -> str | None:
+    return next((b.get("url") for row in reply.keyboard for b in row if "url" in b), None)
+
+
+async def test_claude_pick_asks_bridge_or_rc(chats_root: Path, proj: Path) -> None:
+    _install(agy_projects=[_proj(proj)], claude_sessions=[_sess("cl-1", "fix the bug", _iso(1))])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rs(proj, "claude", "cl-1")), cs, _cfg(chats_root))
+    assert reply.text == t("start_resume_how", title="fix the bug")
+    assert _buttons(reply) == [_rsc(proj, "cl-1"), _rsr(proj, "cl-1"), _rp(proj)]
+    labels = [b["text"] for row in reply.keyboard for b in row]
+    assert labels[:2] == [t("btn_start_claude_chat"), t("btn_start_claude_rc")]
+    assert cs.agent == NO_AGENT and cs.chat_dir == str(chats_root / "42")
+
+
+async def test_claude_pick_without_title_shows_the_id(chats_root: Path, proj: Path) -> None:
+    _install(agy_projects=[_proj(proj)])
+    reply = await handle_callback(_cq(_rs(proj, "claude", "cl-gone")), _fresh(chats_root), _cfg(chats_root))
+    assert reply.text == t("start_resume_how", title="cl-gone")
+
+
+async def test_agy_pick_skips_the_question(chats_root: Path, proj: Path) -> None:
+    _install(agy_projects=[_proj(proj)])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rs(proj, "agy", "a-1")), cs, _cfg(chats_root))
+    assert cs.agent == "agy" and cs.conversation_id == "a-1"
+    assert reply.toast == t("toast_dialog_selected")
+
+
+async def test_claude_pick_with_launcher_off_skips_the_question(chats_root: Path, proj: Path) -> None:
+    _install(agy_projects=[_proj(proj)])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rs(proj, "claude", "cl-1")), cs, _cfg(chats_root, launcher=False))
+    assert cs.agent == "claude" and cs.conversation_id == "cl-1"
+    assert "nav:model" in _buttons(reply)
+
+
+async def test_back_from_the_question_returns_to_the_list(chats_root: Path, proj: Path) -> None:
+    _install(agy_projects=[_proj(proj)], claude_sessions=[_sess("cl-1", "c", _iso(1))])
+    question = await handle_callback(_cq(_rs(proj, "claude", "cl-1")), _fresh(chats_root), _cfg(chats_root))
+    back = question.keyboard[-1][0]
+    assert back == {"text": t("btn_back"), "callback_data": _rp(proj)}
+    listing = await handle_callback(_cq(back["callback_data"]), _fresh(chats_root), _cfg(chats_root))
+    assert listing.keyboard[0][0]["callback_data"] == _rs(proj, "claude", "cl-1")
+
+
+async def test_rc_running_session_shows_its_link(chats_root: Path, proj: Path, fake_cli) -> None:
+    from tests.test_launcher_menu import BG_IDLE, URL
+
+    _install(agy_projects=[_proj(proj)])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rsr(proj, BG_IDLE.session_id)), cs, _cfg(chats_root))
+    assert _url(reply) == URL
+    assert reply.text == t("launcher_phone_title", name="probe1")
+    assert fake_cli.resumed == [] and fake_cli.started == []
+    assert cs.agent == NO_AGENT and cs.chat_dir == str(chats_root / "42")
+
+
+async def test_rc_stopped_session_is_woken_bare(chats_root: Path, proj: Path, fake_cli, monkeypatch) -> None:
+    from src.launcher import menu
+
+    monkeypatch.setattr(menu, "_is_existing_dir", lambda p: True)
+    _install(agy_projects=[_proj(proj)])
+    sid = fake_cli.stopped_entry.session_id
+    reply = await handle_callback(_cq(_rsr(proj, sid)), _fresh(chats_root), _cfg(chats_root))
+    assert fake_cli.resumed == [(sid, "/tmp/x")]
+    assert reply.text == t("launcher_phone_title", name="old")
+
+
+async def test_rc_plain_conversation_gets_remote_control(chats_root: Path, proj: Path, fake_cli) -> None:
+    _install(agy_projects=[_proj(proj)])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), cs, _cfg(chats_root))
+    assert fake_cli.resumed == [("cl-1", str(proj), "myproj")]
+    assert _url(reply)
+    assert cs.agent == NO_AGENT
+
+
+async def test_rc_refused_at_cap(chats_root: Path, proj: Path, fake_cli) -> None:
+    from dataclasses import replace
+
+    from src.core.config import LauncherConfig
+
+    _install(agy_projects=[_proj(proj)])
+    cfg = replace(_cfg(chats_root), launcher=LauncherConfig(max_sessions=1))
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), _fresh(chats_root), cfg)
+    assert reply.toast == t("toast_launch_cap", max=1) and fake_cli.resumed == []
+
+
+async def test_rc_not_trusted(chats_root: Path, proj: Path, fake_cli) -> None:
+    from src.launcher.cli import NotTrustedError
+
+    fake_cli.resume_error = NotTrustedError("workspace not trusted")
+    _install(agy_projects=[_proj(proj)])
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), _fresh(chats_root), _cfg(chats_root))
+    assert reply.text == t("launcher_not_trusted", folder="myproj")
+
+
+async def test_rc_launcher_error(chats_root: Path, proj: Path, fake_cli) -> None:
+    from src.launcher.cli import LauncherError
+
+    fake_cli.resume_error = LauncherError("boom")
+    _install(agy_projects=[_proj(proj)])
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), _fresh(chats_root), _cfg(chats_root))
+    assert reply.toast == t("toast_launch_failed", reason="boom")
+
+
+async def test_rc_while_busy_is_refused(chats_root: Path, proj: Path, fake_cli, monkeypatch) -> None:
+    monkeypatch.setattr("src.core.turn.is_turn_active", lambda chat_id: True)
+    _install(agy_projects=[_proj(proj)])
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), _fresh(chats_root), _cfg(chats_root))
+    assert reply.toast == t("toast_idle_busy") and fake_cli.resumed == []
+
+
+async def test_rc_with_launcher_off_is_refused(chats_root: Path, proj: Path, fake_cli) -> None:
+    _install(agy_projects=[_proj(proj)])
+    cs = _fresh(chats_root)
+    reply = await handle_callback(_cq(_rsr(proj, "cl-1")), cs, _cfg(chats_root, launcher=False))
+    assert reply.text == t("launcher_disabled") and fake_cli.resumed == []
+    assert cs.agent == NO_AGENT
+
+
+async def test_rc_drops_the_chats_own_copy_of_that_conversation(chats_root: Path, proj: Path, fake_cli) -> None:
+    from src.agents import registry
+
+    _install(agy_projects=[_proj(proj)])
+    cs = ChatState(chat_dir=str(proj), agent="claude",
+                   agents={"claude": AgentSettings(conversation_id="cl-1", has_session=True)})
+    await handle_callback(_cq(_rsr(proj, "cl-1")), cs, _cfg(chats_root))
+    assert fake_cli.resumed == [("cl-1", str(proj), "myproj")]
+    assert not cs.has_session and cs.conversation_id == ""
+    assert registry.get("claude").released == ["cl-1"]
+
+
+@pytest.mark.parametrize("kind", ["rsc", "rsr", "rs"])
+async def test_rc_choice_refuses_bad_input(chats_root: Path, proj: Path, fake_cli, kind: str) -> None:
+    _install(agy_projects=[_proj(proj)])
+    for data in (_rs(proj, "claude", "-bad", kind), _rs(proj, "bogus", "x", kind), f"S:{kind}:zz:claude:x"):
+        reply = await handle_callback(_cq(data), _fresh(chats_root), _cfg(chats_root))
+        assert reply.toast == t("toast_unknown_choice")
+    assert fake_cli.resumed == []
+
+
+async def test_rc_for_agy_is_refused(chats_root: Path, proj: Path, fake_cli) -> None:
+    _install(agy_projects=[_proj(proj)])
+    reply = await handle_callback(_cq(_rs(proj, "agy", "a-1", "rsr")), _fresh(chats_root), _cfg(chats_root))
+    assert reply.toast == t("toast_unknown_choice") and fake_cli.resumed == []
+
+
+async def test_long_cid_choice_uses_hash_callbacks_even_after_restart(
+        chats_root: Path, proj: Path, fake_cli) -> None:
+    long_cid = "c" * 60
+    _install(agy_projects=[_proj(proj)], claude_sessions=[_sess(long_cid, "long", _iso(1))])
+    listing = await handle_callback(_cq(_rp(proj)), _fresh(chats_root), _cfg(chats_root))
+    question = await handle_callback(_cq(listing.keyboard[0][0]["callback_data"]), _fresh(chats_root),
+                                     _cfg(chats_root))
+    assert question.text == t("start_resume_how", title="long")
+    chat, rc, back = _buttons(question)
+    h = dir_hash(str(proj))
+    assert chat.startswith(f"S:rsch:{h}:claude:") and rc.startswith(f"S:rsrh:{h}:claude:")
+    assert all(len(d.encode()) <= 64 for d in (chat, rc))
+    assert back == _rp(proj)
+
+    commands._CONV_HASHES.clear()
+    cs = _fresh(chats_root)
+    await handle_callback(_cq(chat), cs, _cfg(chats_root))
+    assert cs.agent == "claude" and cs.conversation_id == long_cid
+
+    commands._CONV_HASHES.clear()
+    await handle_callback(_cq(rc), _fresh(chats_root), _cfg(chats_root))
+    assert fake_cli.resumed == [(long_cid, str(proj), "myproj")]
+
+
+def test_choice_callbacks_fit_when_the_pick_just_fits(proj: Path) -> None:
+    from src.core import start_menu
+
+    h = dir_hash(str(proj))
+    cid = "x" * (64 - len(f"S:rs:{h}:claude:"))
+    assert start_menu._resume_callback_data(h, "claude", cid) == f"S:rs:{h}:claude:{cid}"
+    for kind in ("rsc", "rsr"):
+        data = start_menu._resume_callback_data(h, "claude", cid, kind)
+        assert data.startswith(f"S:{kind}h:") and len(data.encode()) <= 64

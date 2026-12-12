@@ -106,6 +106,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "start_resume_project_picker": "▶ **Resume a conversation in which project?**",
         "start_resume_sessions_title": "▶ Resume in `{project}`:",
         "start_resume_none": "No past conversations in this project.",
+        "start_resume_how": "▶ **Continue `{title}` how?**",
 
         # ── Keyboards ──────────────────────────────────────────────────
         "btn_change_agent": "🤖 Agent: {agent}",

@@ -202,9 +202,21 @@ allowed user's private chat a **🟢 Bridge started** message with three buttons
   project chosen, a chat works in its own folder under `chats_root`.
 - **▶ Resume.** Pick a project, then a past conversation. The list numbers the newest 10
   conversations from every available agent, newest first, with the agent and how long ago each
-  was active; tap its number. The chat switches to that agent if needed (Claude as a Telegram
-  bridge chat), moves to the project and resumes the conversation in the control panel. While a
-  reply is running, Resume refuses rather than swap the session under it.
+  was active; tap its number. An agy conversation resumes straight away: the chat switches to
+  agy if needed, moves to the project and resumes it in the control panel. A Claude conversation
+  first asks how to continue it (← Back returns to the list):
+  - **💬 Telegram bridge chat** resumes it in this chat the same way.
+  - **📱 Remote Control session** continues it as a Claude Code background session through the
+    launcher below and shows its phone link; the chat itself stays without an agent. A
+    background session that is still running is only linked. A stopped one is woken with
+    `claude --bg --resume <uuid>`, which brings back its name and link. Any other conversation
+    (from a terminal or a bridge chat) is resumed in the project folder with
+    `--name <folder> --remote-control <folder>`, keeping its history and id. This counts
+    against `max_sessions` like any start. If this chat was itself holding that conversation as
+    a bridge chat, it lets go of it first.
+
+  With `"launcher": {"enabled": false}`, Claude conversations go straight to the bridge chat.
+  While a reply is running, Resume refuses rather than swap the session under it.
 
 Until a chat has an agent, a plain message, `/settings`, `/status`, `/model`, `/effort`,
 `/usage` or `/compact` answers with the start menu. A message is not queued for later, so send it

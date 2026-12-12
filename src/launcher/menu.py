@@ -19,7 +19,7 @@ from src.core.commands import (
     phone_button,
     tree_reply,
 )
-from src.core.options import dir_hash
+from src.core.options import dir_hash, is_valid_conversation_id
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard
 from src.launcher.cli import (
@@ -48,6 +48,7 @@ _MAX_OFFSET = 10_000
 _TOAST_LIMIT = 200  # Telegram's answerCallbackQuery text cap.
 _start_lock = asyncio.Lock()  # serialises cap check + start so double taps can't overshoot.
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+_URL_WAITS = (2.0, 3.0)  # Remote Control takes a few seconds to connect after a start.
 
 
 def make_cli(cfg: "Config") -> ClaudeCli | None:
@@ -309,6 +310,32 @@ async def _start(target_hash: str, cs: "ChatState", cfg: "Config", cli: ClaudeCl
     return await render_sessions(cfg, cli=cli, toast=t("toast_launch_started", name=folder))
 
 
+async def _wake(
+    session_id: str, cwd: str, background: list[LaunchedSession], cfg: "Config", cli: ClaudeCli,
+    *, name: str | None = None,
+) -> str | BridgeReply:
+    """Resume `session_id` in `cwd` under the cap; the new short id, or the reply to show instead.
+
+    The caller holds `_start_lock` and passes the background sessions it just listed. `name` is
+    only for a conversation that was never a background session (see `ClaudeCli.resume`).
+    """
+    if sum(s.pid is not None for s in background) >= cfg.launcher.max_sessions:
+        return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
+    if not _is_existing_dir(cwd):
+        return await render_sessions(cfg, cli=cli, toast=t("toast_project_missing"))
+    try:
+        return await cli.resume(session_id, cwd, name)
+    except NotTrustedError:
+        folder = os.path.basename(os.path.normpath(cwd)) or cwd
+        return BridgeReply(
+            t("launcher_not_trusted", folder=_code_safe(folder)), keyboard=[_back_row()], toast=_toast(""),
+        )
+    except LauncherError as exc:
+        failed = _failed_toast(exc)
+        reply = await render_sessions(cfg, cli=cli, toast=failed)
+        return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
+
+
 async def _resume(short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
     async with _start_lock:
         try:
@@ -322,27 +349,67 @@ async def _resume(short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
         # A pid means it is still stopping or already back; resuming it now would start a copy.
         if entry.pid is not None:
             return await render_sessions(cfg, cli=cli, toast=t("toast_launch_already_running"))
-        if sum(s.pid is not None for s in background) >= cfg.launcher.max_sessions:
-            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_cap", max=cfg.launcher.max_sessions))
-        if not _is_existing_dir(entry.cwd):
-            return await render_sessions(cfg, cli=cli, toast=t("toast_project_missing"))
-        try:
-            new_id = await cli.resume(entry.session_id, entry.cwd)
-        except NotTrustedError:
-            folder = os.path.basename(os.path.normpath(entry.cwd)) or entry.cwd
-            return BridgeReply(
-                t("launcher_not_trusted", folder=_code_safe(folder)), keyboard=[_back_row()], toast=_toast(""),
-            )
-        except LauncherError as exc:
-            failed = _failed_toast(exc)
-            reply = await render_sessions(cfg, cli=cli, toast=failed)
-            return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
+        new_id = await _wake(entry.session_id, entry.cwd, background, cfg, cli)
+    if isinstance(new_id, BridgeReply):
+        return new_id
     if new_id == short_id:
         title = await _title(cli, entry)
         toast = t("toast_launch_resumed", name=_clip(title or entry.name or short_id))
     else:
         toast = t("toast_launch_resume_copy", id=new_id)
     return await render_sessions(cfg, cli=cli, toast=toast)
+
+
+async def _phone_screen(short_id: str, name: str, cfg: "Config", cli: ClaudeCli, *, toast: str = "",
+                        waits: tuple[float, ...] = ()) -> BridgeReply:
+    """The 📱 link screen for a running background session; `waits` are pauses between retries."""
+    for delay in (None, *waits):
+        if delay is not None:
+            await asyncio.sleep(delay)
+        try:
+            url = await cli.remote_url(short_id)
+        except LauncherError as exc:
+            return await render_sessions(cfg, cli=cli, toast=_failed_toast(exc))
+        if url:
+            return BridgeReply(
+                t("launcher_phone_title", name=_code_safe(name)),
+                keyboard=phone_button(url) + [_back_row()], toast=_toast(toast),
+            )
+    # The Sessions screen carries the 📱 button to try again once Remote Control connects.
+    return await render_sessions(cfg, cli=cli, toast=t("toast_launch_no_url"))
+
+
+async def resume_on_phone(session_id: str, cwd: str, cfg: "Config", *, cli: ClaudeCli | None = None) -> BridgeReply:
+    """Continue a Claude conversation as a background session with Remote Control; show its link.
+
+    A running background session is only linked. A stopped one is woken bare, which brings back
+    its saved name and link. Any other conversation is resumed in `cwd` with a name and Remote Control.
+    """
+    cli = cli or make_cli(cfg)
+    if cli is None:
+        return _unavailable("claude not found")
+    if not is_valid_conversation_id(session_id):
+        return await render_sessions(cfg, cli=cli, toast=t("toast_unknown_choice"))
+    async with _start_lock:
+        try:
+            sessions = await cli.list_sessions(include_stopped=True)
+        except LauncherError as exc:
+            return _unavailable(str(exc))
+        background = [s for s in sessions if s.kind == "background"]
+        entry = next((s for s in background if s.session_id == session_id), None)
+        if entry is not None and entry.pid is not None:
+            new_id, name = entry.short_id, entry.name
+        elif entry is not None:
+            new_id, name = await _wake(session_id, entry.cwd, background, cfg, cli), entry.name
+        else:
+            name = session_label(_folder(cwd) or cwd)
+            new_id = await _wake(session_id, cwd, background, cfg, cli, name=name)
+    if isinstance(new_id, BridgeReply):
+        return new_id
+    started = entry is None or entry.pid is None
+    # A different short id means the CLI started a copy, e.g. while a terminal holds the original.
+    toast = t("toast_launch_resume_copy", id=new_id) if new_id != session_id[:8] else ""
+    return await _phone_screen(new_id, name or new_id, cfg, cli, toast=toast, waits=_URL_WAITS if started else ())
 
 
 async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
@@ -363,16 +430,7 @@ async def _act_on_session(action: str, short_id: str, cfg: "Config", cli: Claude
         # Sent as a new message so the Sessions menu stays put above it.
         return BridgeReply(reply.text, document=reply.document, edit_message=False)
     if action == "rc":
-        try:
-            url = await cli.remote_url(short_id)
-        except LauncherError as exc:
-            return await render_sessions(cfg, cli=cli, toast=_failed_toast(exc))
-        if not url:
-            return await render_sessions(cfg, cli=cli, toast=t("toast_launch_no_url"))
-        return BridgeReply(
-            t("launcher_phone_title", name=_code_safe(session.name)),
-            keyboard=phone_button(url) + [_back_row()],
-        )
+        return await _phone_screen(short_id, session.name, cfg, cli)
     try:
         if action == "open":
             cli.open_on_laptop(session)

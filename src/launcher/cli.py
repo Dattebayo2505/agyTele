@@ -126,12 +126,17 @@ def build_start_argv(claude: str, name: str) -> list[str]:
     return [claude, "--bg", "--name", name, "--remote-control", name]
 
 
-def build_resume_argv(claude: str, session_id: str) -> list[str]:
-    """Wake a stopped background session by its full sessionId."""
+def build_resume_argv(claude: str, session_id: str, name: str | None = None) -> list[str]:
+    """Wake a stopped background session by its full sessionId.
+
+    With `name`, also give it that name and a Remote Control link: for a conversation that was
+    never a background session (a terminal or bridge chat), which has no saved options to wake.
+    """
     if not is_valid_conversation_id(session_id):
         raise LauncherError("invalid session id")
-    # Any extra flag, even the saved ones, makes the CLI start a copy instead.
-    return [claude, "--bg", "--resume", session_id]
+    # Any extra flag, even the saved ones, makes the CLI copy a background session instead.
+    argv = [claude, "--bg", "--resume", session_id]
+    return argv + ["--name", name, "--remote-control", name] if name else argv
 
 
 @dataclass(frozen=True)
@@ -236,9 +241,12 @@ class ClaudeCli:
         res = await self.runner(build_start_argv(self.claude, name), cwd=cwd, timeout=_START_TIMEOUT)
         return _backgrounded_id(res, "claude --bg failed")
 
-    async def resume(self, session_id: str, cwd: str) -> str:
-        """Short id of the woken session; one that differs from `session_id[:8]` means a copy was started."""
-        argv = build_resume_argv(self.claude, session_id)
+    async def resume(self, session_id: str, cwd: str, name: str | None = None) -> str:
+        """Short id of the woken session; one that differs from `session_id[:8]` means a copy was started.
+
+        Pass `name` only for a conversation that was never a background session (see build_resume_argv).
+        """
+        argv = build_resume_argv(self.claude, session_id, name)
         res = await self.runner(argv, cwd=cwd, timeout=_START_TIMEOUT)
         return _backgrounded_id(res, "claude --bg --resume failed")
 
