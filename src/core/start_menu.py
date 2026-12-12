@@ -16,37 +16,54 @@ Callback data (prefix `S:`):
 | `S:claude:rc` | Claude Code session with Remote Control, via the launcher. |
 | `S:proj` / `S:proj:<offset>` | Project picker over every agent's projects. |
 | `S:p:<dir_hash>` | Choose that project folder for the chat. |
+| `S:resume` / `S:resume:<offset>` | Project picker for resuming a past conversation. |
+| `S:rp:<dir_hash>` | Every available agent's newest conversations in that project, numbered. |
+| `S:rs:<dir_hash>:<agent>:<cid>` | Resume that conversation: switch agent if needed, set the folder, open the panel. |
+| `S:rsh:<dir_hash>:<agent>:<hash>` | Same, for an id too long for 64 bytes; the hash is resolved from the agent's list. |
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import src.agents.registry as registry
+from src.agents.claude import transcripts
 from src.core.commands import (
+    _CALLBACK_MAX_BYTES,
+    _CONV_HASHES,
     BridgeReply,
     _DIR_HASH_RE,
     _MAX_PROJECT_OFFSET,
+    _age,
     _code_safe,
     _drop_session,
     _is_existing_dir,
     _render_settings,
+    _select_conversation,
+    _short_hash,
     _switch_agent,
+    _turn_active,
 )
-from src.core.options import AGENT_NAMES, dir_hash
+from src.core.options import AGENT_NAMES, dir_hash, is_valid_conversation_id
 from src.core.state import NO_AGENT, has_project, resolve_chats_root
 from src.core.strings import t
 from src.core.telegram import InlineKeyboard
 
 if TYPE_CHECKING:
-    from src.agents.base import ProjectInfo
+    from src.agents.base import Agent, ProjectInfo, SessionInfo
     from src.core.config import Config
     from src.core.state import ChatState
 
 LOG = logging.getLogger(__name__)
 
 _PAGE = 10
+_MAX_SESSIONS = 10
+_SESSIONS_PER_ROW = 5
+_TITLE_LIMIT = 50
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 _HEADERS = {"started": "start_menu_started", "pick_first": "start_menu_pick_first", "": "start_menu_title"}
 
 
@@ -62,10 +79,13 @@ def render_start_menu(cs: "ChatState", cfg: "Config", *, toast: str = "", header
         project = t("start_menu_not_chosen")
     text = t(_HEADERS.get(header, "start_menu_title")) + "\n\n" + t(
         "start_menu_picks", agent=t("start_menu_not_chosen"), project=project)
-    keyboard: InlineKeyboard = [[
-        {"text": t("btn_start_choose_agent"), "callback_data": "S:agent"},
-        {"text": t("btn_start_choose_project"), "callback_data": "S:proj"},
-    ]]
+    keyboard: InlineKeyboard = [
+        [
+            {"text": t("btn_start_choose_agent"), "callback_data": "S:agent"},
+            {"text": t("btn_start_choose_project"), "callback_data": "S:proj"},
+        ],
+        [{"text": t("btn_start_resume"), "callback_data": "S:resume"}],
+    ]
     return BridgeReply(text, keyboard=keyboard, toast=toast)
 
 
@@ -110,21 +130,35 @@ async def all_projects() -> list["ProjectInfo"]:
     return projects
 
 
-async def _render_project_picker(cs: "ChatState", offset: int) -> BridgeReply:
+def _parse_offset(data: str, prefix: str) -> int:
+    """The page offset after `prefix:` in `data`, clamped; 0 when absent or malformed."""
+    raw = data[len(prefix) + 1:] if data.startswith(prefix + ":") else "0"
+    return min(int(raw), _MAX_PROJECT_OFFSET) if raw.isascii() and raw.isdigit() else 0
+
+
+async def _render_folder_picker(cs: "ChatState", offset: int, *, title: str, pick: str, page: str) -> BridgeReply:
+    """A paged list of every agent's projects; a tap sends `<pick>:<dir_hash>`, paging `<page>:<offset>`."""
     projects = await all_projects()
-    page = projects[offset : offset + _PAGE]
     current = dir_hash(cs.chat_dir) if cs.chat_dir else ""
     rows: InlineKeyboard = []
-    for p in page:
+    for p in projects[offset : offset + _PAGE]:
         marker = "● " if p["dir_hash"] == current else "○ "
-        rows.append([{"text": f"{marker}📁 {p['folder_name']}"[:40], "callback_data": f"S:p:{p['dir_hash']}"}])
+        rows.append([{"text": f"{marker}📁 {p['folder_name']}"[:40], "callback_data": f"{pick}:{p['dir_hash']}"}])
     nav = [{"text": t("btn_back"), "callback_data": "S:menu"}]
     if offset > 0:
-        nav.append({"text": t("btn_prev"), "callback_data": f"S:proj:{max(0, offset - _PAGE)}"})
+        nav.append({"text": t("btn_prev"), "callback_data": f"{page}:{max(0, offset - _PAGE)}"})
     if len(projects) > offset + _PAGE:
-        nav.append({"text": t("btn_more"), "callback_data": f"S:proj:{offset + _PAGE}"})
+        nav.append({"text": t("btn_more"), "callback_data": f"{page}:{offset + _PAGE}"})
     rows.append(nav)
-    return BridgeReply(t("start_project_picker") if projects else t("start_no_projects"), keyboard=rows)
+    return BridgeReply(t(title) if projects else t("start_no_projects"), keyboard=rows)
+
+
+async def _render_project_picker(cs: "ChatState", offset: int) -> BridgeReply:
+    return await _render_folder_picker(cs, offset, title="start_project_picker", pick="S:p", page="S:proj")
+
+
+async def _render_resume_picker(cs: "ChatState", offset: int) -> BridgeReply:
+    return await _render_folder_picker(cs, offset, title="start_resume_project_picker", pick="S:rp", page="S:resume")
 
 
 def _after_pick(cs: "ChatState", cfg: "Config", toast: str) -> BridgeReply:
@@ -133,17 +167,141 @@ def _after_pick(cs: "ChatState", cfg: "Config", toast: str) -> BridgeReply:
     return _render_settings(cs, cfg, toast=toast)
 
 
-async def _choose_project(target: str, cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
+async def _find_project(target: str) -> tuple["ProjectInfo | None", str]:
+    """(project, "") for an existing folder with that hash, else (None, toast)."""
     project = next((p for p in await all_projects() if p["dir_hash"] == target), None)
     if project is None:
-        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+        return None, t("toast_unknown_choice")
     if not _is_existing_dir(project["dir_path"]):
-        return _after_pick(cs, cfg, t("toast_project_missing"))
+        return None, t("toast_project_missing")
+    return project, ""
+
+
+async def _choose_project(target: str, cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
+    project, toast = await _find_project(target)
+    if project is None:
+        return _after_pick(cs, cfg, toast)
     if dir_hash(cs.chat_dir) != target:
         # The chat's session belongs to the old folder.
         await _drop_session(cs, cfg, chat_id)
         cs.chat_dir = project["dir_path"]
     return _after_pick(cs, cfg, t("toast_start_project", project=project["folder_name"]))
+
+
+def _parse_time(raw: object) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # A stamp without a zone is taken as UTC, which is what agy and Claude write.
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _clip(text: str, limit: int = _TITLE_LIMIT) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+async def _recent_sessions(dir_path: str) -> list[tuple["Agent", "SessionInfo", datetime | None]]:
+    """Every available agent's newest sessions in `dir_path`, merged newest first."""
+    found: list[tuple[Agent, SessionInfo, datetime | None]] = []
+    for agent in registry.all_agents():
+        if not agent.available()[0]:
+            continue
+        try:
+            sessions = await agent.list_sessions(dir_path, limit=_MAX_SESSIONS)
+        except Exception:  # noqa: BLE001 - one agent's list failing must not hide the others
+            LOG.warning("start menu: %s list_sessions failed", agent.name, exc_info=True)
+            continue
+        found += [(agent, s, _parse_time(s.get("last_modified_time"))) for s in sessions]
+    found.sort(key=lambda e: e[2] or _EPOCH, reverse=True)
+    return found[:_MAX_SESSIONS]
+
+
+def _resume_callback_data(target: str, agent: str, cid: str) -> str:
+    cb = f"S:rs:{target}:{agent}:{cid}"
+    if len(cb.encode("utf-8")) <= _CALLBACK_MAX_BYTES:
+        return cb
+    h = _short_hash(cid)
+    _CONV_HASHES[h] = cid
+    return f"S:rsh:{target}:{agent}:{h}"
+
+
+async def _transcript_title(s: "SessionInfo", folder: str) -> str | None:
+    """A Claude transcript title when the listed one says nothing, e.g. launcher sessions named after the folder."""
+    if s.get("title") and s["title"] != folder:
+        return None
+    try:
+        return await asyncio.to_thread(transcripts.session_title, s["conversation_id"])
+    except Exception:  # noqa: BLE001 - a missing title must not break the list
+        return None
+
+
+async def _render_sessions(target: str, cs: "ChatState", cfg: "Config") -> BridgeReply:
+    project, toast = await _find_project(target)
+    if project is None:
+        return _after_pick(cs, cfg, toast)
+    sessions = await _recent_sessions(project["dir_path"])
+    better = await asyncio.gather(*(_transcript_title(s, project["folder_name"]) for _, s, _ in sessions))
+    lines = [t("start_resume_sessions_title", project=_code_safe(project["folder_name"])), ""]
+    buttons: list[dict] = []
+    for n, ((agent, s, when), title) in enumerate(zip(sessions, better), 1):
+        name = title or s.get("title") or s.get("preview") or s.get("snippet") or s["conversation_id"]
+        line = f"{n}. {agent.label} · `{_code_safe(_clip(name))}`"
+        age = _age(when)
+        lines.append(f"{line} · {t('launcher_ago', age=age)}" if age else line)
+        buttons.append({"text": str(n),
+                        "callback_data": _resume_callback_data(target, agent.name, s["conversation_id"])})
+    if not sessions:
+        lines.append(t("start_resume_none"))
+    rows: InlineKeyboard = [buttons[i : i + _SESSIONS_PER_ROW] for i in range(0, len(buttons), _SESSIONS_PER_ROW)]
+    rows.append([
+        {"text": t("btn_back"), "callback_data": "S:resume"},
+        {"text": t("btn_start_menu"), "callback_data": "S:menu"},
+    ])
+    return BridgeReply("\n".join(lines), keyboard=rows)
+
+
+async def _resolve_conversation_hash(agent: "Agent", dir_path: str, h: str) -> str | None:
+    known = _CONV_HASHES.get(h)
+    if known:
+        return known
+    # After a restart the map is empty: re-derive from the agent's list for that folder.
+    try:
+        listed = await agent.list_sessions(dir_path, limit=_MAX_SESSIONS)
+    except Exception:  # noqa: BLE001 - fall through to the agent's own lookup
+        LOG.warning("start menu: %s list_sessions failed", agent.name, exc_info=True)
+        listed = []
+    match = next((s["conversation_id"] for s in listed if _short_hash(s["conversation_id"]) == h), None)
+    return match or await agent.find_session_by_hash(h)
+
+
+async def _resume(data: str, cs: "ChatState", cfg: "Config", chat_id: int) -> BridgeReply:
+    """Resume a picked session: switch agent if needed, then select it in the picked folder."""
+    parts = data.split(":", 4)  # S, rs|rsh, dir_hash, agent, cid|hash
+    if len(parts) != 5:
+        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+    _, kind, target, name, ref = parts
+    installed = {a.name for a in registry.all_agents()}
+    if not _DIR_HASH_RE.match(target) or name not in AGENT_NAMES or name not in installed:
+        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+    if kind == "rs" and not is_valid_conversation_id(ref):
+        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+    # A finishing turn writes its session back onto the chat, which would undo the resume.
+    if _turn_active(chat_id):
+        return _after_pick(cs, cfg, t("toast_idle_busy"))
+    project, toast = await _find_project(target)
+    if project is None:
+        return _after_pick(cs, cfg, toast)
+    agent = registry.get(name)
+    cid = ref if kind == "rs" else await _resolve_conversation_hash(agent, project["dir_path"], ref)
+    if not cid:
+        return _after_pick(cs, cfg, t("toast_unknown_choice"))
+    if cs.agent != name:
+        # Claude here is the bridge chat. The switch clears the new agent's id, so it must come first.
+        reply = await _switch_agent(cs, cfg, name, chat_id)
+        if cs.agent != name:
+            return reply
+    return await _select_conversation(cs, cfg, cid, agent, chat_id, workdir=project["dir_path"])
 
 
 async def _claude_rc(cs: "ChatState", cfg: "Config") -> BridgeReply:
@@ -171,9 +329,13 @@ async def handle_start_callback(data: str, cs: "ChatState", cfg: "Config", chat_
     if data == "S:claude:rc":
         return await _claude_rc(cs, cfg)
     if data == "S:proj" or data.startswith("S:proj:"):
-        raw = data[len("S:proj:"):] if data.startswith("S:proj:") else "0"
-        offset = min(int(raw), _MAX_PROJECT_OFFSET) if raw.isascii() and raw.isdigit() else 0
-        return await _render_project_picker(cs, offset)
+        return await _render_project_picker(cs, _parse_offset(data, "S:proj"))
     if data.startswith("S:p:") and _DIR_HASH_RE.match(data[len("S:p:"):]):
         return await _choose_project(data[len("S:p:"):], cs, cfg, chat_id)
+    if data == "S:resume" or data.startswith("S:resume:"):
+        return await _render_resume_picker(cs, _parse_offset(data, "S:resume"))
+    if data.startswith("S:rp:") and _DIR_HASH_RE.match(data[len("S:rp:"):]):
+        return await _render_sessions(data[len("S:rp:"):], cs, cfg)
+    if data.startswith(("S:rs:", "S:rsh:")):
+        return await _resume(data, cs, cfg, chat_id)
     return _after_pick(cs, cfg, t("toast_unknown_choice"))

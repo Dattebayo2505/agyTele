@@ -101,6 +101,11 @@ STRINGS: dict[str, dict[str, str]] = {
             "or pick an agent and work in this chat's own folder."
         ),
         "toast_start_project": "Project: {project}",
+        "btn_start_resume": "▶ Resume",
+        "btn_start_menu": "🏠 Menu",
+        "start_resume_project_picker": "▶ **Resume a conversation in which project?**",
+        "start_resume_sessions_title": "▶ Resume in `{project}`:",
+        "start_resume_none": "No past conversations in this project.",
 
         # ── Keyboards ──────────────────────────────────────────────────
         "btn_change_agent": "🤖 Agent: {agent}",

@@ -13,6 +13,7 @@ from src.core import platform_compat
 from src.core.commands import (
     BridgeReply,
     _DIR_HASH_RE,
+    _age,
     _code_safe,
     _is_existing_dir,
     phone_button,
@@ -64,18 +65,6 @@ def _state_label(s: LaunchedSession) -> tuple[str, str]:
     if s.state == "blocked":
         return "⏸", t("launcher_state_waiting")
     return "🟢", t("launcher_state_idle")
-
-
-def _age(started: datetime | None) -> str:
-    if started is None:
-        return ""
-    minutes = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
-    if minutes < 1:
-        return "<1m"
-    if minutes < 60:
-        return f"{minutes}m"
-    hours = minutes // 60
-    return f"{hours}h" if hours < 48 else f"{hours // 24}d"
 
 
 async def _newest_stopped(cli: ClaudeCli, stopped: list[LaunchedSession]) -> list[tuple[LaunchedSession, datetime | None]]:

@@ -16,13 +16,26 @@ from src.core.telegram import CallbackQuery
 from tests.fake_agent import FakeAgent
 
 
+_MENU = ["S:agent", "S:proj", "S:resume"]
+
+
 class _ProjAgent(FakeAgent):
-    def __init__(self, name: str, label: str, projects: list[dict], ok: bool = True) -> None:
+    def __init__(self, name: str, label: str, projects: list[dict], ok: bool = True,
+                 sessions: list[dict] | None = None, fail: bool = False) -> None:
         super().__init__(name=name, label=label, ok=ok, reason="" if ok else "missing")
         self.projects = projects
+        self.sessions = sessions or []
+        self.fail = fail
+        self.limits: list[int] = []
 
     async def list_projects(self):
         return self.projects
+
+    async def list_sessions(self, cwd: str, limit: int = 5):
+        self.limits.append(limit)
+        if self.fail:
+            raise RuntimeError("boom")
+        return self.sessions[:limit]
 
 
 def _proj(path: Path) -> dict:
@@ -49,10 +62,12 @@ def _fresh(chats_root: Path) -> ChatState:
     return ChatState(chat_dir=str(chats_root / "42"), agent=NO_AGENT)
 
 
-def _install(agy_projects=(), claude_projects=(), claude_ok: bool = True) -> None:
+def _install(agy_projects=(), claude_projects=(), claude_ok: bool = True,
+             agy_sessions=(), claude_sessions=(), claude_fail: bool = False) -> None:
     registry.install({
-        "agy": _ProjAgent("agy", "Antigravity", list(agy_projects)),
-        "claude": _ProjAgent("claude", "Claude", list(claude_projects), ok=claude_ok),
+        "agy": _ProjAgent("agy", "Antigravity", list(agy_projects), sessions=list(agy_sessions)),
+        "claude": _ProjAgent("claude", "Claude", list(claude_projects), ok=claude_ok,
+                             sessions=list(claude_sessions), fail=claude_fail),
     })
 
 
@@ -65,11 +80,16 @@ def _buttons(reply) -> list[str]:
     return [b["callback_data"] for row in reply.keyboard for b in row if "callback_data" in b]
 
 
-def test_menu_shows_nothing_chosen_and_two_buttons(chats_root: Path) -> None:
+def test_menu_shows_nothing_chosen_and_its_buttons(chats_root: Path) -> None:
     reply = start_menu.render_start_menu(_fresh(chats_root), _cfg(chats_root), header="started")
     assert t("start_menu_started") in reply.text
     assert reply.text.count(t("start_menu_not_chosen")) == 2
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
+    assert reply.keyboard[0] == [
+        {"text": t("btn_start_choose_agent"), "callback_data": "S:agent"},
+        {"text": t("btn_start_choose_project"), "callback_data": "S:proj"},
+    ]
+    assert reply.keyboard[1] == [{"text": t("btn_start_resume"), "callback_data": "S:resume"}]
 
 
 def test_menu_shows_chosen_project(chats_root: Path, tmp_path: Path) -> None:
@@ -126,7 +146,7 @@ async def test_unavailable_agent_stays_on_menu(chats_root: Path) -> None:
     cs = _fresh(chats_root)
     reply = await handle_callback(_cq("S:claude:chat"), cs, _cfg(chats_root))
     assert cs.agent == NO_AGENT
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
     assert "unavailable" in reply.toast
 
 
@@ -193,7 +213,7 @@ async def test_choosing_project_sets_folder_and_returns_to_menu(chats_root: Path
     reply = await handle_callback(_cq(f"S:p:{dir_hash(str(proj))}"), cs, _cfg(chats_root))
     assert cs.chat_dir == str(proj)
     assert cs.agent == NO_AGENT
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
     assert reply.toast == t("toast_start_project", project="myproj")
 
 
@@ -228,7 +248,7 @@ async def test_bad_callback_data_is_harmless(chats_root: Path, data: str) -> Non
 
 async def test_settings_without_agent_shows_start_menu(chats_root: Path) -> None:
     reply = await handle_callback(_cq("nav:settings"), _fresh(chats_root), _cfg(chats_root))
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
 
 
 class _Msg:
@@ -242,12 +262,12 @@ class _Msg:
 async def test_agent_commands_without_agent_show_start_menu(chats_root: Path, cmd: str) -> None:
     reply = await handle_text_command(_Msg(cmd), _fresh(chats_root), _cfg(chats_root))
     assert t("start_menu_pick_first") in reply.text
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
 
 
 async def test_start_without_agent_shows_menu(chats_root: Path) -> None:
     reply = await handle_text_command(_Msg("/start"), _fresh(chats_root), _cfg(chats_root))
-    assert _buttons(reply) == ["S:agent", "S:proj"]
+    assert _buttons(reply) == _MENU
 
 
 async def test_chat_level_commands_still_work_without_agent(chats_root: Path) -> None:
