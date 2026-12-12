@@ -217,6 +217,22 @@ async def test_last_activity_reads_the_transcript_without_running_claude(tmp_pat
     assert fake.calls == []
 
 
+async def test_session_title_reads_the_transcript_without_running_claude(tmp_path, monkeypatch):
+    from src.agents.claude import transcripts
+
+    transcripts._TITLE_CACHE.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    f = tmp_path / "projects" / "p" / "abc-123.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text('{"type":"user","message":{"role":"user","content":"Fix it"}}\n', encoding="utf-8")
+    fake = FakeRunner([])
+    cli = ClaudeCli("claude", runner=fake)
+    assert await cli.session_title("abc-123") == "Fix it"
+    assert await cli.session_title("abc-123", prompt_fallback=False) is None
+    assert await cli.session_title("gone") is None
+    assert fake.calls == []
+
+
 async def test_remote_url_none_on_failure():
     fake = FakeRunner([CliResult(1, "", "boom")])
     assert await ClaudeCli("claude", runner=fake).remote_url("62f34698") is None

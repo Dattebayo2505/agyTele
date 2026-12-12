@@ -40,6 +40,7 @@ LOG = logging.getLogger(__name__)
 _SHORT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 _MAX_LINES = 10
 _MAX_STOPPED = 5
+_TITLE_LIMIT = 40
 _RESUME_PER_ROW = 5
 _PAGE = 10
 _MAX_OFFSET = 10_000
@@ -109,6 +110,41 @@ def _unavailable(reason: str, toast: str = "") -> BridgeReply:
     return BridgeReply(t("launcher_unavailable", reason=reason), keyboard=keyboard, toast=toast)
 
 
+def _folder(cwd: str) -> str:
+    return os.path.basename(os.path.normpath(cwd)) if cwd else ""
+
+
+def _project_key(cwd: str) -> str:
+    return os.path.normcase(os.path.normpath(cwd)) if cwd else ""
+
+
+def _clip(text: str, limit: int = _TITLE_LIMIT) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _has_own_name(s: LaunchedSession) -> bool:
+    """True when the user named the session; launcher sessions are named after their folder."""
+    folder = _folder(s.cwd)
+    return bool(s.name) and s.name not in (folder, session_label(folder))
+
+
+async def _title(cli: ClaudeCli, s: LaunchedSession) -> str | None:
+    """The session's title, or None; a failed lookup must never break the screen."""
+    try:
+        return await cli.session_title(s.session_id, prompt_fallback=not _has_own_name(s))
+    except Exception:
+        LOG.debug("launcher: title lookup failed for %s", s.session_id, exc_info=True)
+        return None
+
+
+async def _titles(cli: ClaudeCli, sessions: list[LaunchedSession]) -> list[str | None]:
+    return list(await asyncio.gather(*(_title(cli, s) for s in sessions)))
+
+
+def _display_name(s: LaunchedSession, title: str | None) -> str:
+    return _code_safe(_clip(title or s.name or s.short_id or s.session_id[:8]))
+
+
 async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast: str = "") -> BridgeReply:
     toast = _toast(toast)
     cli = cli or make_cli(cfg)
@@ -124,14 +160,42 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
     ordered = sorted(sessions, key=lambda s: s.started_at or _EPOCH, reverse=True)
     background = [s for s in ordered if s.kind == "background"]
     shown = ordered[:_MAX_LINES]
+    titles = await _titles(cli, shown + [s for s, _ in stopped])
     can_open = platform_compat.terminal_supported()
+
+    # Each entry: (session, title, last activity or None while running). Running ones go in first,
+    # so they lead their group and break recency ties in today's order.
+    groups: dict[str, list[tuple[LaunchedSession, str | None, datetime | None]]] = {}
+    recency: dict[str, float] = {}
+    entries = [(s, None) for s in shown] + list(stopped)
+    for (s, last), title in zip(entries, titles):
+        key = _project_key(s.cwd)
+        groups.setdefault(key, []).append((s, title, last))
+        stamp = float("inf") if s.pid is not None else (last or _EPOCH).timestamp()
+        recency[key] = max(recency.get(key, float("-inf")), stamp)
+    project_order = sorted(groups, key=lambda k: recency[k], reverse=True)
 
     lines: list[str] = []
     rows: InlineKeyboard = []
-    for n, s in enumerate(shown, start=1):
-        icon, label = _state_label(s)
-        if s.kind == "background":
-            line = f"{n}. {icon} `{_code_safe(s.name)[:40]}` · {label}"
+    resume_buttons: list[dict] = []
+    n = 0
+    for key in project_order:
+        first = groups[key][0][0]
+        lines += ["", f"📁 `{_code_safe(_folder(first.cwd) or first.cwd)}`"]
+        for s, title, last in groups[key]:
+            n += 1
+            name = _display_name(s, title)
+            if s.pid is None:
+                line = f"{n}. ⏹ `{name}`"
+                age = _age(last)
+                lines.append(f"{line} · {t('launcher_ago', age=age)}" if age else line)
+                resume_buttons.append({"text": t("btn_launch_resume", n=n), "callback_data": f"L:resume:{s.short_id}"})
+                continue
+            icon, label = _state_label(s)
+            if s.kind != "background":
+                lines.append(f"{n}. 👁 `{name}` {t('launcher_terminal')} · {label}")
+                continue
+            line = f"{n}. {icon} `{name}` · {label}"
             age = _age(s.started_at)
             lines.append(f"{line} · {age}" if age else line)
             row = [{"text": t("btn_launch_phone", n=n), "callback_data": f"L:rc:{s.short_id}"}]
@@ -140,30 +204,17 @@ async def render_sessions(cfg: "Config", *, cli: ClaudeCli | None = None, toast:
             row.append({"text": t("btn_launch_stop", n=n), "callback_data": f"L:stop:{s.short_id}"})
             row.append({"text": t("btn_launch_tree", n=n), "callback_data": f"L:tree:{s.short_id}"})
             rows.append(row)
-        else:
-            lines.append(f"{n}. 👁 `{_code_safe(s.name)[:40]}` {t('launcher_terminal')} · {label}")
     if len(ordered) > _MAX_LINES:
         lines.append(t("launcher_more", count=len(ordered) - _MAX_LINES))
-
-    stopped_lines: list[str] = []
-    resume_buttons: list[dict] = []
-    # Numbering carries on from the running rows so every ▶ n label is unique.
-    for n, (s, last) in enumerate(stopped, start=len(shown) + 1):
-        line = f"{n}. ⏹ `{_code_safe(s.name or s.short_id)[:40]}`"
-        age = _age(last)
-        stopped_lines.append(f"{line} · {t('launcher_ago', age=age)}" if age else line)
-        resume_buttons.append({"text": t("btn_launch_resume", n=n), "callback_data": f"L:resume:{s.short_id}"})
     rows.extend(resume_buttons[i : i + _RESUME_PER_ROW] for i in range(0, len(resume_buttons), _RESUME_PER_ROW))
-    if stopped_lines:
-        stopped_lines.insert(0, t("launcher_stopped_header"))
 
     rows.append([{"text": t("btn_launch_start"), "callback_data": "L:new"}])
     rows.append([
         {"text": t("btn_refresh"), "callback_data": "L:list"},
         {"text": t("btn_back_to_settings"), "callback_data": "nav:settings"},
     ])
-    title = t("launcher_title", count=len(background)) if lines else t("launcher_none")
-    return BridgeReply("\n".join([title, *lines, *stopped_lines]), keyboard=rows, toast=toast)
+    title = t("launcher_title", count=len(background)) if shown else t("launcher_none")
+    return BridgeReply("\n".join([title, *lines]), keyboard=rows, toast=toast)
 
 
 def idle_notice(s: LaunchedSession, duration: str) -> BridgeReply:
@@ -298,7 +349,8 @@ async def _resume(short_id: str, cfg: "Config", cli: ClaudeCli) -> BridgeReply:
             reply = await render_sessions(cfg, cli=cli, toast=failed)
             return BridgeReply(f"{failed}\n{reply.text}", keyboard=reply.keyboard, toast=failed)
     if new_id == short_id:
-        toast = t("toast_launch_resumed", name=entry.name or short_id)
+        title = await _title(cli, entry)
+        toast = t("toast_launch_resumed", name=_clip(title or entry.name or short_id))
     else:
         toast = t("toast_launch_resume_copy", id=new_id)
     return await render_sessions(cfg, cli=cli, toast=toast)

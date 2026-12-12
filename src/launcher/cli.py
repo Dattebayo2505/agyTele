@@ -254,6 +254,10 @@ class ClaudeCli:
         """Wall-clock time of the session's last turn (phone included), from its transcript."""
         return await asyncio.to_thread(transcripts.last_activity, session_id)
 
+    async def session_title(self, session_id: str, *, prompt_fallback: bool = True) -> str | None:
+        """What the session is about (ai-title, else first prompt), from its transcript."""
+        return await asyncio.to_thread(transcripts.session_title, session_id, prompt_fallback=prompt_fallback)
+
     async def remote_url(self, short_id: str) -> str | None:
         res = await self.runner([self.claude, "logs", short_id], timeout=_LOGS_TIMEOUT)
         if res.returncode != 0:
